@@ -59,6 +59,11 @@ async function setup() {
     window.applyModelRouteEventState = (await import('/static/js/chatModelProvenance.js')).applyModelRouteEventState;
     window.createTerminalStreamError = (await import('/static/js/chatStreamErrors.js')).createTerminalStreamError;
     window.generatedImageResult = (await import('/static/js/generatedImageResult.js')).generatedImageResult;
+    // This test evaluates the actual renderer functions outside their module.
+    // Supply the same tool-receipt helpers their real ESM imports provide.
+    const receipts = await import('/static/js/toolReceiptPresentation.mjs');
+    window.toolReceiptStatus = receipts.toolReceiptStatus;
+    window.toolOutputHeading = receipts.toolOutputHeading;
     window.addMessage = (0, eval)('(' + addMessage + ')');
     window.resumeStream = (0, eval)('(' + resume + ')');
     window.chatRenderer = { addMessage: window.addMessage, recordSessionMetricsCost: noop, buildSourcesBox, buildFindingsBox, buildRagSourcesBox };
@@ -94,6 +99,62 @@ test('history scoped ownership omits drafts for both owners, retains reasoning a
     }
   } finally { await page.close(); }
 });
+
+test('DeepSeek plain post-tool answer is not rendered as thinking on history reload', async () => {
+  const page = await setup();
+  try {
+    const result = await page.evaluate(async () => {
+      const summary =
+        'Let me look at the def main occurrences quickly.\\n\\n'
+        + 'Resumo\\n\\n'
+        + '1. Glob encontrou arquivos Python.\\n'
+        + '2. Grep localizou quatro definições.\\n'
+        + '3. Read confirmou o pyproject.toml.';
+      addMessage('assistant', summary, 'deepseek-v4-flash', {
+        _fromHistory: true,
+        render_owner: 'streamed',
+        replacement_scope: 'round',
+        round_texts: ['', summary],
+        tool_events: [
+          { round: 1, tool: 'glob', command: '{"pattern":"**/*.py"}', output: 'synthetic', exit_code: 0 },
+          { round: 1, tool: 'grep', command: '{"pattern":"def main"}', output: 'synthetic', exit_code: 0 },
+        ],
+      });
+      const root = document.getElementById('chat-history');
+      const prefixIsThinking = markdownModule.startsWithReasoningPrefix(summary);
+      const { createThinkingAnalysisGate } = await import('/static/js/liveThinkingThrottle.js');
+      const gate = createThinkingAnalysisGate({
+        startsWithReasoningPrefix: markdownModule.startsWithReasoningPrefix,
+      });
+      let liveInferredThinking = false;
+      for (let i = 1; i <= summary.length; i++) {
+        if (gate.shouldAnalyze(summary.slice(0, i))) liveInferredThinking = true;
+      }
+      return {
+        prefixIsThinking,
+        liveInferredThinking,
+        thinkingSections: root.querySelectorAll('.thinking-section').length,
+        toolNodes: root.querySelectorAll('.agent-thread-node').length,
+        summaryBubbles: [...root.querySelectorAll('.msg-ai .body')]
+          .filter(body => body.textContent.includes('Resumo')).length,
+        summaryPresent: root.textContent.includes('Read confirmou'),
+        unhidden: [...root.querySelectorAll('.msg-ai .body')]
+          .some(body => body.textContent.includes('Resumo')
+            && !body.closest('.thinking-section')),
+      };
+    });
+    assert.deepEqual(result, {
+      prefixIsThinking: false,
+      liveInferredThinking: false,
+      thinkingSections: 0,
+      toolNodes: 2,
+      summaryBubbles: 1,
+      summaryPresent: true,
+      unhidden: true,
+    });
+  } finally { await page.close(); }
+});
+
 
 test('legacy history keeps round prose without explicit replacement scope', async () => {
   const page = await setup();

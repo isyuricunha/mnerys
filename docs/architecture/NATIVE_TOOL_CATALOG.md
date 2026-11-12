@@ -255,5 +255,26 @@ mistakes in a substantive final summary (such as misstating a file count)
 require their own evidence or model-level validation and must not be
 silently rewritten as if the tool had returned different data.
 
+## Browser thinking classification: explicit signals only
+
+The provider's explicit reasoning deltas (`thinking: true`) and actual
+`<think>...</think>` / documented channel markers may create a
+collapsible thinking section. Normal assistant `content` is **never**
+reclassified as thinking because it starts with a natural-language
+planning sentence (for example, "Let me look..." or "I'll inspect...").
+These phrases may be legitimate progress or the final answer. A legacy
+literal `Thinking:` prefix retains explicit-marker compatibility, but
+without a verifiable reply boundary the renderer must not hide the entire
+message as thinking.
+
+The same classification applies to incremental Web streaming and
+persisted conversation replay. Real preview session metadata confirmed a
+normal assistant answer with no native thinking and no reasoning tags;
+the former Markdown heuristic nevertheless rendered it inside a thinking
+section. Browser and Markdown regression tests now protect the normal
+answer, the chronological tool cards, and explicit tagged reasoning.
+This is presentation semantics, not a model-specific workaround or a new
+authorization/agent policy.
+
 No secrets, private endpoints, server identifiers or real user transcripts
 should be added to published documentation.

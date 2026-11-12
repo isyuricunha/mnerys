@@ -423,7 +423,12 @@ export function hasUnclosedThinkTag(text) {
 }
 
 export function startsWithReasoningPrefix(text) {
-  return /^\s*(?:thinking(?:\s+process)?\s*:|the user |user wants|we need |i need |i should |i will |i'll |i am going |let me (?:think|look|see|check|read|review|analyze|parse|figure|draft|write)|they are |the question |i can )/i.test(text || '');
+  // Provider-native thinking must arrive with an explicit reasoning event or
+  // <think> markup. Natural-language planning ("Let me look", "I'll check",
+  // "the user") is ordinary assistant content and must NEVER grant access
+  // to the thinking panel or hide the user's final answer.
+  // Only the legacy explicit textual marker retains this compatibility path.
+  return /^\s*thinking(?:\s+process)?\s*:/i.test(text || '');
 }
 
 export function normalizeThinkingMarkup(text) {
@@ -494,10 +499,9 @@ function normalizePlainThinking(text) {
     }
   }
 
-  if (/^\s*(?:thinking(?:\s+process)?\s*:|the user |user wants|we need |let me (?:think|look|see|check|read|review|analyze|parse|figure|draft|write)|i need to |i should |i will |i'll |i am going )/i.test(trimmed)) {
-    const thinkBlock = withoutPrefix.trim();
-    if (thinkBlock) return `<think>${thinkBlock}</think>`;
-  }
+  // Do not turn an entire unlabeled answer into a thinking block. Without
+  // a verifiable reply boundary, even "Thinking:" stays visible as prose.
+  // Explicit provider reasoning and <think> tags are handled independently.
 
   return text;
 }

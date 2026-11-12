@@ -332,6 +332,46 @@ def test_table_separator_row_not_rendered_as_data(node_available):
     assert "---" not in html
 
 
+def test_plain_post_tool_narration_never_becomes_native_thinking(node_available):
+    # A provider can put a planning sentence in normal content before a
+    # Portuguese answer. Without explicit reasoning metadata/tags the entire
+    # message is ordinary visible prose, not a thinking section.
+    content = (
+        "Let me look at the def main occurrences quickly.\\n\\n"
+        "Resumo\\n\\n"
+        "1. Glob encontrou 40 arquivos Python.\\n"
+        "2. Grep encontrou quatro definições.\\n"
+        "3. Read confirmou as dependências."
+    )
+    html = _run_markdown_case(content, "mod.processWithThinking(input)")
+    assert "thinking-section" not in html
+    assert "Resumo" in html
+    assert "Glob encontrou" in html
+    assert "Let me look" in html
+
+
+def test_conversational_opening_is_not_evidence_of_reasoning(node_available):
+    for opening in ("I'll review the files.", "I will inspect the project.",
+                    "We need to check this first.", "The user asked for a summary."):
+        html = _run_markdown_case(
+            opening + "\\n\\nResumo: os resultados estão aqui.",
+            "mod.processWithThinking(input)",
+        )
+        assert "thinking-section" not in html, opening
+        assert "Resumo" in html, opening
+
+
+def test_explicit_provider_thinking_still_separates_from_answer(node_available):
+    html = _run_markdown_case(
+        "<think>Private model reasoning.</think>\\n\\n"
+        "Resumo: quatro arquivos possuem def main.",
+        "mod.processWithThinking(input)",
+    )
+    assert "thinking-section" in html
+    assert "Private model reasoning" in html
+    assert "Resumo" in html
+
+
 def test_process_with_thinking_handles_gemma4_thought_channel(node_available):
     html = _run_markdown_case(
         "<|channel>thought\ninternal reasoning<channel|>Final answer.",
