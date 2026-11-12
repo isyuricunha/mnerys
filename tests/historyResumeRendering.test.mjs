@@ -157,7 +157,7 @@ test('DeepSeek plain post-tool answer is not rendered as thinking on history rel
 });
 
 
-test('scoped tool rounds render tool cards and final answer without planning bubbles', async () => {
+test('scoped tool rounds preserve commentary between tools and final answer', async () => {
   const page = await setup();
   try {
     const result = await page.evaluate(() => {
@@ -186,12 +186,13 @@ test('scoped tool rounds render tool cards and final answer without planning bub
         unchanged: original === JSON.stringify(metadata),
       };
     });
-    assert.equal(result.bubbles, 1);
+    assert.equal(result.bubbles, 3);
     assert.equal(result.toolNodes, 2);
     assert.equal(result.thinkingSections, 0);
     assert.equal(result.unchanged, true);
     assert.match(result.text, /Resumo: Glob located/);
-    assert.doesNotMatch(result.text, /Let me find|Now I will inspect/);
+    assert.match(result.text, /Let me find/);
+    assert.match(result.text, /Now I will inspect/);
   } finally { await page.close(); }
 });
 
@@ -220,7 +221,7 @@ test('explicit reasoning remains visible as thinking on a tool round', async () 
     assert.equal(result.tools, 1);
     assert.match(result.text, /Reasoning explicitly tagged/);
     assert.match(result.text, /Final answer/);
-    assert.doesNotMatch(result.text, /I will inspect now/);
+    assert.match(result.text, /I will inspect now/);
   } finally { await page.close(); }
 });
 

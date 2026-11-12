@@ -2677,6 +2677,17 @@ export function displayMetrics(messageElement, metrics) {
     const speedStr = hasTps ? tpsText : 'n/a';
     const speedLabel = metrics.tps_source === 'computed' ? 'Speed (wall)' : 'Speed';
     const totalTok = inputTokens + outputTokens;
+    const providerCached = Number(metrics.cached_tokens);
+    const hasProviderCached = metrics.usage_source === 'real'
+      && Number.isSafeInteger(providerCached) && providerCached >= 0
+      && Object.prototype.hasOwnProperty.call(metrics, 'cached_tokens');
+    const hasValidCacheBreakdown = hasProviderCached && providerCached <= inputTokens;
+    const providerReasoning = Number(metrics.reasoning_tokens);
+    const hasProviderReasoning = metrics.usage_source === 'real'
+      && Number.isSafeInteger(providerReasoning) && providerReasoning >= 0
+      && Object.prototype.hasOwnProperty.call(metrics, 'reasoning_tokens');
+    const requestCount = Array.isArray(metrics.usage_buckets)
+      ? metrics.usage_buckets.length : (Number(metrics.agent_rounds) || 0);
     const ctxColor = ctxPct >= 85 ? 'var(--red, #e06c75)' : ctxPct >= 70 ? '#ff9900' : 'var(--color-muted-alt, #6b7280)';
     const prepTime = metrics.agent_prep_time;
     const modelWaitTime = metrics.agent_model_wait_time;
@@ -2703,9 +2714,12 @@ export function displayMetrics(messageElement, metrics) {
       <div class="ctx-popup-title">Message stats</div>
       <div class="ctx-stat-section">
         <div class="ctx-stat-row"><span class="ctx-label">Model</span><span class="ctx-stat-value">${model.split('/').pop()}</span></div>
-        <div class="ctx-stat-row"><span class="ctx-label">Input</span><span class="ctx-stat-value">${inputTokens.toLocaleString()} tokens${isReal ? '' : '~'}</span></div>
-        <div class="ctx-stat-row"><span class="ctx-label">Output</span><span class="ctx-stat-value">${outputTokens.toLocaleString()} tokens${isReal ? '' : '~'}</span></div>
-        <div class="ctx-stat-row"><span class="ctx-label">Total</span><span class="ctx-stat-value">${totalTok.toLocaleString()} tokens</span></div>
+        <div class="ctx-stat-row"><span class="ctx-label">Input (all calls)</span><span class="ctx-stat-value">${inputTokens.toLocaleString()} tokens${isReal ? '' : '~'}</span></div>
+        <div class="ctx-stat-row"><span class="ctx-label">Output (all calls)</span><span class="ctx-stat-value">${outputTokens.toLocaleString()} tokens${isReal ? '' : '~'}</span></div>
+        <div class="ctx-stat-row"><span class="ctx-label">Total (all calls)</span><span class="ctx-stat-value">${totalTok.toLocaleString()} tokens</span></div>
+        ${requestCount > 1 ? `<div class="ctx-stat-row"><span class="ctx-label">API requests</span><span class="ctx-stat-value">${requestCount}</span></div>` : ''}
+        ${hasValidCacheBreakdown ? `<div class="ctx-stat-row"><span class="ctx-label">Cached input (included above)</span><span class="ctx-stat-value">${providerCached.toLocaleString()} tokens</span></div><div class="ctx-stat-row"><span class="ctx-label">Uncached input</span><span class="ctx-stat-value">${(inputTokens - providerCached).toLocaleString()} tokens</span></div>` : ''}
+        ${hasProviderReasoning ? `<div class="ctx-stat-row"><span class="ctx-label">Reasoning output (included above)</span><span class="ctx-stat-value">${providerReasoning.toLocaleString()} tokens</span></div>` : ''}
       </div>
       <div class="ctx-stat-section">
         <div class="ctx-stat-row"><span class="ctx-label">${speedLabel}</span><span class="ctx-stat-value">${speedStr}</span></div>
@@ -2723,7 +2737,7 @@ export function displayMetrics(messageElement, metrics) {
       </div>
       ${prepDetails ? `<div class="ctx-stat-section">${prepDetails}</div>` : ''}
       ${ctxPct !== undefined && ctxPct > 0 ? `<div style="margin-top:6px;padding-top:6px;border-top:1px solid var(--border);">
-        <span class="ctx-label">Context</span> <span style="color:${ctxColor};font-weight:600;">${ctxPct}%</span> used
+        <span class="ctx-label">Context (current request)</span> <span style="color:${ctxColor};font-weight:600;">${ctxPct}%</span> used
       </div>` : ''}
       ${isReal ? '' : '<div style="margin-top:4px;font-size:0.8em;opacity:0.4;">~ estimated token count</div>'}
     `;

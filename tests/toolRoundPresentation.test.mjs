@@ -8,11 +8,11 @@ const extractor = (text) => {
   return { thinkingBlocks };
 };
 
-test('tool-call narration is not rendered as a separate answer', () => {
+test('tool-call narration remains visible as normal stream commentary', () => {
   const progress = 'The workspace is /workspace. Let me find the Python files.';
   assert.equal(projectToolRoundText(progress, {
     toolWasCalled: true, toolTimelineOwnsProgress: true, extractThinkingBlocks: extractor,
-  }), '');
+  }), progress);
 });
 
 test('model prose without a tool call remains fully visible', () => {
@@ -29,11 +29,11 @@ test('incomplete or legacy history never drops model text', () => {
   }), partial);
 });
 
-test('explicit native thinking is preserved while tool narration is hidden', () => {
+test('explicit native thinking and ordinary narration are both preserved', () => {
   const text = '<think>Verify the tool schema.</think> I will call Glob now.';
   assert.equal(projectToolRoundText(text, {
     toolWasCalled: true, toolTimelineOwnsProgress: true, extractThinkingBlocks: extractor,
-  }), '<think>Verify the tool schema.</think>');
+  }), text);
 });
 
 test('the tool result is not an input and must remain unchanged', () => {

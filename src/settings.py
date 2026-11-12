@@ -142,6 +142,9 @@ DEFAULT_SETTINGS = {
     "task_model": "",
     "default_endpoint_id": "",
     "default_model": "",
+    # Default for newly created chat sessions; individual session choices win.
+    # Empty means documented provider default, not an invented numeric level.
+    "default_reasoning_effort": "",
     # Optional prose style used only for normal document writing/editing.
     # Email replies use email_writing_style instead because greetings,
     # signatures, and mailbox identity rules are medium-specific.

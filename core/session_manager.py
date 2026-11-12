@@ -717,8 +717,23 @@ class SessionManager:
     ) -> Session:
         """Create a new session and save to database."""
         from src.chatgpt_subscription import is_chatgpt_subscription_base
+        from src.settings import get_setting
+        from src.model_reasoning_levels import (
+            supported_reasoning_levels, validate_model_reasoning_effort,
+        )
         session_headers = {} if is_chatgpt_subscription_base(endpoint_url) else dict(headers or {})
         endpoint_id = (endpoint_id or "").strip() or None
+        default_effort = validate_model_reasoning_effort(
+            model, get_setting("default_reasoning_effort", ""), endpoint_url,
+        )
+        # A fresh session inherits one global preference, while all existing
+        # sessions retain their explicit settings. The provider default is
+        # represented as "on" only for models with verified reasoning control.
+        initial_thinking_mode = (
+            f"effort:{default_effort}" if default_effort
+            else "on" if supported_reasoning_levels(model, endpoint_url)
+            else "off"
+        )
         db = SessionLocal()
         try:
             incarnation_id = uuid.uuid4().hex
@@ -732,6 +747,8 @@ class SessionManager:
                 owner=owner,
                 cwd=cwd or None,
                 endpoint_id=endpoint_id,
+                thinking_mode=initial_thinking_mode,
+                reasoning_effort=default_effort,
                 revision=0,
                 incarnation_id=incarnation_id,
                 created_at=datetime.now(timezone.utc),
@@ -750,6 +767,8 @@ class SessionManager:
                 owner=owner,
                 cwd=cwd or None,
                 endpoint_id=endpoint_id,
+                thinking_mode=initial_thinking_mode,
+                reasoning_effort=default_effort,
                 revision=0,
                 incarnation_id=incarnation_id,
             )

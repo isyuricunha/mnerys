@@ -681,7 +681,9 @@ import { invalidateSettings } from './appConfig.js';
     popup.appendChild(skillsRow);
 
     if (d.thinking_supported) {
-    const thinkingOn = d.thinking_mode === 'on';
+    const thinkingOn = d.thinking_mode === 'on'
+      || (String(d.thinking_mode || '').startsWith('effort:')
+        && !['none', 'off'].includes(String(d.thinking_mode).slice(7)));
     const thinkingRow = document.createElement('div');
     thinkingRow.className = 'chat-context-toggle-row';
     thinkingRow.innerHTML = `<div class="chat-context-toggle-copy"><span>Thinking</span><span class="chat-context-toggle-state">${thinkingOn ? 'On' : 'Off'}</span></div>`;

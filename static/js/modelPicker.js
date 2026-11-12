@@ -1079,21 +1079,17 @@ async function _updateReasoningEffortUI(modelId, s, latestPending, selectedEndpo
   const sessionMode = s?.thinking_mode || '';
 
   if (s && s.id) {
-    if (sessionMode.startsWith('effort:')) {
+    if (sessionMode === 'off' && supportedEffortNames.includes('none')) {
+      activeLevel = 'none';
+    } else if (sessionMode.startsWith('effort:')) {
       const parsed = sessionMode.slice('effort:'.length).trim().toLowerCase();
       if (supportedEffortNames.includes(parsed)) {
         activeLevel = parsed;
       } else {
+        // A model switch can invalidate a former effort without meaning
+        // "disable all reasoning". Revert the visible preference to its
+        // provider default; never mutate the saved session from a UI refresh.
         activeLevel = 'default';
-        s.thinking_mode = 'off';
-        try {
-          fetch(`${API_BASE}/api/session/${encodeURIComponent(s.id)}/generation-settings`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'same-origin',
-            body: JSON.stringify({ thinking_mode: 'off', reasoning_effort: null }),
-          }).catch(() => {});
-        } catch (_) {}
       }
     }
   } else if (_pendingReasoningEffort) {

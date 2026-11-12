@@ -2157,8 +2157,10 @@ def setup_chat_routes(
             reasoning_effort = str(req_effort).strip().lower()
         elif session_mode.startswith("effort:"):
             reasoning_effort = session_mode[7:].strip()
-        from src.chatgpt_subscription import validate_reasoning_effort
-        reasoning_effort = validate_reasoning_effort(sess.model, reasoning_effort)
+        from src.model_reasoning_levels import validate_model_reasoning_effort
+        reasoning_effort = validate_model_reasoning_effort(
+            sess.model, reasoning_effort, getattr(sess, "endpoint_url", None),
+        )
         owner = effective_user(request)
         _reconcile_selected_route_from_request(request, sess, session, {
             "selected_model": sess.model,
@@ -2793,8 +2795,10 @@ def setup_chat_routes(
                 reasoning_effort = str(
                     getattr(sess, "reasoning_effort", None) or ""
                 ).strip().lower() or None
-            from src.chatgpt_subscription import validate_reasoning_effort
-            reasoning_effort = validate_reasoning_effort(sess.model, reasoning_effort)
+            from src.model_reasoning_levels import validate_model_reasoning_effort
+            reasoning_effort = validate_model_reasoning_effort(
+                sess.model, reasoning_effort, getattr(sess, "endpoint_url", None),
+            )
             if getattr(sess, "temperature_override", None) is not None:
                 temperature_override = float(sess.temperature_override)
             # A resumed session may omit workspace/cwd from the new request.

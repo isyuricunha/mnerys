@@ -327,14 +327,12 @@ def update_owner_session(
             if endpoint_row.api_key else {}
         )
         if getattr(session, "thinking_mode", "").startswith("effort:"):
-            from src.chatgpt_subscription import get_chatgpt_model_metadata
+            from src.model_reasoning_levels import supported_reasoning_levels
 
-            meta = get_chatgpt_model_metadata(model)
             current_effort = session.thinking_mode[7:]
-            if not meta or current_effort not in [
-                lvl.lower() for lvl in meta.get("supported_reasoning_levels", [])
-            ]:
-                session.thinking_mode = "off"
+            if current_effort not in supported_reasoning_levels(model, endpoint_url):
+                session.thinking_mode = "on" if supported_reasoning_levels(model, endpoint_url) else "off"
+                session.reasoning_effort = None
         db = _db()
         try:
             db_session = db.query(DbSession).filter(DbSession.id == session.id).first()
@@ -344,6 +342,7 @@ def update_owner_session(
                 db_session.endpoint_id = session.endpoint_id
                 db_session.headers = session.headers or {}
                 db_session.thinking_mode = getattr(session, "thinking_mode", "off") or "off"
+                db_session.reasoning_effort = getattr(session, "reasoning_effort", None)
                 db_session.updated_at = utcnow_naive()
                 db.commit()
         finally:

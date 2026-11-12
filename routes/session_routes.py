@@ -831,11 +831,11 @@ def setup_session_routes(
             else:
                 session.headers = {}
             if getattr(session, "thinking_mode", "").startswith("effort:"):
+                from src.model_reasoning_levels import supported_reasoning_levels
                 current_effort = session.thinking_mode[7:]
-                from src.chatgpt_subscription import get_chatgpt_model_metadata
-                meta = get_chatgpt_model_metadata(model)
-                if not meta or current_effort not in [lvl.lower() for lvl in meta.get("supported_reasoning_levels", [])]:
-                    session.thinking_mode = "off"
+                if current_effort not in supported_reasoning_levels(model, endpoint_url):
+                    session.thinking_mode = "on" if supported_reasoning_levels(model, endpoint_url) else "off"
+                    session.reasoning_effort = None
             # Persist to DB
             db = SessionLocal()
             try:
@@ -846,6 +846,7 @@ def setup_session_routes(
                     db_session.endpoint_id = session.endpoint_id
                     db_session.headers = session.headers or {}
                     db_session.thinking_mode = getattr(session, "thinking_mode", "off") or "off"
+                    db_session.reasoning_effort = getattr(session, "reasoning_effort", None)
                     db_session.updated_at = utcnow_naive()
                     db.commit()
             finally:

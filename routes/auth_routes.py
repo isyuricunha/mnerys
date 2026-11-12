@@ -775,6 +775,12 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
             if key not in body:
                 continue
             val = body[key]
+            if key == "default_reasoning_effort":
+                if not isinstance(val, str) or val.strip().lower() not in {
+                    "", "none", "low", "medium", "high", "max", "xhigh", "ultra",
+                }:
+                    raise HTTPException(400, "Invalid default reasoning effort")
+                val = val.strip().lower()
             if key in _INT_RANGES:
                 lo, hi = _INT_RANGES[key]
                 try:

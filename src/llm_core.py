@@ -1499,9 +1499,17 @@ def _apply_deepseek_v4_reasoning_defaults(
     target_url: str,
     model: str,
     thinking_mode: Optional[str] = None,
+    reasoning_effort: Optional[str] = None,
 ) -> None:
-    """Apply DeepSeek V4 reasoning defaults without overriding an explicit toggle."""
-    if not _host_match(target_url, "deepseek.com"):
+    """Translate one validated DeepSeek V4 preference to its documented API.
+
+    Only DeepSeek-owned and FreeInference gateway endpoints receive these
+    vendor-specific fields; other OpenAI-compatible servers may reject them.
+    Thinking is on by provider default unless the caller explicitly turns it
+    off. Never silently substitute a Codex-specific effort.
+    """
+    if not (_host_match(target_url, "deepseek.com")
+            or _host_match(target_url, "freeinference.org")):
         return
     if not re.search(
         r"(?:^|[/_-])deepseek-v4(?:[-_/]|$)",
@@ -1509,12 +1517,18 @@ def _apply_deepseek_v4_reasoning_defaults(
         re.IGNORECASE,
     ):
         return
-    if _normalize_thinking_mode(thinking_mode) == "off":
-        payload["thinking"] = {"type": "disabled"}
-        payload["reasoning_effort"] = "none"
-        return
-    payload.setdefault("thinking", {"type": "enabled"})
-    payload.setdefault("reasoning_effort", _DEEPSEEK_REASONING_EFFORT)
+    effort = str(reasoning_effort or "").strip().lower()
+    if effort not in {"none", "low", "high", "max"}:
+        effort = ""
+    mode = _normalize_thinking_mode(thinking_mode)
+    if mode == "off":
+        effort = "none"
+    elif not effort:
+        # DeepSeek V4 defaults to HIGH; preserve its documented default
+        # instead of mapping the unspecified setting to "disabled".
+        effort = _DEEPSEEK_REASONING_EFFORT
+    payload["thinking"] = {"type": "disabled" if effort == "none" else "enabled"}
+    payload["reasoning_effort"] = effort
 
 
 def _normalize_chatgpt_subscription_url(url: str) -> str:
@@ -2474,12 +2488,12 @@ def llm_call(url: str, model: str, messages: List[Dict], temperature: float = LL
         _apply_local_generation_stability(payload, target_url, model)
         _apply_local_qwen_thinking_mode(payload, target_url, model, thinking_mode)
         _apply_hosted_thinking_mode(payload, provider, model, thinking_mode)
-        _apply_deepseek_v4_reasoning_defaults(
-            payload, target_url, model, thinking_mode
-        )
         if provider == "mistral" and _supports_thinking(model):
             payload["reasoning_effort"] = _MISTRAL_REASONING_EFFORT
         _apply_explicit_nonstream_reasoning_effort(payload, reasoning_effort)
+        _apply_deepseek_v4_reasoning_defaults(
+            payload, target_url, model, thinking_mode, reasoning_effort,
+        )
     try:
         note_model_activity(target_url, model)
         r = httpx_post_kimi_aware(target_url, h, json=payload, timeout=timeout)
@@ -2903,10 +2917,10 @@ async def llm_call_async(
         _apply_local_generation_stability(payload, target_url, model)
         _apply_local_qwen_thinking_mode(payload, target_url, model, thinking_mode)
         _apply_hosted_thinking_mode(payload, provider, model, thinking_mode)
-        _apply_deepseek_v4_reasoning_defaults(
-            payload, target_url, model, thinking_mode
-        )
         _apply_explicit_nonstream_reasoning_effort(payload, reasoning_effort)
+        _apply_deepseek_v4_reasoning_defaults(
+            payload, target_url, model, thinking_mode, reasoning_effort,
+        )
 
     if _is_host_dead(target_url):
         raise HTTPException(503, f"Upstream {_host_key(target_url)} marked unreachable (cooldown active)")
@@ -3199,7 +3213,7 @@ async def _stream_llm_inner(url: str, model: str, messages: List[Dict], temperat
         _apply_local_qwen_thinking_mode(payload, target_url, model, thinking_mode)
         _apply_hosted_thinking_mode(payload, provider, model, thinking_mode)
         _apply_deepseek_v4_reasoning_defaults(
-            payload, target_url, model, thinking_mode
+            payload, target_url, model, thinking_mode, reasoning_effort,
         )
         _scrub_openai_chat_tool_reasoning(payload, target_url, model)
         h = _provider_headers(provider, headers)

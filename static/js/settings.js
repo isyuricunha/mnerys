@@ -370,8 +370,12 @@ function _bindFallbackWidget(opts) {
 async function initDefaultChat() {
   var epSel = el('set-defaultEpSelect');
   var modelSel = el('set-defaultModelSelect');
+  var effortSel = el('set-defaultReasoningEffortSelect');
+  var effortRow = el('set-defaultReasoningEffortRow');
+  var effortHelp = el('set-defaultReasoningEffortHelp');
   var msg = el('set-defaultChatMsg');
   var _endpoints = [];
+  var _levelsByEndpoint = {};
 
   // Fill any <select> with the models for a given endpoint id.
   function fillModels(selectEl, epId, selected) {
@@ -384,12 +388,52 @@ async function initDefaultChat() {
     _fillEndpointSelect(epSel, _endpoints, epSel.value, false);
   } catch (e) { console.warn('Failed to load endpoints for default chat', e); }
 
+  async function loadEffortLevels() {
+    try {
+      const res = await fetch('/api/models', { credentials: 'same-origin' });
+      if (!res.ok) return;
+      const data = await res.json();
+      const items = Array.isArray(data) ? data : (data.models || data.items || []);
+      _levelsByEndpoint = {};
+      items.forEach(function(item) {
+        if (item && item.endpoint_id) _levelsByEndpoint[item.endpoint_id] = item.models_metadata || {};
+      });
+    } catch (error) { console.warn('[settings] could not load model reasoning metadata', error); }
+  }
+
+  function refreshEffort(selected) {
+    if (!effortSel) return;
+    const meta = (_levelsByEndpoint[epSel.value] || {})[modelSel.value] || {};
+    const levels = Array.isArray(meta.supported_reasoning_levels)
+      ? meta.supported_reasoning_levels.map(function(item) {
+          return (typeof item === 'string' ? item : item?.effort || '').toLowerCase();
+        }).filter(Boolean)
+      : [];
+    effortSel.replaceChildren();
+    const base = document.createElement('option');
+    base.value = '';
+    base.textContent = 'Provider default';
+    effortSel.appendChild(base);
+    levels.forEach(function(level) {
+      const option = document.createElement('option');
+      option.value = level;
+      option.textContent = level === 'none' ? 'Off' : level.charAt(0).toUpperCase() + level.slice(1);
+      effortSel.appendChild(option);
+    });
+    const wanted = String(selected || '').toLowerCase();
+    effortSel.value = levels.includes(wanted) ? wanted : '';
+    if (effortRow) effortRow.style.display = levels.length ? '' : 'none';
+    if (effortHelp) effortHelp.style.display = levels.length ? '' : 'none';
+  }
+
   function refreshModels(selectedModel) { fillModels(modelSel, epSel.value, selectedModel); }
   function refreshEndpointOptions(selectedEndpoint, selectedModel) {
     _fillEndpointSelect(epSel, _endpoints, selectedEndpoint !== undefined ? selectedEndpoint : epSel.value, false);
     refreshModels(selectedModel !== undefined ? selectedModel : modelSel.value);
+    refreshEffort(effortSel?.value || '');
   }
 
+  await loadEffortLevels();
   try {
     var res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
     var settings = await res.json();
@@ -398,16 +442,19 @@ async function initDefaultChat() {
       epSel.value = settings.default_endpoint_id;
     }
     refreshModels(settings.default_model || '');
+    refreshEffort(settings.default_reasoning_effort || '');
   } catch (e) { console.warn('Failed to load default chat settings', e); }
 
-  epSel.addEventListener('change', function() { refreshModels(''); saveDefault(); });
-  modelSel.addEventListener('change', saveDefault);
+  epSel.addEventListener('change', function() { refreshModels(''); refreshEffort(''); saveDefault(); });
+  modelSel.addEventListener('change', function() { refreshEffort(''); saveDefault(); });
+  if (effortSel) effortSel.addEventListener('change', saveDefault);
 
   async function saveDefault() {
     try {
       var response = await _postSettings({
         default_endpoint_id: epSel.value,
-        default_model: modelSel.value
+        default_model: modelSel.value,
+        default_reasoning_effort: effortSel ? (effortSel.value || '') : ''
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       msg.textContent = 'Saved'; msg.style.color = 'var(--fg)';

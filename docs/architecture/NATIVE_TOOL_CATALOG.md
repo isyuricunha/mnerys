@@ -276,29 +276,35 @@ answer, the chronological tool cards, and explicit tagged reasoning.
 This is presentation semantics, not a model-specific workaround or a new
 authorization/agent policy.
 
-## Tool-round narration: timeline, not duplicate answers
+## Tool-round narration, native reasoning and usage
 
-A model may emit ordinary prose together with native tool calls; this text
-is not a thinking event. The Web renderer suppresses redundant *prose*
-bubbles once an actual tool call establishes that the round is an
-intermediate tool round. The verified tool cards become the visible progress,
-followed by a separate, canonical answer after the last tool call. Explicit
-provider thinking remains available in its own collapsible section.
+A tool-calling round may include concise model-authored narration between
+actual tool calls. This narration remains normal visible assistant content
+during streaming and after reloading history, not private reasoning. Tool
+cards separately show the authenticated command, result and exit status.
+The final answer is a separate post-tool round, never a concatenation of
+earlier progress prose.
 
-Live streaming makes the decision on the `tool_start` event, never from a
-phrase matcher. On persisted replay, the same presentation projection applies
-only when round-correlated tool receipts and a distinct final round prove the
-chronology. Failed/incomplete or legacy turns without a proven final keep
-their ordinary prose. Raw model round text and tool receipts remain in the
-unchanged event ledger for audit, resumption, and authorization; suppression
-is presentation-only and does not erase the original record.
+Only explicit provider reasoning deltas or documented thinking markers may
+populate the collapsible thinking panel. The renderer must not infer thinking
+from common English preambles, and it must not suppress user-visible progress
+just because the same round also invoked a tool. Full original round text and
+tool receipts remain intact in the event ledger.
 
-Agent instructions additionally ask models to call tools without work-plan
-preambles and to start the final reply with substantive findings rather than
-"I'll now summarize". The model may still choose its own words; the
-presentation layer must never fabricate a final answer or reinterpret normal
-prose as reasoning. Browser history tests and direct presentation tests verify
-these boundaries independently of the model's provider.
+Reasoning effort uses model-specific metadata and contract validation, not
+the Codex-only selector for OpenAI-compatible endpoints. Eligible models expose
+a per-chat effort picker and a global default for **new** sessions; explicit
+session settings win over global preferences. Unsupported levels remain
+absent rather than silently becoming zero. DeepSeek V4 honors the provider's
+documented low/high/max effort and optional off state; custom upstreams do
+not receive unverified vendor-specific fields.
+
+Message statistics distinguish the **sum across model API requests** from
+**context occupancy of the current request**. Cached input is already part of
+provider-reported input tokens (not an additional input charge); reasoning
+output is part of output tokens. Unknown usage breakdowns stay absent instead
+of being estimated as cache hits. Presentation changes do not change cache
+keys, cache affinity, provider accounting or the raw request transcript.
 
 No secrets, private endpoints, server identifiers or real user transcripts
 should be added to published documentation.

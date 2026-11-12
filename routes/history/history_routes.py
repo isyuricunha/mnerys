@@ -268,16 +268,19 @@ def _keep_count_before_message(db_messages, before_msg_id: str | None) -> int | 
     return None
 
 
-def _effort_mode(model: str, raw_effort: Any) -> str:
-    """Session ``thinking_mode`` for a picked effort: ``effort:<level>`` or ``off``.
-
-    Validated like the chat routes do, so llama-swap advertised efforts persist
-    as well as ChatGPT subscription levels.
-    """
-    from src.chatgpt_subscription import validate_reasoning_effort
-
-    effort = validate_reasoning_effort(model, raw_effort)
-    return f"effort:{effort}" if effort else "off"
+def _effort_mode(model: str, raw_effort: Any, endpoint_url: str = "") -> str:
+    """Session reasoning choice, validated against this model, not Codex only."""
+    from src.model_reasoning_levels import (
+        supported_reasoning_levels, validate_model_reasoning_effort,
+    )
+    raw = str(raw_effort or "").strip().lower()
+    if raw in {"", "default"}:
+        # Restore the provider's own default rather than disabling reasoning.
+        return "on" if supported_reasoning_levels(model, endpoint_url) else "off"
+    effort = validate_model_reasoning_effort(model, raw, endpoint_url)
+    if effort is None:
+        raise HTTPException(400, "Unsupported reasoning effort for this model")
+    return f"effort:{effort}"
 
 
 def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
@@ -1101,11 +1104,11 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
         mode = getattr(session, "thinking_mode", "off") or "off"
         raw_effort = body.get("reasoning_effort")
         if raw_effort is not None:
-            mode = _effort_mode(session.model, raw_effort)
+            mode = _effort_mode(session.model, raw_effort, session.endpoint_url)
         elif "thinking_mode" in body:
             raw_mode = str(body.get("thinking_mode") or "").strip().lower()
             if raw_mode.startswith("effort:"):
-                mode = _effort_mode(session.model, raw_mode[7:])
+                mode = _effort_mode(session.model, raw_mode[7:], session.endpoint_url)
             elif raw_mode in {"", "on", "off"}:
                 mode = raw_mode
                 from src.model_profiles import supports_user_thinking_toggle
@@ -1131,10 +1134,13 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
             row = db.query(DbSession).filter(DbSession.id == session_id).first()
             if not row:
                 raise HTTPException(404, "Session not found")
+            selected_effort = mode[7:] if mode.startswith("effort:") else None
             row.thinking_mode, row.temperature_override, row.max_tokens_override = mode, temperature, max_tokens
+            row.reasoning_effort = selected_effort
             db.commit()
             session.thinking_mode, session.temperature_override, session.max_tokens_override = mode, temperature, max_tokens
-            resp_effort = mode[7:] if mode.startswith("effort:") else ("default" if mode in {"", "off"} else None)
+            session.reasoning_effort = selected_effort
+            resp_effort = selected_effort or ("off" if mode == "off" else "default")
             return {
                 "status": "success",
                 "thinking_mode": mode,
