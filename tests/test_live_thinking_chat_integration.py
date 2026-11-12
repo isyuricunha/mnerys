@@ -17,6 +17,24 @@ def _between(start: str, end: str) -> str:
     return _CHAT.split(start, 1)[1].split(end, 1)[0]
 
 
+def test_tool_start_reconciles_narration_using_actual_call_not_language_heuristics():
+    tool_path = _between(
+        "} else if (json.type === 'tool_start') {",
+        "} else if (json.type === 'tool_output') {",
+    )
+    assert "_finalizeRoundRender();" in tool_path
+    assert "projectToolRoundText(roundText, {" in tool_path
+    assert "toolWasCalled: true" in tool_path
+    assert "extractThinkingBlocks: markdownModule.extractThinkingBlocks" in tool_path
+    assert "toolRoundBubble.style.display = 'none';" in tool_path
+    assert tool_path.index("_finalizeRoundRender();") < tool_path.index(
+        "projectToolRoundText(roundText, {"
+    )
+    assert "roundText = ''" not in tool_path, (
+        "The actual model/tool transcript must remain intact for the event ledger."
+    )
+
+
 def test_in_thinking_delta_short_circuits_before_cumulative_normalization():
     delta_handler = _between(
         "let _delta = json.delta;",

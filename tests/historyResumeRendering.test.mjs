@@ -64,6 +64,7 @@ async function setup() {
     const receipts = await import('/static/js/toolReceiptPresentation.mjs');
     window.toolReceiptStatus = receipts.toolReceiptStatus;
     window.toolOutputHeading = receipts.toolOutputHeading;
+    window.projectToolRoundText = (await import('/static/js/toolRoundPresentation.mjs')).projectToolRoundText;
     window.addMessage = (0, eval)('(' + addMessage + ')');
     window.resumeStream = (0, eval)('(' + resume + ')');
     window.chatRenderer = { addMessage: window.addMessage, recordSessionMetricsCost: noop, buildSourcesBox, buildFindingsBox, buildRagSourcesBox };
@@ -155,6 +156,73 @@ test('DeepSeek plain post-tool answer is not rendered as thinking on history rel
   } finally { await page.close(); }
 });
 
+
+test('scoped tool rounds render tool cards and final answer without planning bubbles', async () => {
+  const page = await setup();
+  try {
+    const result = await page.evaluate(() => {
+      const root = document.querySelector('#chat-history');
+      root.replaceChildren();
+      const rounds = [
+        'The workspace is /workspace. Let me find all Python files.',
+        'I found the files. Now I will inspect entry points.',
+        'Resumo: Glob located Python files, Grep found four main functions, and Read checked pyproject.toml.',
+      ];
+      const metadata = {
+        _fromHistory: true, render_owner: 'streamed', replacement_scope: 'round',
+        round_texts: [...rounds],
+        tool_events: [
+          { round: 1, tool: 'get_workspace', output: '/workspace', exit_code: 0 },
+          { round: 2, tool: 'glob', command: '{"pattern":"**/*.py"}', output: 'file.py', exit_code: 0 },
+        ],
+      };
+      const original = JSON.stringify(metadata);
+      addMessage('assistant', rounds[2], 'test', metadata);
+      return {
+        text: root.textContent,
+        bubbles: root.querySelectorAll('.msg-ai').length,
+        toolNodes: root.querySelectorAll('.agent-thread-node').length,
+        thinkingSections: root.querySelectorAll('.thinking-section').length,
+        unchanged: original === JSON.stringify(metadata),
+      };
+    });
+    assert.equal(result.bubbles, 1);
+    assert.equal(result.toolNodes, 2);
+    assert.equal(result.thinkingSections, 0);
+    assert.equal(result.unchanged, true);
+    assert.match(result.text, /Resumo: Glob located/);
+    assert.doesNotMatch(result.text, /Let me find|Now I will inspect/);
+  } finally { await page.close(); }
+});
+
+test('explicit reasoning remains visible as thinking on a tool round', async () => {
+  const page = await setup();
+  try {
+    const result = await page.evaluate(() => {
+      const root = document.querySelector('#chat-history');
+      root.replaceChildren();
+      const rounds = [
+        '<think>Reasoning explicitly tagged by the provider.</think> I will inspect now.',
+        'Final answer: inspection completed.',
+      ];
+      addMessage('assistant', rounds[1], 'test', {
+        _fromHistory: true, render_owner: 'streamed', replacement_scope: 'round',
+        round_texts: rounds,
+        tool_events: [{ round: 1, tool: 'glob', command: '{"pattern":"**/*.py"}', output: 'file.py', exit_code: 0 }],
+      });
+      return {
+        text: root.textContent,
+        thinking: root.querySelectorAll('.thinking-section').length,
+        tools: root.querySelectorAll('.agent-thread-node').length,
+      };
+    });
+    assert.equal(result.thinking, 1);
+    assert.equal(result.tools, 1);
+    assert.match(result.text, /Reasoning explicitly tagged/);
+    assert.match(result.text, /Final answer/);
+    assert.doesNotMatch(result.text, /I will inspect now/);
+  } finally { await page.close(); }
+});
 
 test('legacy history keeps round prose without explicit replacement scope', async () => {
   const page = await setup();

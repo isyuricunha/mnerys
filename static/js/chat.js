@@ -38,6 +38,7 @@ import {
 import { createTerminalStreamError, isRecoverableStreamError } from './chatStreamErrors.js';
 import { toolEventCallId, toolNodeForEvent } from './toolEventIdentity.mjs';
 import { toolReceiptStatus, toolOutputHeading } from './toolReceiptPresentation.mjs';
+import { projectToolRoundText } from './toolRoundPresentation.mjs';
 import { loadPanel } from './panels.js?v=20260909movepicklayer1';
 import { invalidateSettings } from './appConfig.js';
 
@@ -4848,7 +4849,31 @@ import { invalidateSettings } from './appConfig.js';
                 }
                 // --- Finalize current text bubble (only once per round) ---
                 if (spinner && spinner.element) spinner.destroy();
-                _finalizeRoundRender();
+                const _toolRoundFinalization = _finalizeRoundRender();
+                if (!_docFenceOpened && !_editorProgress && _toolRoundFinalization?.hasContent) {
+                  // The tool call itself, not a guess about wording, establishes
+                  // this as an intermediate tool round. Replace its normal
+                  // narration with the tool timeline, but retain explicitly
+                  // tagged thinking when the provider supplied it.
+                  const projected = projectToolRoundText(roundText, {
+                    toolWasCalled: true,
+                    toolTimelineOwnsProgress: true,
+                    extractThinkingBlocks: markdownModule.extractThinkingBlocks,
+                  });
+                  if (projected !== roundText) {
+                    const toolRoundBubble = _toolRoundFinalization.holder;
+                    if (!projected.trim()) {
+                      toolRoundBubble.style.display = 'none';
+                      if (lastContentRoundHolder === toolRoundBubble) lastContentRoundHolder = null;
+                    } else {
+                      const toolRoundBody = toolRoundBubble.querySelector('.body');
+                      if (toolRoundBody) {
+                        const streamContent = _ensureStreamLayout(toolRoundBody);
+                        streamContent.innerHTML = markdownModule.processWithThinking(projected);
+                      }
+                    }
+                  }
+                }
 
                 // Track tool name for contextual spinner labels
                 _lastToolName = json.tool || '';

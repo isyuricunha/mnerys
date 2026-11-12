@@ -276,5 +276,29 @@ answer, the chronological tool cards, and explicit tagged reasoning.
 This is presentation semantics, not a model-specific workaround or a new
 authorization/agent policy.
 
+## Tool-round narration: timeline, not duplicate answers
+
+A model may emit ordinary prose together with native tool calls; this text
+is not a thinking event. The Web renderer suppresses redundant *prose*
+bubbles once an actual tool call establishes that the round is an
+intermediate tool round. The verified tool cards become the visible progress,
+followed by a separate, canonical answer after the last tool call. Explicit
+provider thinking remains available in its own collapsible section.
+
+Live streaming makes the decision on the `tool_start` event, never from a
+phrase matcher. On persisted replay, the same presentation projection applies
+only when round-correlated tool receipts and a distinct final round prove the
+chronology. Failed/incomplete or legacy turns without a proven final keep
+their ordinary prose. Raw model round text and tool receipts remain in the
+unchanged event ledger for audit, resumption, and authorization; suppression
+is presentation-only and does not erase the original record.
+
+Agent instructions additionally ask models to call tools without work-plan
+preambles and to start the final reply with substantive findings rather than
+"I'll now summarize". The model may still choose its own words; the
+presentation layer must never fabricate a final answer or reinterpret normal
+prose as reasoning. Browser history tests and direct presentation tests verify
+these boundaries independently of the model's provider.
+
 No secrets, private endpoints, server identifiers or real user transcripts
 should be added to published documentation.

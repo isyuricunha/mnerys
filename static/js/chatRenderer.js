@@ -15,6 +15,7 @@ import { matchModelKey } from './model/matchKey.js';
 import { getTools } from './appConfig.js';
 import { getShowPersonaName } from './presets.js?v=20260908personaname1';
 import { toolReceiptStatus, toolOutputHeading } from './toolReceiptPresentation.mjs';
+import { projectToolRoundText } from './toolRoundPresentation.mjs';
 
 const SEARCH_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>';
 const REPORT_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></svg>';
@@ -3307,6 +3308,15 @@ export function addMessage(role, content, modelName, metadata) {
 	            + (txt ? '\n\n' + txt : '');
 	        }
 
+        const roundTools = toolsByRound[roundNum] || [];
+        const separateFinalFollows = metadata?.replacement_scope === 'round'
+          && roundTexts.some((text, index) => index > r && String(text || '').trim());
+        txt = projectToolRoundText(txt, {
+          toolWasCalled: roundTools.length > 0,
+          toolTimelineOwnsProgress: separateFinalFollows,
+          extractThinkingBlocks: markdownModule.extractThinkingBlocks,
+        });
+
         if (txt) {
           const wrap = document.createElement('div');
           wrap.className = 'msg msg-ai' + (r > 0 ? ' msg-continuation' : '');
@@ -3373,7 +3383,6 @@ export function addMessage(role, content, modelName, metadata) {
           lastMsgAi = wrap;
         }
 
-        const roundTools = toolsByRound[roundNum] || [];
         if (roundTools.length > 0) {
           // Reuse previous thread if no text separated us (merge consecutive tool rounds)
           let threadWrap = null;

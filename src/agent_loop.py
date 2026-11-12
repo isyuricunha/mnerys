@@ -7010,6 +7010,8 @@ The block executes automatically and you see the output."""
 _AGENT_RULES = """\
 ## Rules
 - Only use tools when needed. Don't search for things you already know.
+- During a tool-calling round, invoke the tools directly. Do not add speculative work narration such as "Let me look" or "I'll check the files"; the tool timeline displays verified activity.
+- Once the tools finish, begin the final answer with requested findings, verified actions, or useful conclusions. Do not preface it with "Let me summarize" or "I'll now list the findings". Preserve meaningful reasoning, caveats, evidence, and actual errors.
 - For web lookup/search/latest/current requests, use `web_search` or `web_fetch`. Do NOT use `bash`, `python`, `curl`, `requests`, or scraping code for web lookup unless web tools are disabled or already failed.
 - If `web_search` is listed in this prompt, web search is available. Do NOT tell the user search/web tools are unavailable.
 - These exact tags execute automatically. For showing code examples, use ```shell, ```sh, ```py, etc. instead.
@@ -7063,6 +7065,8 @@ _API_AGENT_RULES = """\
 - Prefer native tool/function calling when tools are needed.
 - Only call tools when they materially help answer the request.
 - You MUST use tools to take action — do not describe what you would do. Act, don't narrate.
+- During tool-calling rounds, call tools directly without preliminary narration ("Let me look", "I'll check the workspace"). The verified tool timeline already shows progress.
+- Once tools finish, start the final answer directly with the requested results, summary, or conclusion. Do not prepend a work plan or meta-introduction ("I'll now summarize", "Let me list my findings"); preserve verified evidence, actual errors, and substantive caveats.
 - For web lookup/search/latest/current requests, call `web_search` or `web_fetch`. Do NOT use shell, Python, curl, requests, or scraping code for web lookup unless web tools are unavailable or already failed.
 - If `web_search` is listed in this prompt, web search is available. Do NOT tell the user search/web tools are unavailable.
 - For products, hardware, software, launches, and releases, distinguish announcement date from release/ship/availability date. Do not call an announced future product "current" or "available" unless the evidence says it is shipping/available now.
