@@ -492,6 +492,33 @@ def _models_dev_provider_ids(provider_hint: Optional[str], endpoint_url: Optiona
     return aliases
 
 
+def cached_reasoning_metadata(
+    model_id: str,
+    endpoint_url: Optional[str] = None,
+    *,
+    provider_hint: Optional[str] = None,
+) -> dict:
+    """Read reasoning flags only from the offline models.dev snapshot.
+
+    Picker/catalog endpoints may call this for every listed model. Do not
+    use resolve_model_metadata() here: that resolver can probe the remote
+    endpoint for context length, blocking unrelated models on a bad route.
+    Unknown fields stay absent; this function never starts network I/O.
+    """
+    mid = str(model_id or "").strip()
+    if not mid:
+        return {}
+    entry = _cache.lookup(
+        _models_dev_provider_ids(provider_hint, endpoint_url), mid,
+    )
+    if not isinstance(entry, dict):
+        return {}
+    return {
+        "reasoning": entry.get("reasoning"),
+        "reasoning_options": entry.get("reasoning_options"),
+    }
+
+
 def resolve_model_metadata(
     provider_hint: Optional[str],
     model_id: str,

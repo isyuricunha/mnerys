@@ -306,5 +306,26 @@ output is part of output tokens. Unknown usage breakdowns stay absent instead
 of being estimated as cache hits. Presentation changes do not change cache
 keys, cache affinity, provider accounting or the raw request transcript.
 
+## Cached model discovery and session initialization
+
+A newly registered OpenAI-compatible endpoint must never prevent the rest of
+the model selector from loading. The catalog builder reads reasoning levels
+from the locally cached models.dev snapshot; it does not call the full metadata
+resolver, whose context discovery can initiate synchronous remote `/models`
+requests for unfamiliar model IDs. Endpoint discovery remains separately
+bounded and retains previously cached model IDs on probe failures.
+
+The Web model catalog GET has a finite timeout and an explicit failure state;
+a failed refresh preserves already rendered models rather than leaving a
+spinner indefinitely or clearing usable cached entries. The shared request
+helper is tested for success, timeout, HTTP failures and malformed responses.
+
+Chat session creation and hydration share the same reasoning-effort field
+across the SQLAlchemy record and in-memory dataclass. An unknown provider may
+still lack an effort selector, but must never make session construction fail.
+These fixes require no credential changes or schema migration. Verification
+uses only affected tests and a bounded cached-catalog probe; full regression
+suites run in CI, not on the small preview server.
+
 No secrets, private endpoints, server identifiers or real user transcripts
 should be added to published documentation.

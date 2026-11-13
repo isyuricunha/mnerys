@@ -12,6 +12,7 @@ import spinnerModule from './spinner.js';
 import { modelColor } from './chatRenderer.js?v=20260914metricssummary1';
 import { providerLogo } from './providers.js';
 import { sortModelIds } from './modelSort.js';
+import { fetchModelCatalog } from './modelCatalogRequest.mjs';
 
 let API_BASE = '';
 let _cachedItems = []; // cached /api/models items for model-switch dropdown
@@ -180,6 +181,7 @@ export async function refreshModels(force = false, opts = {}) {
   if (box && (!needsFetch || !hadRenderedRows)) box.innerHTML = '';
   if (needsFetch) {
     let _loadingSpinner = null;
+    let _loadFailed = false;
     if (box) {
       if (hadRenderedRows) {
         box.classList.add('models-refreshing');
@@ -202,12 +204,10 @@ export async function refreshModels(force = false, opts = {}) {
         const _url = `${API_BASE}/api/models` + (force
           ? `?refresh=true${opts.waitForRefresh ? '&wait_refresh=true' : ''}`
           : '?background=false');
-        _fetchInflight = fetch(_url, { credentials: 'same-origin' })
-          .then(async (res) => {
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            const data = await res.json();
-            return { data, seq: _seq };
-          })
+        // Bounded model catalog request: a bad provider must not leave the
+        // picker loading forever. The shared fetch contract is regression-tested.
+        _fetchInflight = fetchModelCatalog(_url)
+          .then(data => ({ data, seq: _seq }))
           .finally(() => { _fetchInflight = null; });
       }
       const { data, seq } = await _fetchInflight;
@@ -215,13 +215,16 @@ export async function refreshModels(force = false, opts = {}) {
       _lastFetchTime = Date.now();
       _cachedItems = data.items || [];
     } catch (e) {
-      console.error(e);
-      if (box) box.textContent = '(scan failed)';
+      _loadFailed = true;
+      console.error('[models] list request failed:', e?.name || 'error');
+      // Preserve any previously rendered models; when there are none, show
+      // a retryable failure rather than a spinner or a blank menu.
+      if (box && !hadRenderedRows) box.textContent = '(model list unavailable — retry)';
       return;
     } finally {
       try { _loadingSpinner && _loadingSpinner.stop && _loadingSpinner.stop(); } catch (_) {}
       if (box) box.classList.remove('models-refreshing');
-      if (box) box.innerHTML = '';
+      if (box && !_loadFailed) box.innerHTML = '';
     }
   }
   if (!box) return;

@@ -94,6 +94,9 @@ class Session:
     # closed rather than guess when these are missing.
     revision: Optional[int] = None
     incarnation_id: Optional[str] = None
+    # Keyword-only preserves the legacy positional constructor signature.
+    # The ORM and session manager already store this provider effort.
+    reasoning_effort: Optional[str] = field(default=None, kw_only=True)
     _approval_binding: tuple | None = field(default=None, init=False, repr=False, compare=False)
 
     def grant_chat_session_approval(self) -> None:

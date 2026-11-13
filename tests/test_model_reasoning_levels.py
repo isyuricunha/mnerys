@@ -37,17 +37,29 @@ def test_provider_reported_metadata_is_authoritative():
 def test_catalog_real_lists_are_not_stringified(monkeypatch):
     import src.model_metadata as module
     monkeypatch.setattr(
-        module, "resolve_model_metadata",
-        lambda *a, **kw: SimpleNamespace(
-            reasoning=SimpleNamespace(value=True),
-            reasoning_options=SimpleNamespace(value=[
-                {"type": "effort", "values": ["low", "max"]},
-            ]),
-        ),
+        module, "cached_reasoning_metadata",
+        lambda *a, **kw: {
+            "reasoning": True,
+            "reasoning_options": [{"type": "effort", "values": ["low", "max"]}],
+        },
     )
     assert supported_reasoning_levels(
         "unlisted-reasoning-model", "https://someprovider.example/v1"
     ) == ["low", "max"]
+
+
+def test_picker_never_probes_remote_context_during_reasoning_lookup(monkeypatch):
+    import src.model_metadata as metadata
+    import src.model_context as context
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Model list triggered context or network discovery")
+    monkeypatch.setattr(metadata, "resolve_model_metadata", forbidden)
+    monkeypatch.setattr(context, "get_context_length_known", forbidden)
+    # Unknown OpenAI-compatible models must not trigger remote probing.
+    for i in range(40):
+        assert supported_reasoning_levels(
+            f"unlisted-model-{i}", "https://gateway.example.com/v1"
+        ) == []
 
 
 @pytest.mark.parametrize(("setting", "mode", "expected"), (

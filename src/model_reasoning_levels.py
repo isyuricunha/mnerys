@@ -46,11 +46,15 @@ def supported_reasoning_levels(
     meta = get_chatgpt_model_metadata(mid)
     if meta:
         return normalize(meta.get("supported_reasoning_levels"))
+    # The model picker must NEVER trigger network/context probing. The full
+    # resolve_model_metadata() resolver may fetch /v1/models to discover
+    # context length, which blocked the entire model catalog when a new
+    # remote endpoint was slow. Read only the cached models.dev snapshot.
     try:
-        from src.model_metadata import resolve_model_metadata
-        resolved = resolve_model_metadata(None, mid, endpoint_url)
-        if resolved.reasoning.value is True:
-            options = resolved.reasoning_options.value or []
+        from src.model_metadata import cached_reasoning_metadata
+        cached = cached_reasoning_metadata(mid, endpoint_url)
+        if cached.get("reasoning") is True:
+            options = cached.get("reasoning_options") or []
             if isinstance(options, list):
                 for option in options:
                     if isinstance(option, dict) and option.get("type") == "effort":
