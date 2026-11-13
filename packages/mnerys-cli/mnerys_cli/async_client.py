@@ -203,6 +203,14 @@ class AsyncGatewayClient:
         )
         return response.json()
 
+    async def reasoning(self) -> dict:
+        return (await self._request("GET", "/api/v1/reasoning")).json()
+
+    async def set_reasoning(self, effort: str) -> dict:
+        return (await self._request(
+            "PUT", "/api/v1/reasoning", json_body={"effort": effort},
+        )).json()
+
     async def models(self) -> list[dict]:
         response = await self._request("GET", "/api/v1/models")
         return (response.json() or {}).get("models", [])

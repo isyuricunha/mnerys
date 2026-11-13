@@ -12,7 +12,7 @@ from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.message import Message
 from textual.screen import Screen
-from textual.widgets import TextArea
+from textual.widgets import Select, TextArea
 
 from mnerys_cli.errors import MnerysCliError
 from mnerys_cli.tui.events import TurnTracker
@@ -77,6 +77,9 @@ class ChatScreen(Screen[None]):
         self._sending = False
         self._active_message: AssistantMessage | None = None
         self._active_tracker: TurnTracker | None = None
+        self.reasoning_preference = "auto"
+        # Ignore Textual's mount-time Select.Changed event until Gateway GET completes.
+        self._loading_reasoning = True
 
     def compose(self):
         with Vertical():
@@ -84,6 +87,17 @@ class ChatScreen(Screen[None]):
             yield self.header
             self.conversation = VerticalScroll(id="conversation")
             yield self.conversation
+            yield Select(
+                [(label, value) for label, value in (
+                    ("Reasoning · Auto", "auto"),
+                    ("Reasoning · Off", "off"),
+                    ("Reasoning · Low", "low"),
+                    ("Reasoning · Medium", "medium"),
+                    ("Reasoning · High", "high"),
+                    ("Reasoning · Max", "max"),
+                )],
+                value="auto", allow_blank=False, id="reasoning-choice",
+            )
             yield ChatInput(
                 id="composer", placeholder="Message the Gateway… (Enter sends, Alt+Enter newline)",
                 soft_wrap=True,
@@ -92,6 +106,7 @@ class ChatScreen(Screen[None]):
     async def on_mount(self) -> None:
         self._update_header()
         await self.reload_history()
+        await self._load_reasoning_preference()
         # Keyboard-first: typing must land in the composer the moment the
         # conversation opens; the scroll list otherwise keeps the focus.
         await self._focus_composer()
@@ -99,6 +114,44 @@ class ChatScreen(Screen[None]):
     async def _focus_composer(self) -> None:
         composer = self.query_one(ChatInput)
         composer.focus()
+
+    async def _load_reasoning_preference(self) -> None:
+        self._loading_reasoning = True
+        try:
+            response = await self.client.reasoning()
+            preference = str(response.get("effort") or "auto")
+            if preference not in {"auto", "off", "low", "medium", "high", "max"}:
+                preference = "auto"
+            self.reasoning_preference = preference
+            self.query_one("#reasoning-choice", Select).value = preference
+        except MnerysCliError as exc:
+            await self.conversation.mount(SystemNotice(
+                f"could not load reasoning preference: {safe_markup(str(exc))}",
+                tone="error",
+            ))
+        finally:
+            self._loading_reasoning = False
+
+    async def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id != "reasoning-choice" or self._loading_reasoning:
+            return
+        value = str(event.value)
+        if value not in {"auto", "off", "low", "medium", "high", "max"}:
+            return
+        try:
+            response = await self.client.set_reasoning(value)
+            self.reasoning_preference = str(response["effort"])
+            await self.conversation.mount(SystemNotice(
+                f"Global reasoning: {self.reasoning_preference} (Chat, Utility, Research)",
+            ))
+        except MnerysCliError as exc:
+            self._loading_reasoning = True
+            self.query_one("#reasoning-choice", Select).value = self.reasoning_preference
+            self._loading_reasoning = False
+            await self.conversation.mount(SystemNotice(
+                f"reasoning preference not saved: {safe_markup(str(exc))}",
+                tone="error",
+            ))
 
     def _update_header(self) -> None:
         name = safe_markup(self.session_name or self.session_id)

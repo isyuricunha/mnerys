@@ -720,6 +720,18 @@ missing usage stays unknown). Evidence:
 `tests/test_native_reasoning_contract.py` (14) + the full affected round
 (1213 green). Contract: `docs/architecture/NATIVE_REASONING.md`.
 
+**Increment 5 (focused integration): account-global reasoning preference and
+cross-client parity.** A single owner-scoped Gateway API exposes Auto, Off,
+Low, Medium, High and Max to Web (composer), CLI and TUI, with the same
+selection applied when Chat, Utility or Research requests use a supported
+model. Provider adapters translate only documented model-supported levels;
+unsupported values are omitted rather than guessed. Account preferences
+override legacy per-session effort unless set to Auto, and endpoint renaming
+updates its label in place without replacing credentials or model bindings.
+New isolated unit/JS tests cover ownership, mapping, three transports, model
+role dispatch and composer placement; these focused checks do NOT replace the
+full CI or the M5.4 two-provider acceptance exit gate.
+
 - Support validated provider adapters and account configurations:
   authorized Codex/ChatGPT subscription OAuth when terms allow,
   official Claude Code CLI/login integration only through permitted

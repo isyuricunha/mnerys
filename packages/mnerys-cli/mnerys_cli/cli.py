@@ -97,6 +97,16 @@ def build_parser() -> argparse.ArgumentParser:
                         help=argparse.SUPPRESS)
     models.add_argument("--json", action="store_true")
 
+    reasoning = _common_parser(
+        subparsers, "reasoning",
+        "show or set global reasoning effort for Chat, Utility and Research",
+    )
+    reasoning.add_argument(
+        "level", nargs="?", choices=("auto", "off", "low", "medium", "high", "max"),
+        help="omit to inspect; supply a level to save it for this account",
+    )
+    reasoning.add_argument("--json", action="store_true")
+
     tools = _common_parser(
         subparsers, "tools", "list discoverable tools",
     )
@@ -169,6 +179,8 @@ def main(argv: list[str] | None = None) -> int:
             return commands._discover(args, "agents")
         if args.command == "models":
             return commands._discover(args, "models")
+        if args.command == "reasoning":
+            return commands.cmd_reasoning(args)
         if args.command == "tools":
             return commands._discover(args, "tools")
         if args.command == "doctor":

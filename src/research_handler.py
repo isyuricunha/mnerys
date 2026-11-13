@@ -357,6 +357,7 @@ class ResearchHandler:
                         session_id=session_id,
                         extraction_timeout=extraction_timeout,
                         extraction_concurrency=extraction_concurrency,
+                        owner=owner,
                     ),
                     timeout=hard_timeout,
                 )
@@ -976,6 +977,7 @@ class ResearchHandler:
         extraction_timeout: int = None,
         extraction_concurrency: int = None,
         session_id: str = "",
+        owner: str = "",
     ) -> str:
         """
         Run iterative deep research using the LLM-in-the-loop DeepResearcher.
@@ -1042,6 +1044,7 @@ class ResearchHandler:
                 maximum=3600,
             )
 
+            from src.global_reasoning import effective_effort
             researcher = DeepResearcher(
                 llm_endpoint=llm_endpoint,
                 llm_model=llm_model,
@@ -1058,6 +1061,9 @@ class ResearchHandler:
                 search_provider=search_provider,
                 category=category,
                 session_id=session_id,
+                reasoning_effort=effective_effort(
+                    llm_model, llm_endpoint, owner=owner,
+                ),
             )
             if _task_entry is not None:
                 _task_entry["researcher"] = researcher

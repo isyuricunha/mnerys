@@ -2157,11 +2157,14 @@ def setup_chat_routes(
             reasoning_effort = str(req_effort).strip().lower()
         elif session_mode.startswith("effort:"):
             reasoning_effort = session_mode[7:].strip()
-        from src.model_reasoning_levels import validate_model_reasoning_effort
-        reasoning_effort = validate_model_reasoning_effort(
-            sess.model, reasoning_effort, getattr(sess, "endpoint_url", None),
-        )
+        from src.global_reasoning import effective_effort, global_preference
         owner = effective_user(request)
+        reasoning_effort = effective_effort(
+            sess.model, getattr(sess, "endpoint_url", None),
+            owner=owner, explicit=reasoning_effort,
+        )
+        if global_preference(owner) != "auto" and reasoning_effort:
+            thinking_mode = "off" if reasoning_effort == "none" else "on"
         _reconcile_selected_route_from_request(request, sess, session, {
             "selected_model": sess.model,
             "selected_endpoint_id": chat_request.selected_endpoint_id,
@@ -2795,10 +2798,13 @@ def setup_chat_routes(
                 reasoning_effort = str(
                     getattr(sess, "reasoning_effort", None) or ""
                 ).strip().lower() or None
-            from src.model_reasoning_levels import validate_model_reasoning_effort
-            reasoning_effort = validate_model_reasoning_effort(
-                sess.model, reasoning_effort, getattr(sess, "endpoint_url", None),
+            from src.global_reasoning import effective_effort, global_preference
+            reasoning_effort = effective_effort(
+                sess.model, getattr(sess, "endpoint_url", None),
+                owner=effective_user(request), explicit=reasoning_effort,
             )
+            if global_preference(effective_user(request)) != "auto" and reasoning_effort:
+                thinking_mode = "off" if reasoning_effort == "none" else "on"
             if getattr(sess, "temperature_override", None) is not None:
                 temperature_override = float(sess.temperature_override)
             # A resumed session may omit workspace/cwd from the new request.

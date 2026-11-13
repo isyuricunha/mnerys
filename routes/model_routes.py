@@ -2874,8 +2874,13 @@ def setup_model_routes(model_discovery):
                 if "is_enabled" in body:
                     v_ie = body['is_enabled']
                     ep.is_enabled = v_ie.lower() in ('true', '1', 'yes') if isinstance(v_ie, str) else bool(v_ie)
-                if "name" in body and isinstance(body["name"], str):
-                    ep.name = body["name"].strip() or ep.name
+                if "name" in body:
+                    if not isinstance(body["name"], str):
+                        raise HTTPException(400, "Endpoint name must be text")
+                    label = body["name"].strip()
+                    if not 1 <= len(label) <= 80 or any(ord(c) < 32 for c in label):
+                        raise HTTPException(400, "Endpoint name must be 1–80 printable characters")
+                    ep.name = label
                 if "model_type" in body and isinstance(body["model_type"], str):
                     ep.model_type = body["model_type"].strip() or ep.model_type
                 if "pinned_models" in body:

@@ -1082,6 +1082,7 @@ async function loadEndpoints() {
             </div>
             <div style="display:flex;gap:4px;align-items:center;">
               ${_endpointSelectMode ? '' : `
+                <button class="admin-btn-sm" data-adm-rename-ep="${ep.id}" title="Rename endpoint" aria-label="Rename ${esc(epTitle)}">Rename</button>
                 <button class="admin-btn-sm" data-adm-toggle-ep="${ep.id}">${ep.is_enabled ? 'Disable' : 'Enable'}</button>
                 <button class="admin-btn-delete" data-adm-del-ep="${ep.id}" data-adm-ep-online="${ep.online ? '1' : '0'}">Delete</button>
                 ${hasModels ? '<svg class="admin-user-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.3;transition:transform 0.2s,opacity 0.2s;"><polyline points="6 9 12 15 18 9"/></svg>' : ''}`}
@@ -1192,6 +1193,44 @@ async function loadEndpoints() {
           }
           _setChatgptUsageExpanded(epId, authId, true);
           await _reconnectChatgptAccount(host, authId, epId);
+        }
+      });
+    });
+    queryAll('[data-adm-rename-ep]').forEach(btn => {
+      btn.addEventListener('click', async (event) => {
+        event.stopPropagation();
+        const endpointId = btn.dataset.admRenameEp;
+        const current = data.find(ep => String(ep.id) === String(endpointId));
+        if (!current) return;
+        const entered = await uiModule.styledPrompt('Rename this provider endpoint', {
+          title: 'Provider name',
+          defaultValue: current.name || '',
+          placeholder: 'e.g. AMD Token Lab',
+          confirmText: 'Rename',
+          maxLength: 80,
+        });
+        if (entered === null) return;
+        const name = entered.trim();
+        if (!name || name === current.name) return;
+        btn.disabled = true;
+        try {
+          const res = await fetch(`/api/model-endpoints/${encodeURIComponent(endpointId)}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ name }),
+          });
+          if (!res.ok) {
+            const result = await res.json().catch(() => ({}));
+            throw new Error(result.detail || `HTTP ${res.status}`);
+          }
+          await _refreshAfterEndpointChange();
+          await loadEndpoints();
+          uiModule.showToast('Provider name updated');
+        } catch (error) {
+          uiModule.showError('Could not rename provider: ' + (error.message || error));
+        } finally {
+          btn.disabled = false;
         }
       });
     });

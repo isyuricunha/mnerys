@@ -292,12 +292,17 @@ just because the same round also invoked a tool. Full original round text and
 tool receipts remain intact in the event ledger.
 
 Reasoning effort uses model-specific metadata and contract validation, not
-the Codex-only selector for OpenAI-compatible endpoints. Eligible models expose
-a per-chat effort picker and a global default for **new** sessions; explicit
-session settings win over global preferences. Unsupported levels remain
-absent rather than silently becoming zero. DeepSeek V4 honors the provider's
-documented low/high/max effort and optional off state; custom upstreams do
-not receive unverified vendor-specific fields.
+the Codex-only selector for OpenAI-compatible endpoints. The Gateway owns one
+account-wide preference: Auto, Off, Low, Medium, High or Max. Web exposes it
+beside the composer; the CLI (mnerys reasoning) and TUI edit the same
+authenticated /api/v1/reasoning resource. Chat, Utility and Research share
+one resolution policy. A non-Auto account preference takes precedence over
+legacy per-session/Utility overrides. Auto preserves provider defaults and
+documented legacy session overrides. When a model cannot support the selected
+level, no fictitious API field is sent; the displayed preference is an intent,
+not evidence of an applied provider-native setting. DeepSeek V4 honors its
+documented low/high/max effort and optional off state; custom upstreams
+receive only provider-supported fields.
 
 Message statistics distinguish the **sum across model API requests** from
 **context occupancy of the current request**. Cached input is already part of

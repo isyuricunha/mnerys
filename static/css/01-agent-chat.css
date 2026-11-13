@@ -2672,6 +2672,11 @@ body.bg-pattern-ascii-fireflies {
       background: color-mix(in srgb, var(--fg) 8%, transparent);
       border-color: color-mix(in srgb, var(--fg) 20%, transparent);
     }
+    /* Keep the global reasoning button reachable inside narrow chat bars. */
+    @container chatbar (max-width: 520px) {
+      .chat-input-right .reasoning-effort-btn { padding-inline: 6px; gap: 3px; }
+      .chat-input-right .reasoning-effort-prefix { display: none; }
+    }
     .reasoning-effort-chevron {
       opacity: 0.5;
       transition: transform 0.15s;

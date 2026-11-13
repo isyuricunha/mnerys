@@ -363,7 +363,9 @@ class DeepResearcher:
         search_provider: Optional[str] = None,
         category: Optional[str] = None,
         session_id: str = "",
+        reasoning_effort: Optional[str] = None,
     ):
+        self.reasoning_effort = reasoning_effort
         self.llm_endpoint = llm_endpoint
         self.llm_model = llm_model
         self.simple_research_mode = self._looks_like_small_local_model(llm_model)
@@ -636,6 +638,7 @@ class DeepResearcher:
             max_tokens=max_tokens,
             headers=self.llm_headers,
             timeout=timeout,
+            reasoning_effort=self.reasoning_effort,
         )
         return strip_thinking(response)
 

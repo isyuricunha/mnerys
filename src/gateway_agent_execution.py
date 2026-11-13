@@ -169,10 +169,23 @@ async def stream_admitted_agent_turn(
         "yolo_enabled": bool(getattr(session, "yolo_enabled", False)),
         "native_tool_catalog": True,
     })
-    # M5.4 increment 4: the session's persisted reasoning preference fills the
-    # gap when the caller sent none (server-owned like YOLO; translated
-    # per-model by the adapters — never an authority change).
-    options.setdefault("reasoning_effort", getattr(session, "reasoning_effort", None))
+    # One account-global preference applies through this shared Gateway path,
+    # regardless of whether the caller is Web, CLI or TUI. A legacy per-session
+    # effort is considered only while the global preference is Auto.
+    from src.global_reasoning import effective_effort, global_preference
+    mode = str(getattr(session, "thinking_mode", "") or "")
+    legacy = (mode.removeprefix("effort:") if mode.startswith("effort:") else
+              getattr(session, "reasoning_effort", None))
+    chosen = effective_effort(
+        model, endpoint_url, owner=owner,
+        explicit=options.get("reasoning_effort") or legacy,
+    )
+    if global_preference(owner) != "auto":
+        options["reasoning_effort"] = chosen
+        if chosen:
+            options["thinking_mode"] = "off" if chosen == "none" else "on"
+    elif not options.get("reasoning_effort"):
+        options["reasoning_effort"] = chosen
 
     # The inner generator must close before bridge/contract contextvars reset
     # when the transport disconnects, cancels or errors mid-stream.

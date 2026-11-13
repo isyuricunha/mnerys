@@ -132,6 +132,26 @@ def _discover(args: argparse.Namespace, kind: str) -> int:
 
 
 # ---------------------------------------------------------------------------
+# reasoning — one authenticated Gateway preference, shared by all clients
+# ---------------------------------------------------------------------------
+
+def cmd_reasoning(args: argparse.Namespace) -> int:
+    _require_profile(args)
+    with _client_for(args) as client:
+        result = (
+            client.set_reasoning(args.level)
+            if args.level is not None else client.reasoning()
+        )
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        print("Reasoning effort: " + str(result.get("effort", "auto")))
+        print("Scope: account · Chat, Utility, Research · Web, CLI, TUI")
+        print("Unsupported provider levels are omitted or mapped only when documented.")
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # chat
 # ---------------------------------------------------------------------------
 

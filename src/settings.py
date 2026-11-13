@@ -295,7 +295,7 @@ _PER_USER_KEYS = {
     # Default chat endpoint / model — without per-user resolution every new
     # account inherited whatever the most-recent admin picked, which then
     # got injected into the chat composer on first open.
-    "default_endpoint_id", "default_model",
+    "default_endpoint_id", "default_model", "default_reasoning_effort",
     "utility_endpoint_id", "utility_model", "utility_model_fallbacks",
     "utility_reasoning_effort",
     "research_endpoint_id", "research_model",

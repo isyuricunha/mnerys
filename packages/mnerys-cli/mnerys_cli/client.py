@@ -130,6 +130,16 @@ class GatewayClient:
         response = self._request("POST", "/api/v1/sessions", json_body=body)
         return response.json()
 
+    def reasoning(self) -> dict:
+        """Read the account-global Chat/Utility/Research reasoning preference."""
+        return self._request("GET", "/api/v1/reasoning").json()
+
+    def set_reasoning(self, effort: str) -> dict:
+        """Change the same authenticated Gateway setting used by Web/TUI."""
+        return self._request(
+            "PUT", "/api/v1/reasoning", json_body={"effort": effort},
+        ).json()
+
     def models(self) -> list[dict]:
         response = self._request("GET", "/api/v1/models")
         return (response.json() or {}).get("models", [])

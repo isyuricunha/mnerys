@@ -724,6 +724,38 @@ async def revoke_approval_rule(rule_id: str, request: Request) -> dict:
     return {"revoked": rule_id}
 
 
+class ReasoningPreferenceBody(BaseModel):
+    effort: str = Field(min_length=1, max_length=16)
+
+
+@router.get("/reasoning")
+async def get_reasoning_preference(request: Request) -> dict:
+    """One owner-scoped preference for all clients and LLM work roles."""
+    owner = _require_owner(request)
+    from src.global_reasoning import CHOICES, global_preference
+    return {"effort": global_preference(owner), "choices": list(CHOICES),
+            "scope": "account", "roles": ["chat", "utility", "research"]}
+
+
+@router.put("/reasoning")
+async def put_reasoning_preference(body: ReasoningPreferenceBody, request: Request) -> dict:
+    """Store one account preference without changing another user's sessions."""
+    owner = _require_owner(request)
+    from src.global_reasoning import CHOICES, normalize_preference
+    from routes.prefs_routes import _load_for_user, _save_for_user
+    try:
+        effort = normalize_preference(body.effort)
+    except ValueError as exc:
+        raise HTTPException(400, "Unsupported reasoning preference") from exc
+    prefs = _load_for_user(owner)
+    # Keep explicit Auto as a non-empty owner override: an empty preference
+    # would accidentally inherit an administrator's global default.
+    prefs["default_reasoning_effort"] = effort
+    _save_for_user(owner, prefs)
+    return {"effort": effort, "choices": list(CHOICES),
+            "scope": "account", "roles": ["chat", "utility", "research"]}
+
+
 @router.get("/models")
 async def discovery_models(request: Request) -> dict:
     """Capability discovery: model ids and names, never credentials."""

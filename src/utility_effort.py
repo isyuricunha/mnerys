@@ -1,16 +1,10 @@
-"""Reasoning effort for utility-role LLM calls.
+"""Utility-role LLM effort from the shared account Gateway contract.
 
-One owner for the rule.  Precedence for a utility call:
-
-1. an explicit caller effort (never touched here);
-2. the ``utility_reasoning_effort`` setting, sent only to routes on the
-   utility chain (the Utility endpoint/model plus its fallbacks, matched by
-   ``(url, model)``);
-3. the chat session's own effort (``thinking_mode == "effort:<level>"``), when
-   the call is made for a chat session and its route is that session's route.
-
-Every level is validated against what the model advertises; a model without
-evidence gets nothing.  Calls with no session only ever use (2).
+A non-Auto account-wide preference overrides legacy Utility/fallback and
+session choices. Auto preserves the historical Utility-specific route setting,
+per-fallback override and session-level preference (in that order).
+Every emitted level is checked against verified model capabilities; unknown
+support means no provider-specific effort field, not a fabricated value.
 """
 from typing import Optional
 
@@ -33,7 +27,11 @@ def configured_effort(owner: Optional[str] = None) -> str:
     """The raw setting, lowercased; empty when unset (the default)."""
     from src.settings import get_user_setting
 
-    return str(get_user_setting("utility_reasoning_effort", owner or "", "") or "").strip().lower()
+    from src.global_reasoning import global_preference
+    preferred = global_preference(owner)
+    return preferred if preferred != "auto" else str(
+        get_user_setting("utility_reasoning_effort", owner or "", "") or ""
+    ).strip().lower()
 
 
 def fallback_route_efforts(owner: Optional[str] = None) -> dict[tuple[str, str], str]:
@@ -70,21 +68,19 @@ def fallback_route_efforts(owner: Optional[str] = None) -> dict[tuple[str, str],
 
 def effort_for_route(url: str, model: str, owner: Optional[str] = None) -> Optional[str]:
     """Validated effort for ``(url, model)``, or None when it must not be sent."""
+    from src.global_reasoning import effective_effort, global_preference
+    if global_preference(owner) != "auto":
+        return (effective_effort(model, url, owner=owner)
+                if (url, model) in utility_routes(owner) else None)
     fb_efforts = fallback_route_efforts(owner)
     if (url, model) in fb_efforts:
-        fb_effort = fb_efforts[(url, model)]
-        if not fb_effort or fb_effort in {"off", "none", "default"}:
-            return None
-        from src.chatgpt_subscription import validate_reasoning_effort
-
-        return validate_reasoning_effort(model, fb_effort)
-
+        return effective_effort(
+            model, url, owner=owner, explicit=fb_efforts[(url, model)],
+        )
     effort = configured_effort(owner)
     if not effort or (url, model) not in utility_routes(owner):
         return None
-    from src.chatgpt_subscription import validate_reasoning_effort
-
-    return validate_reasoning_effort(model, effort)
+    return effective_effort(model, url, owner=owner, explicit=effort)
 
 
 def session_effort(session) -> Optional[str]:
@@ -113,6 +109,9 @@ def effort_for_call(url: str, model: str, owner: Optional[str] = None, session=N
     a lookup failure means "send nothing".
     """
     try:
+        from src.global_reasoning import global_preference, effective_effort
+        if global_preference(owner) != "auto":
+            return effective_effort(model, url, owner=owner)
         raw = configured_effort(owner)
         if raw in {"off", "none", "default"}:
             return None
@@ -122,9 +121,7 @@ def effort_for_call(url: str, model: str, owner: Optional[str] = None, session=N
         level = session_effort(session)
         if not level or not _is_session_route(url, model, session):
             return None
-        from src.chatgpt_subscription import validate_reasoning_effort
-
-        return validate_reasoning_effort(model, level)
+        return effective_effort(model, url, owner=owner, explicit=level)
     except Exception:
         return None
 
@@ -136,8 +133,12 @@ def candidate_effort_factory(owner=None):
     Otherwise a factory sending the effort only to utility-chain candidates
     (owner-scoped) whose model advertises it.
     """
+    from src.global_reasoning import global_preference
     raw = configured_effort(owner)
-    has_primary = bool(raw and raw not in {"off", "none", "default"})
+    has_primary = (
+        global_preference(owner) != "auto"
+        or bool(raw and raw not in {"off", "none", "default"})
+    )
     fb_efforts = fallback_route_efforts(owner)
     has_fb = any(eff and eff not in {"off", "none", "default"} for eff in fb_efforts.values())
     if not has_primary and not has_fb:

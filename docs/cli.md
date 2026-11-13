@@ -47,11 +47,21 @@ mnerys connect --endpoint https://gateway.example.com
 mnerys chat "message" [--session ID] [--mode chat|agent] [--json]
 mnerys agents list
 mnerys models list
+mnerys reasoning [auto|off|low|medium|high|max] [--json]
 mnerys tools list
 mnerys doctor
 mnerys serve [--host 127.0.0.1] [--port 7021]
 mnerys tui [--profile NAME]
 ```
+
+## Shared reasoning preference
+
+The account-global reasoning selection is controlled by the authenticated
+Gateway, not a CLI-local configuration file. Run `mnerys reasoning` to show
+the current account choice, or `mnerys reasoning max` (likewise auto/off/
+low/medium/high) to change it. The choice immediately applies to subsequent
+Chat, Utility and Research calls from Web, CLI and TUI; only model-supported
+provider values are sent. `--json` prints the structured Gateway response.
 
 ## Interactive TUI
 
