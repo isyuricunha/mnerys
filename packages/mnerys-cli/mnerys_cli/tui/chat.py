@@ -71,6 +71,7 @@ class ChatScreen(Screen[None]):
         self.session_id = session_id
         self.session_name = session_name
         self.session_model: str | None = None
+        self.model_limits: dict | None = None
         self.active_pump: TurnPump | None = None
         self.pending_approval_id: str | None = None
         self._approval_bar = None
@@ -156,7 +157,35 @@ class ChatScreen(Screen[None]):
     def _update_header(self) -> None:
         name = safe_markup(self.session_name or self.session_id)
         model = safe_markup(self.session_model or "default")
-        self.header.update(f"[b]{name}[/]  [class='help-line']model {model} · ctrl+s sessions[/]")
+        limits = self.model_limits or {}
+        def fmt(field, source):
+            value = limits.get(field)
+            if not isinstance(value, int) or value <= 0:
+                return "unknown"
+            labels = {
+                "provider": "provider", "models_dev": "catalog",
+                "built_in": "estimate", "override": "override",
+            }
+            provenance = labels.get(str(limits.get(source) or ""), "unknown")
+            return f"{value:,} ({provenance})"
+        size = (
+            f"context {fmt('context_length', 'context_source')}"
+            f" · max output {fmt('max_output_tokens', 'max_output_source')}"
+        )
+        self.header.update(
+            f"[b]{name}[/]  [class='help-line']model {model} · "
+            f"{size} · ctrl+s sessions[/]"
+        )
+
+    async def _refresh_model_limits(self) -> None:
+        selected_model = self.session_model
+        try:
+            limits = await self.client.model_limits(self.session_id)
+        except MnerysCliError:
+            limits = None
+        if selected_model == self.session_model:
+            self.model_limits = limits
+            self._update_header()
 
     async def reload_history(self) -> None:
         """Load the persisted conversation from the Gateway (never local)."""
@@ -170,7 +199,7 @@ class ChatScreen(Screen[None]):
             return
         meta = detail.get("session") or {}
         self.session_model = meta.get("model") or self.session_model
-        self._update_header()
+        await self._refresh_model_limits()
         for entry in detail.get("history", []):
             await self._mount_history_entry(entry)
         self.conversation.scroll_end(animate=False, force=True)
@@ -180,7 +209,11 @@ class ChatScreen(Screen[None]):
 
         def on_model_changed(model: str) -> None:
             self.session_model = model
+            self.model_limits = None
             self._update_header()
+            self.run_worker(
+                self._refresh_model_limits(), exclusive=False, exit_on_error=False,
+            )
 
         screen = SessionsScreen(
             self.client, self.session_id, current_model=self.session_model,

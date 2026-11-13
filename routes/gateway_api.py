@@ -477,6 +477,19 @@ async def session_detail(
     }
 
 
+@router.get("/sessions/{session_id}/limits")
+async def session_model_limits(session_id: str, request: Request) -> dict:
+    """Same owner-scoped provider limits consumed by Web, CLI and TUI."""
+    import asyncio
+    from src.session_model_limits import limits_for_session
+
+    _admission, session = _admit(request, session_id)
+    limits = await asyncio.to_thread(
+        limits_for_session, session, _require_owner(request),
+    )
+    return {"session_id": session_id, "model": session.model, **limits}
+
+
 @router.get("/sessions/{session_id}/approvals")
 async def session_approvals(session_id: str, request: Request) -> dict:
     """Owner-scoped durable approval projections for one session."""

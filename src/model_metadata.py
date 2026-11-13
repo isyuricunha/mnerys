@@ -526,6 +526,7 @@ def resolve_model_metadata(
     *,
     owner: Optional[str] = None,
     provider_reported: Optional[dict] = None,
+    allow_network: bool = True,
 ) -> ModelMetadata:
     """Resolve one model's metadata with per-field precedence + provenance."""
     clean_model = str(model_id or "").strip()
@@ -583,9 +584,18 @@ def resolve_model_metadata(
     # 4. Previously verified local metadata.
     if metadata.context.source == "unknown":
         try:
-            from src.model_context import get_context_length_known
+            if allow_network:
+                from src.model_context import get_context_length_known
 
-            ctx, known = get_context_length_known(endpoint_url, clean_model)
+                ctx, known = get_context_length_known(endpoint_url, clean_model)
+            else:
+                # Display metadata is a bounded, cache-backed read. The old
+                # context discovery path may make unauthenticated /models calls
+                # with a five-second network timeout: do not repeat it here.
+                from src.model_context import _lookup_known
+
+                ctx = _lookup_known(clean_model)
+                known = ctx is not None
             if known:
                 metadata.context = apply(metadata.context, ctx, "built_in", "heuristic")
         except Exception:

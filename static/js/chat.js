@@ -6,6 +6,7 @@
 // ES6 module — IIFE removed
 
 import Storage from './storage.js';
+import { tokenCount, sourceLabel, outputSliderSpec } from './contextLimitsPresentation.mjs';
 import uiModule from './ui.js?v=20260916largetoolscroll1';
 import sessionModule from './sessions.js';
 import chatRenderer, { renderToolIcon } from './chatRenderer.js?v=20260914metricssummary1';
@@ -574,9 +575,14 @@ import { invalidateSettings } from './appConfig.js';
     bar.appendChild(fill);
     popup.appendChild(bar);
 
+    const contextSource = sourceLabel(d.context_source);
+    const outputSource = sourceLabel(d.max_output_source);
+    const hasContext = Number.isSafeInteger(d.context_length) && d.context_length > 0;
     const rows = [
-      ['Used', `${_fmtContextNumber(d.used_tokens)} / ${_fmtContextNumber(d.context_length)}`],
-      ['Usage', `${pct}%`],
+      ['Used', `${tokenCount(d.used_tokens) === 'Unknown' ? '0' : tokenCount(d.used_tokens)} / ${tokenCount(d.context_length)}`],
+      ['Context limit', contextSource],
+      ['Usage', hasContext && d.context_percent != null ? `${pct}% (estimated)` : 'Unknown'],
+      ['Max output', `${tokenCount(d.max_output_tokens)} · ${outputSource}`],
       ['Window model', modelShort],
       ['Messages', `${Number(d.messages || 0).toLocaleString()}`],
     ];
@@ -587,6 +593,7 @@ import { invalidateSettings } from './appConfig.js';
       a.textContent = label;
       const b = document.createElement('span');
       b.textContent = value;
+      b.title = value;
       row.appendChild(a);
       row.appendChild(b);
 	      popup.appendChild(row);
@@ -709,11 +716,56 @@ import { invalidateSettings } from './appConfig.js';
       const input = document.createElement('input');
       Object.assign(input, { type: 'range', min: String(min), max: String(max), step: String(step), value: String(value), className: 'chat-context-threshold-slider preset-range' });
       input.addEventListener('input', () => { row.querySelector('.chat-context-threshold-top span:last-child').textContent = formatter(Number(input.value)); });
-      input.addEventListener('change', () => _saveChatGenerationSettings({ [key]: key === 'max_tokens_override' && Number(input.value) > 8192 ? null : Number(input.value) }));
+      input.addEventListener('change', () => _saveChatGenerationSettings({ [key]: Number(input.value) }));
       row.appendChild(input); popup.appendChild(row);
     };
     addGenerationSlider('Temperature', d.temperature_override ?? 1, 0, 2, 0.1, v => Number(v).toFixed(1), 'temperature_override');
-    addGenerationSlider('Max tokens', d.max_tokens_override ?? 8448, 256, 8448, 256, v => Number(v) > 8192 ? 'No limit' : Number(v).toLocaleString(), 'max_tokens_override');
+
+    const outputSpec = outputSliderSpec(d.max_output_tokens, d.max_tokens_override);
+    const outputRow = document.createElement('div');
+    outputRow.className = 'chat-context-threshold-row';
+    const outputTitle = document.createElement('div');
+    outputTitle.className = 'chat-context-threshold-top';
+    const outputLabel = document.createElement('span');
+    outputLabel.textContent = 'Max tokens';
+    const outputValue = document.createElement('span');
+    outputValue.textContent = outputSpec.label;
+    outputTitle.append(outputLabel, outputValue);
+    outputRow.appendChild(outputTitle);
+    if (outputSpec.enabled) {
+      const range = document.createElement('input');
+      Object.assign(range, {
+        type: 'range', min: String(outputSpec.min),
+        max: String(outputSpec.max), step: String(outputSpec.step),
+        value: String(outputSpec.value),
+        className: 'chat-context-threshold-slider preset-range',
+      });
+      range.title = outputSpec.providerMax
+        ? '0 uses the provider default; other values cap output tokens for this chat'
+        : 'Provider output maximum unknown. Manual range up to 32,768 tokens is NOT a verified provider limit';
+      range.addEventListener('input', () => {
+        const value = Number(range.value);
+        outputValue.textContent = value === 0 ? 'Provider default'
+          : outputSpec.providerMax ? tokenCount(value)
+          : `${tokenCount(value)} · unverified cap`;
+      });
+      range.addEventListener('change', async () => {
+        const selected = Number(range.value);
+        range.disabled = true;
+        const saved = await _saveChatGenerationSettings({
+          max_tokens_override: selected === 0 ? null : selected,
+        });
+        range.disabled = false;
+        if (!saved) {
+          range.value = String(outputSpec.value);
+          outputValue.textContent = outputSpec.label;
+        }
+      });
+      outputRow.appendChild(range);
+    } else {
+      outputRow.title = 'This provider did not report an output limit and no verified catalog limit is available';
+    }
+    popup.appendChild(outputRow);
 
 	    const threshold = _clampAutoCompactThreshold(d.auto_compact_threshold || 85);
     const thresholdRow = document.createElement('div');

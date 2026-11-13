@@ -130,6 +130,12 @@ class GatewayClient:
         response = self._request("POST", "/api/v1/sessions", json_body=body)
         return response.json()
 
+    def model_limits(self, session_id: str) -> dict:
+        """Provider/model limits for one admitted Gateway session."""
+        return self._request(
+            "GET", f"/api/v1/sessions/{session_id}/limits",
+        ).json()
+
     def reasoning(self) -> dict:
         """Read the account-global Chat/Utility/Research reasoning preference."""
         return self._request("GET", "/api/v1/reasoning").json()

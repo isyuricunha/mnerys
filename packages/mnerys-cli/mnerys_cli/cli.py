@@ -107,6 +107,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     reasoning.add_argument("--json", action="store_true")
 
+    limits = _common_parser(
+        subparsers, "limits", "inspect the selected session's model context and output limits",
+    )
+    limits.add_argument("--session", required=True, help="authorized session id")
+    limits.add_argument("--json", action="store_true")
+
     tools = _common_parser(
         subparsers, "tools", "list discoverable tools",
     )
@@ -181,6 +187,8 @@ def main(argv: list[str] | None = None) -> int:
             return commands._discover(args, "models")
         if args.command == "reasoning":
             return commands.cmd_reasoning(args)
+        if args.command == "limits":
+            return commands.cmd_limits(args)
         if args.command == "tools":
             return commands._discover(args, "tools")
         if args.command == "doctor":

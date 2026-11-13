@@ -203,6 +203,13 @@ class AsyncGatewayClient:
         )
         return response.json()
 
+    async def model_limits(self, session_id: str) -> dict:
+        """Provider/model limits for one admitted Gateway session."""
+        response = await self._request(
+            "GET", f"/api/v1/sessions/{session_id}/limits",
+        )
+        return response.json()
+
     async def reasoning(self) -> dict:
         return (await self._request("GET", "/api/v1/reasoning")).json()
 

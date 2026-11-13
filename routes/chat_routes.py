@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from core.models import ChatMessage, Session
 from src.request_models import ChatRequest
+from src.session_model_limits import output_budget_for_session
 from src.llm_core import (
     _normalize_http_status,
     llm_call_async,
@@ -2277,7 +2278,9 @@ def setup_chat_routes(
             fallback_statuses=foreground_policy.eligible_statuses,
             candidate_request_factory=candidate_request_factory,
             temperature=(sess.temperature_override if getattr(sess, "temperature_override", None) is not None else 1.0),
-            max_tokens=(sess.max_tokens_override if getattr(sess, "max_tokens_override", None) is not None else 0),
+            max_tokens=(await asyncio.to_thread(
+                            output_budget_for_session, sess, effective_user(request) or "",
+                        )),
             prompt_type=preset_id,
             session_id=session,
             thinking_mode=thinking_mode,
@@ -4280,7 +4283,9 @@ def setup_chat_routes(
                         # truncated reasoning models mid-<think> — they'd burn the
                         # whole budget thinking and never emit the answer (seen in
                         # Compare on heavy generation prompts).
-                        max_tokens=(sess.max_tokens_override if getattr(sess, "max_tokens_override", None) is not None else 0),
+                        max_tokens=(await asyncio.to_thread(
+                            output_budget_for_session, sess, effective_user(request) or "",
+                        )),
                         prompt_type=preset_id,
                         tools=None,
                         session_id=session,
@@ -4676,7 +4681,9 @@ def setup_chat_routes(
                         workspace_agent_intent=_workspace_agent_intent,
                     )
                     _max_tokens = _effective_native_output_tokens(
-                        (sess.max_tokens_override if getattr(sess, "max_tokens_override", None) is not None else 0),
+                        (await asyncio.to_thread(
+                            output_budget_for_session, sess, effective_user(request) or "",
+                        )),
                         client_runtime_context,
                     )
 

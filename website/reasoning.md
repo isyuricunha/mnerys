@@ -35,6 +35,29 @@ Reasoning output and cached tokens are accounted for from actual provider
 usage where available. No secret tokens, account credentials or provider
 configurations are exposed through the preference API.
 
+## Context window and output limits
+
+For an open chat, **Chat Context** shows the selected model's context
+window, maximum output tokens and the origin of each value. When a provider
+reports these limits in its authenticated model catalog, its fields take
+precedence over the cached models.dev catalog and older built-in estimates,
+unless the account explicitly overrode the relevant field. The limits
+refresh when the selected model or provider changes.
+
+**Unknown means unknown, not unlimited.** A built-in context estimate is
+identified as an estimate; a missing output limit is shown as unknown.
+The **Max tokens** control distinguishes the configured chat allowance from
+the model's maximum. For providers with unreported limits, the app retains a
+conservative *manual, unverified* cap instead of pretending the value came
+from the provider. Existing oversized chat overrides are bounded to the
+selected model's known output maximum when sending.
+
+All clients read the same owner-protected Gateway projection:
+`GET /api/v1/sessions/{session_id}/limits`.
+In CLI use `mnerys limits --session SESSION_ID`; the TUI updates the
+session header after model changes. The provider catalog probe is bounded,
+cached and does not run inference.
+
 ## Rename a model endpoint
 
 In **Settings → Added Models**, select **Rename** on an existing endpoint

@@ -152,6 +152,34 @@ def cmd_reasoning(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# limits — truthful provider/catalog field values for an admitted session
+# ---------------------------------------------------------------------------
+
+def cmd_limits(args: argparse.Namespace) -> int:
+    _require_profile(args)
+    with _client_for(args) as client:
+        result = client.model_limits(args.session)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        def show(field, source):
+            value = result.get(field)
+            return (
+                f"{int(value):,} tokens ({result.get(source, 'unknown')})"
+                if isinstance(value, int) and not isinstance(value, bool) and value > 0
+                else "Unknown (not unlimited)"
+            )
+        print("Model: " + str(result.get("model") or "Unknown"))
+        print("Context: " + show("context_length", "context_source"))
+        print("Max output: " + show("max_output_tokens", "max_output_source"))
+        applied = result.get("max_tokens_override")
+        print("Output override: " + (
+            str(applied) if applied is not None else "Provider default"
+        ))
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # chat
 # ---------------------------------------------------------------------------
 

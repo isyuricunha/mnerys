@@ -937,15 +937,23 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
 
         try:
             from src.context_compactor import auto_compact_threshold_percent
-            from src.model_context import estimate_tokens, get_context_length
+            import asyncio
+            from src.model_context import estimate_tokens
             from src.model_profiles import supports_user_thinking_toggle
+            from src.session_model_limits import limits_for_session
 
             messages = session.get_context_messages()
             used = int(estimate_tokens(messages))
-            ctx_len = int(get_context_length(session.endpoint_url, session.model) or 0)
+            # Fetch only the owner-authorized model's bounded, cached metadata.
+            # Keep network discovery off the event loop; unknown != 64k/128k.
+            limits = await asyncio.to_thread(
+                limits_for_session, session, effective_user(request) or "",
+            )
+            ctx_len = limits["context_length"]
             thinking_supported = supports_user_thinking_toggle(session.model)
-            pct = round((used / ctx_len) * 100, 1) if ctx_len else 0.0
-            pct = max(0.0, min(100.0, pct))
+            pct = round((used / ctx_len) * 100, 1) if ctx_len else None
+            if pct is not None:
+                pct = max(0.0, min(100.0, pct))
             auto_threshold = auto_compact_threshold_percent()
             visible_messages = sum(
                 1 for m in session.history
@@ -963,12 +971,16 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                 "endpoint_id": getattr(session, "endpoint_id", None),
                 "used_tokens": used,
                 "context_length": ctx_len,
+                "context_source": limits["context_source"],
+                "max_output_tokens": limits["max_output_tokens"],
+                "max_output_source": limits["max_output_source"],
+                "effective_output_tokens": limits["effective_output_tokens"],
                 "context_percent": pct,
                 "messages": visible_messages,
                 "context_messages": len(messages),
                 "compacted_messages": compacted_messages,
                 "can_compact": can_compact,
-                "should_compact": pct >= auto_threshold,
+                "should_compact": pct is not None and pct >= auto_threshold,
                 "auto_compact_threshold": auto_threshold,
                 "memory_extraction_enabled": getattr(session, "memory_extraction_enabled", True) is not False,
                 "memory_injection_enabled": getattr(session, "memory_injection_enabled", True) is not False,
@@ -1124,8 +1136,26 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
             temperature = getattr(session, "temperature_override", None)
 
         if "max_tokens_override" in body:
-            max_tokens = body.get("max_tokens_override")
-            max_tokens = None if max_tokens in (None, "", 0) else max(256, min(32768, int(max_tokens)))
+            raw_max_tokens = body.get("max_tokens_override")
+            if raw_max_tokens in (None, "", 0):
+                max_tokens = None  # Provider default, NEVER "unlimited".
+            else:
+                try:
+                    requested_max = int(raw_max_tokens)
+                except (TypeError, ValueError, OverflowError):
+                    raise HTTPException(400, "max_tokens_override must be an integer")
+                if requested_max < 1:
+                    raise HTTPException(400, "max_tokens_override must be positive")
+                import asyncio
+                from src.session_model_limits import (
+                    clamp_output_override, limits_for_session,
+                )
+                model_limits = await asyncio.to_thread(
+                    limits_for_session, session, effective_user(request) or "",
+                )
+                max_tokens = clamp_output_override(
+                    requested_max, model_limits["max_output_tokens"],
+                )
         else:
             max_tokens = getattr(session, "max_tokens_override", None)
 

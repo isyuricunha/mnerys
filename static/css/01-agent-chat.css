@@ -3317,6 +3317,10 @@ body.bg-pattern-ascii-fireflies {
       box-shadow: 0 12px 34px color-mix(in srgb, #000 26%, transparent);
       font-size: 11px;
       line-height: 1.35;
+      /* More verified limit fields must not push controls off mobile screens. */
+      max-height: calc(100vh - 20px);
+      overflow-y: auto;
+      overscroll-behavior: contain;
     }
     .chat-context-popup.warn {
       color: var(--orange, #f59e0b);

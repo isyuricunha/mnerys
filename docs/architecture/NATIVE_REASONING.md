@@ -70,6 +70,26 @@ resets an unsupported effort-mode; the preference stays for capable models).
 Separation of concerns: user preference → supported model settings →
 effective provider request → provider-reported usage.
 
+## Model context and output limits (increment 6)
+
+`src/session_model_limits.py` is the presentation-level limits resolver for
+owner-admitted sessions, reusing the field-priority contract in
+`src/model_metadata.py`. It reads optional provider-reported model fields
+via a registered endpoint's authenticated, bounded `/models` request;
+provider data wins per field unless there is an explicit owner override.
+The local cached models.dev catalog is the fallback, followed by labelled
+built-in estimates. No catalog hit means a nullable unknown, never zero,
+"unlimited" or a model-specific invention. This is separate from
+provider token usage reported on each generation.
+
+Web `/api/session/{session_id}/context`, Gateway
+`/api/v1/sessions/{session_id}/limits`, CLI and TUI read the same model limit
+projection; model changes invalidate the visible selection, and caches are
+owner/model/credential-bound. A missing output maximum retains a clearly
+labelled conservative manual setting, while a known maximum bounds actual
+generation allowances. A new SDK or provider field must be verified from
+official schema documentation before being accepted.
+
 ## Accounting (with src/model_metadata.py)
 
 Reasoning tokens are NEVER double-counted (they are part of the reported

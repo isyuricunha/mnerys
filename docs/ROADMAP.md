@@ -732,6 +732,24 @@ New isolated unit/JS tests cover ownership, mapping, three transports, model
 role dispatch and composer placement; these focused checks do NOT replace the
 full CI or the M5.4 two-provider acceptance exit gate.
 
+**Increment 6 (focused integration): dynamic context and output limits.**
+The owner-admitted Gateway session projects the selected endpoint/model's
+reported context and maximum output tokens independently, with their
+source labels (user override, provider, cached models.dev, built-in estimate
+or unknown). A bounded authenticated /models metadata read uses only a
+registered, owner-visible endpoint; it never sends credentials to a
+caller-provided URL, follows redirects or performs model inference. Values
+are cached by owner, endpoint, credential fingerprint and model.
+Web Chat Context refreshes on session/model changes, separates provider
+maximum from configured generation allowance and never labels missing
+metadata `No limit`. The API and TUI consume the same owner-scoped
+Gateway session contract; `mnerys limits --session ID` provides CLI parity.
+Stored output allowances are bounded to the selected model's known output
+maximum at generation time; unknown maximums retain a clearly unverified
+manual range. Focused tests cover per-model changes, ownership, sources,
+limits and no regressions in model-context/generation budgeting.
+Live provider acceptance and full CI remain open gates.
+
 - Support validated provider adapters and account configurations:
   authorized Codex/ChatGPT subscription OAuth when terms allow,
   official Claude Code CLI/login integration only through permitted
