@@ -50,4 +50,10 @@ Contact the rights holder through the official Mnerys project channels for writt
 
 This notice does not remove rights that applicable law grants independently of a license, and it does not purport to grant rights in any work owned by third parties.
 
-**Version:** 1.0 — 2026-11-02.
+**Version:** 1.1 — 2026-11-14 (1.0 — 2026-11-02).
+
+## 6. Rights holder distribution and authorized properties (v1.1)
+
+The rights holder distributes the covered artwork through the official **Nery Mizuki character repository** (the `nery` repository under the rights holder's own accounts on GitHub, GitLab and YuGit). Downloading the artwork from that official repository, or from an authorized Mnerys release, grants no right beyond Section 2.
+
+The rights holder authorizes the use and display of the Nery Mizuki character within properties operated by Yuri Cunha personally, including **yuricunha.com and its subdomains**, Mnerys, and Yuri Cunha's own products, following the usage rules published in the character repository. All third-party restrictions in Section 3 remain in force: any use, display or adaptation of the character in another project, website or product still requires the rights holder's express written permission.

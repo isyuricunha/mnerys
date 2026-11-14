@@ -17,7 +17,7 @@
   ],
   "contains_upscales": false,
   "alpha_mask_note": "Automatically extracted from supplied art via OpenCV + manual cleanup for full-body stockings; inspect fine edges before print/large deployment.",
-  "license_note": "Copyright (c) 2026 Yuri Cunha. All rights reserved. Limited use/display within Mnerys is permitted; independent redistribution, reuse or derivatives require express written authorization. Not AGPL-3.0 artwork.",
+  "license_note": "Copyright (c) 2026 Yuri Cunha. All rights reserved. Limited use/display within Mnerys is permitted; independent redistribution, reuse or derivatives require express written authorization. Not AGPL-3.0 artwork. Since v1.1, the rights holder distributes the artwork through the official nery repository and authorizes its use on Yuri Cunha's own properties (see LICENSE.md Section 6).",
   "license": "LicenseRef-Nery-Mizuki-Proprietary-1.0",
   "license_file": "../LICENSE.md",
   "rights_holder": "Yuri Cunha",
