@@ -144,7 +144,7 @@ def setup_mcp_routes(mcp_manager: McpManager):
                 if oauth_cfg:
                     needs_oauth = _mcp_oauth_token_missing(oauth_cfg, strict=False)
                 disabled_list = json.loads(srv.disabled_tools) if srv.disabled_tools else []
-                total_tools = status.get("tool_count", 0)
+                counts = mcp_manager.server_catalog_counts(srv.id, disabled_list or ())
                 result.append({
                     "id": srv.id,
                     "name": srv.name,
@@ -155,9 +155,8 @@ def setup_mcp_routes(mcp_manager: McpManager):
                     "url": srv.url,
                     "is_enabled": srv.is_enabled,
                     "status": status.get("status", "disconnected"),
-                    "tool_count": total_tools,
-                    "disabled_tool_count": len(disabled_list),
-                    "enabled_tool_count": max(0, total_tools - len(disabled_list)),
+                    "catalog_status": status.get("catalog_status"),
+                    **counts,
                     "error": status.get("error"),
                     "auth_url": status.get("auth_url"),
                     "has_oauth": oauth_cfg is not None,

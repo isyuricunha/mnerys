@@ -536,7 +536,10 @@ are hidden until a complete new list is available, and earlier resource
 bindings cannot execute on the new catalog. Newer notifications supersede
 an in-flight discovery; a disconnected session cannot publish a stale list.
 A failed refresh leaves the catalog unavailable until another notification
-or reconnect. This path is not yet wired for stdio or legacy SSE.
+or reconnect. The administrator's server list distinguishes catalog status
+from connection status and counts only tools present in the current catalog.
+Stored disable rules survive removal and apply again if a tool returns.
+This path is not yet wired for stdio or legacy SSE.
 
 **Residual limitations and M5.5 dependencies.** Skill scopes are owner +
 built-in today (project/session scopes arrive with M5.5's skill management);

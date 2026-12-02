@@ -925,6 +925,18 @@ class McpManager:
         """Get connection status for a server."""
         return self._connections.get(server_id, {"status": "disconnected"})
 
+    def server_catalog_counts(self, server_id: str, disabled_names=()) -> dict[str, int]:
+        """Count the same current catalog on both sides of the enabled split."""
+        tools = self._tools.get(server_id, ())
+        disabled = {name for name in disabled_names if isinstance(name, str)}
+        disabled_count = sum(tool.get("name") in disabled for tool in tools)
+        total = len(tools)
+        return {
+            "tool_count": total,
+            "disabled_tool_count": disabled_count,
+            "enabled_tool_count": total - disabled_count,
+        }
+
     def get_all_statuses(self) -> Dict[str, Dict]:
         """Get connection statuses for all servers."""
         return dict(self._connections)
