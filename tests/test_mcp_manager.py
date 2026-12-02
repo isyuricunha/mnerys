@@ -88,3 +88,107 @@ def test_http_discovery_failure_closes_transport_in_its_owner_task(monkeypatch):
         ]
 
     asyncio.run(run())
+
+
+def test_connected_http_transport_is_closed_by_its_owner_task(monkeypatch):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    import anyio
+    import mcp
+    import mcp.client.streamable_http
+    import src.mcp_oauth
+    from mcp.types import ListToolsResult, Tool
+
+    events = []
+
+    @asynccontextmanager
+    async def transport(*args, **kwargs):
+        with anyio.CancelScope():
+            events.append(("entered", asyncio.current_task()))
+            try:
+                yield (object(), object(), lambda: None)
+            finally:
+                events.append(("closed transport", asyncio.current_task()))
+
+    async def initialize():
+        pass
+
+    async def list_tools():
+        return ListToolsResult(tools=[Tool(name="inspect", inputSchema={"type": "object"})])
+
+    @asynccontextmanager
+    async def client(*args, **kwargs):
+        try:
+            yield SimpleNamespace(initialize=initialize, list_tools=list_tools)
+        finally:
+            events.append(("closed session", asyncio.current_task()))
+
+    monkeypatch.setattr(mcp.client.streamable_http, "streamablehttp_client", transport)
+    monkeypatch.setattr(mcp, "ClientSession", client)
+    monkeypatch.setattr(src.mcp_oauth, "build_provider", lambda *a, **kw: None)
+    monkeypatch.setattr(src.mcp_oauth, "clear_auth_url", lambda server_id: None)
+
+    async def run():
+        manager = McpManager()
+        assert await manager.connect_server("fixture", "Fixture", "http", url="https://fixture.example/mcp")
+        owner = events[0][1]
+        assert owner is not asyncio.current_task()
+        assert not owner.done()
+        assert manager.get_all_openai_schemas()[0]["function"]["name"] == "mcp__fixture__inspect"
+
+        await manager.disconnect_server("fixture")
+        assert owner.done()
+        assert events == [("entered", owner), ("closed session", owner), ("closed transport", owner)]
+        assert manager.get_all_tools() == []
+        assert "fixture" not in manager._connect_tasks
+        assert "fixture" not in manager._stacks
+
+    asyncio.run(run())
+
+
+def test_disconnect_all_waits_for_pending_http_setup(monkeypatch):
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    import anyio
+    import mcp
+    import mcp.client.streamable_http
+    import src.mcp_oauth
+
+    async def run():
+        manager = McpManager()
+        entered = asyncio.Event()
+        cleaned_up = asyncio.Event()
+
+        @asynccontextmanager
+        async def transport(*args, **kwargs):
+            with anyio.CancelScope():
+                try:
+                    yield object(), object(), lambda: None
+                finally:
+                    cleaned_up.set()
+
+        async def initialize():
+            entered.set()
+            await asyncio.Event().wait()
+
+        @asynccontextmanager
+        async def client(*args, **kwargs):
+            yield SimpleNamespace(initialize=initialize)
+
+        monkeypatch.setattr(mcp.client.streamable_http, "streamablehttp_client", transport)
+        monkeypatch.setattr(mcp, "ClientSession", client)
+        monkeypatch.setattr(src.mcp_oauth, "build_provider", lambda *a, **kw: None)
+        monkeypatch.setattr(src.mcp_oauth, "clear_auth_url", lambda server_id: None)
+
+        started = asyncio.create_task(
+            manager.connect_server("fixture", "Fixture", "http", url="https://fixture.example/mcp")
+        )
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        await manager.disconnect_all()
+        assert cleaned_up.is_set()
+        assert not await started
+        assert not manager._connect_tasks and not manager._connections
+
+    asyncio.run(run())

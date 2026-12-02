@@ -194,7 +194,8 @@ class McpManager:
         self._stacks: Dict[str, Any] = {}
         # server_id -> background connect task (HTTP transport / OAuth)
         self._connect_tasks: Dict[str, Any] = {}
-        # Built-in stdio owners keep their AsyncExitStack in the task that
+        self._http_disconnecting: Set[str] = set()
+        # Built-in stdio and Streamable HTTP owners keep their AsyncExitStack in the task that
         # entered it. AnyIO cancel scopes must be exited by that same task.
         self._owner_shutdown_events: Dict[str, asyncio.Event] = {}
         self._owner_tasks: Dict[str, asyncio.Task] = {}
@@ -216,6 +217,13 @@ class McpManager:
         url: Optional[str] = None,
     ) -> bool:
         """Connect to an MCP server via stdio, SSE, or Streamable HTTP transport."""
+        if server_id in self._http_disconnecting:
+            return False
+        active_task = self._connect_tasks.get(server_id)
+        if active_task is not None and not active_task.done():
+            # Config changes must disconnect before connecting. A second
+            # initializer must not overwrite a live owner's transport.
+            return self._connections.get(server_id, {}).get("status") == "connected"
         try:
             from src.agent_runtime.remote_resources import endpoint_identity, configuration_incarnation
             self._resource_endpoints[server_id] = (
@@ -354,17 +362,27 @@ class McpManager:
         """Begin a Streamable HTTP connect in the background. Returns within
         `wait` seconds: True if it connected (cached-token path), otherwise the
         flow is awaiting browser authorization and status becomes 'needs_auth'."""
-        import asyncio
         self._connections[server_id] = {"status": "connecting", "name": name, "transport": "http"}
-        task = asyncio.create_task(self._connect_http(server_id, name, url))
+        ready = asyncio.get_running_loop().create_future()
+        task = asyncio.create_task(self._connect_http(server_id, name, url, ready=ready))
         self._connect_tasks[server_id] = task
-        done, _ = await asyncio.wait({task}, timeout=wait)
+
+        def forget_finished(owner):
+            if self._connect_tasks.get(server_id) is owner:
+                self._connect_tasks.pop(server_id, None)
+
+        task.add_done_callback(forget_finished)
+        done, _ = await asyncio.wait({task, ready}, timeout=wait)
         if task in done:
+            if task.cancelled():
+                return False
             try:
                 return task.result()
             except Exception as e:
                 self._connections[server_id] = {"status": "error", "error": str(e), "name": name}
                 return False
+        if ready in done:
+            return ready.result()
         # Still running → either awaiting authorization, or discovery/DCR is
         # still in flight. If _on_redirect already published needs_auth+auth_url,
         # leave it; otherwise mark needs_auth (auth_url filled in once it fires).
@@ -377,7 +395,7 @@ class McpManager:
             }
         return False
 
-    async def _connect_http(self, server_id: str, name: str, url: str) -> bool:
+    async def _connect_http(self, server_id: str, name: str, url: str, *, ready=None) -> bool:
         """Connect to a Streamable HTTP MCP server (with automatic OAuth)."""
         try:
             from mcp import ClientSession
@@ -422,6 +440,19 @@ class McpManager:
             # to invalidate the tool-prompt cache.
             self._generation += 1
             logger.info(f"MCP server connected: {name} ({server_id}) - {len(tools)} tools via http")
+            if ready is not None:
+                ready.set_result(True)
+            # The same task that entered AnyIO's scopes must close them.
+            # A readiness future is separate from lifetime completion.
+            try:
+                await self.hold_owned_connection(server_id)
+            finally:
+                if self._sessions.get(server_id) is session:
+                    self._sessions.pop(server_id, None)
+                    self._resource_connections.pop(server_id, None)
+                    self._tools.pop(server_id, None)
+                    self._connections.pop(server_id, None)
+                    self._generation += 1
             return True
         except ImportError:
             logger.warning("MCP package not installed. Install with: pip install mcp")
@@ -434,11 +465,27 @@ class McpManager:
 
     async def disconnect_server(self, server_id: str):
         """Disconnect from an MCP server."""
+        if server_id in self._http_disconnecting:
+            return
+        is_http = server_id in self._connect_tasks
+        if is_http:
+            self._http_disconnecting.add(server_id)
+        try:
+            await self._disconnect_server(server_id)
+        finally:
+            if is_http:
+                self._http_disconnecting.discard(server_id)
+
+    async def _disconnect_server(self, server_id: str):
         # Cancel any in-flight HTTP/OAuth background connect so it stops
         # publishing status for a server that may be getting deleted.
         task = self._connect_tasks.pop(server_id, None)
-        if task is not None and not task.done():
+        if task is not None and not task.done() and server_id not in self._owner_tasks:
             task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
         try:
             from src.mcp_oauth import clear_auth_url
             clear_auth_url(server_id)
@@ -477,7 +524,7 @@ class McpManager:
         logger.info(f"MCP server disconnected: {server_id}")
 
     async def hold_owned_connection(self, server_id: str):
-        """Keep a built-in connection owner alive until it is disconnected.
+        """Keep a connection owner alive until it is disconnected.
 
         The caller must be the task that entered the transport's
         ``AsyncExitStack``. On shutdown this task closes the stack in its
@@ -497,7 +544,7 @@ class McpManager:
 
     async def disconnect_all(self):
         """Disconnect from all MCP servers."""
-        ids = list(self._sessions.keys())
+        ids = dict.fromkeys((*self._sessions, *self._connect_tasks))
         for sid in ids:
             await self.disconnect_server(sid)
 
