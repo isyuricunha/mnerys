@@ -51,6 +51,7 @@ __all__ = [
     "bind_account_pool",
     "account_health_projection",
     "account_ordered_candidates",
+    "account_candidate_order",
 ]
 
 ACCOUNT_FINGERPRINT_LEN = 8
@@ -314,47 +315,35 @@ def account_health_projection() -> List[dict]:
     return account_pool().projection()
 
 
-def account_ordered_candidates(candidates: List[Tuple[str, str, Any]]) -> List[Tuple[str, str, Any]]:
-    """Deterministically re-order a fallback chain health-first.
+def account_candidate_order(candidates: List[Tuple[str, str, Any]]) -> List[int]:
+    """Return original candidate indices in health-first attempt order.
 
-    The candidate SET is unchanged — only the attempt order: cooling/down
-    accounts move to the back so a rate-limited credential does not waste the
-    chain's first attempts, while a fully-cooled pool still attempts every
-    candidate in the caller's order (cooldowns are advisory, never a dead
-    chain).
+    The primary stays first and the authorized set never changes. Returning
+    indices allows callers to move entire routes without detaching endpoint
+    attributes and positional request state from their actual candidates.
     """
     if not candidates or len(candidates) <= 1:
-        return candidates
-    # The chain's HEAD is the caller's deliberate primary — never reordered
-    # (a fail-closed primary-route check reads position 0). Ordering applies
-    # to the fallback tail only.
-    primary, tail = candidates[0], list(candidates[1:])
+        return list(range(len(candidates or [])))
     pool = account_pool()
-    entries = [
-        {
-            "url": url, "credentials": headers, "model": model,
-            "index": index, "enabled": True,
-        }
-        for index, (url, model, headers) in enumerate(tail)
+    remaining = [
+        {"url": url, "credentials": headers, "model": model, "index": index,
+         "enabled": True}
+        for index, (url, model, headers) in enumerate(candidates[1:], start=1)
     ]
-    ordered: List[dict] = []
-    remaining = list(entries)
-    best, _reason = pool.select(remaining)
-    if best is None:
-        # Everything is cooled/down/disabled: cooldowns are advisory — keep
-        # the caller's order so the chain still attempts every candidate.
-        return candidates
+    ordered = [0]
     while remaining:
-        ordered.append(best)
-        remaining = [entry for entry in remaining if entry["index"] != best["index"]]
-        if not remaining:
-            break
         best, _reason = pool.select(remaining)
         if best is None:
-            ordered.extend(remaining)
+            # All remaining cooldowns are advisory: preserve their order.
+            ordered.extend(entry["index"] for entry in remaining)
             break
-    ordered_entries = [(entry["url"], entry["model"], entry["credentials"]) for entry in ordered]
-    return [primary] + ordered_entries
+        ordered.append(best["index"])
+        remaining.remove(best)
+    return ordered
+
+
+def account_ordered_candidates(candidates: List[Tuple[str, str, Any]]) -> List[Tuple[str, str, Any]]:
+    return [candidates[index] for index in account_candidate_order(candidates)]
 
 
 # ── Provider-aware error classification ──────────────────────────────────

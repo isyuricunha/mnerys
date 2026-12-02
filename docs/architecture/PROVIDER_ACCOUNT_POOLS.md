@@ -44,7 +44,9 @@ model/protocol (a rate-limited credential must not waste the chain). The
 fallback chains are deterministically re-ordered health-first with the
 primary (the caller's deliberate head) NEVER moved — the fail-closed
 primary-route checks read position 0. An all-cooled pool keeps the caller's
-order (cooldowns are advisory; the chain never goes dead).
+order (cooldowns are advisory; the chain never goes dead). Streaming keeps
+each route's original index and endpoint metadata attached to the candidate,
+even after duplicate removal and health-based reordering.
 
 **Fallback** = the explicitly configured provider/model candidate chain
 (`foreground_model_routing` + the loop's `fallback`/`answered_by` events with
