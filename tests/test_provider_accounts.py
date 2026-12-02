@@ -272,3 +272,63 @@ def test_gateway_status_endpoint_is_owner_scoped_and_sanitized(tmp_path, monkeyp
     assert "hidden-credential" not in body  # no credentials ever
     accounts = response.json()["accounts"]
     assert accounts and accounts[0]["state"] == "cooling_down"
+
+
+def test_repeated_failures_cannot_bypass_or_shorten_active_cooldown(monkeypatch):
+    now = 1000.0
+    monkeypatch.setattr(pa.time, "time", lambda: now)
+    preferred = _accounts()[2]
+    url, creds = preferred["url"], preferred["credentials"]
+    for retry_after in ("120", "20", "20"):
+        _pool().record_failure(
+            url, creds, classify_provider_error(429, "", {"Retry-After": retry_after}),
+        )
+    projection = next(p for p in _pool().projection()
+                      if p["account_fingerprint"] == account_fingerprint(creds))
+    assert projection["state"] == pa.COOLING_DOWN
+    assert projection["cooldown_seconds_remaining"] == 120
+    assert _pool().select([preferred])[0] is None
+
+    now += 120
+    assert _pool().projection()[0]["state"] == pa.DEGRADED
+    assert _pool().select([preferred])[0] is preferred
+
+
+def test_late_throttling_failure_does_not_reenable_an_unavailable_account():
+    candidate = _accounts()[0]
+    url, creds = candidate["url"], candidate["credentials"]
+    _pool().record_failure(url, creds, classify_provider_error(401, "", {}))
+    _pool().record_failure(url, creds, classify_provider_error(429, "", {}))
+    assert _pool().projection()[0]["state"] == pa.UNAVAILABLE
+    assert _pool().select([candidate])[0] is None
+
+
+@pytest.mark.parametrize(("header", "expected"), [
+    ("²", 20.0),
+    ("١٢", 20.0),
+    ("9" * 5000, 600.0),
+    ("0" * 5000 + "1", 1.0),
+])
+def test_retry_after_accepts_only_ascii_decimal_and_never_overflows(header, expected):
+    assert classify_provider_error(429, "", {"rEtRy-AfTeR": header}).cooldown_seconds == expected
+
+
+@pytest.mark.parametrize("body", [
+    {"error": {"status": "RESOURCE_EXHAUSTED", "message": "Too many requests"}},
+    {"error": {"type": "rate_limit_error", "message": "Token quota exceeded for this minute"}},
+    "Request quota exceeded for the current minute",
+])
+def test_short_window_throttling_is_not_billing_exhaustion(body):
+    result = classify_provider_error(429, body, {"Retry-After": "15"})
+    assert result.category == "rate_limited" and result.retry_safe and result.cooldown_seconds == 15
+
+
+@pytest.mark.parametrize("body", [
+    {"error": {"code": "insufficient_quota"}},
+    "You exceeded your current quota, please check your plan and billing details.",
+    "Daily quota exhausted",
+])
+def test_exhausted_account_cannot_be_probed_again_after_a_short_retry_after(body):
+    result = classify_provider_error(429, body, {"Retry-After": "15"})
+    assert result.category == "quota_exhausted" and not result.retry_safe
+    assert result.cooldown_seconds == 300
