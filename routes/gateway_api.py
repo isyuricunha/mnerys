@@ -15,7 +15,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from routes.gateway_principal import principal_for_chat_request
 from src.gateway_admission import (
@@ -778,6 +778,55 @@ async def discovery_models(request: Request) -> dict:
         raise HTTPException(status_code=503, detail="Model discovery unavailable")
     items = registry() if callable(registry) else registry
     return {"models": items or []}
+
+
+class AgentProfileBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=120)
+    documents: dict[str, str] = Field(default_factory=dict, max_length=4)
+    make_default: bool = False
+    expected_revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+
+def _profile_configuration_owner(request: Request) -> str:
+    owner = _require_owner(request)
+    if principal_for_chat_request(request).delegated:
+        raise HTTPException(status_code=403, detail="Delegated access cannot manage profile context")
+    return owner
+
+
+@router.get("/agent-profiles")
+async def list_agent_profiles(request: Request) -> dict:
+    from src.agent_profiles import default_store
+
+    return default_store().list(_profile_configuration_owner(request))
+
+
+@router.get("/agent-profiles/{profile_id}")
+async def get_agent_profile(request: Request, profile_id: str) -> dict:
+    from src.agent_profiles import default_store
+
+    row = default_store().get(_profile_configuration_owner(request), profile_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Agent profile not found")
+    return row
+
+
+@router.put("/agent-profiles/{profile_id}")
+async def save_agent_profile(request: Request, profile_id: str, body: AgentProfileBody) -> dict:
+    from src.agent_profiles import ProfileConflict, default_store
+
+    owner = _profile_configuration_owner(request)
+    try:
+        return default_store().put(
+            owner, profile_id, body.name, body.documents, make_default=body.make_default,
+            expected_revision=body.expected_revision,
+        )
+    except ProfileConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid agent profile") from exc
 
 
 @router.get("/agents")

@@ -807,6 +807,13 @@ learning/revert flows.
 
 #### M5.6 — Persistent agents, persona and memory
 
+**Configuration foundation verified locally.** `/api/v1/agent-profiles`
+stores private, owner-scoped profile documents and a configured default.
+Only the named context documents are accepted; replacing a saved profile
+requires its current revision, and delegated tokens cannot manage private
+profile context. These records are not yet applied to a turn or exposed as
+runnable agents, and do not replace the legacy global presets.
+
 - Store a persistent default agent/persona in user configuration rather
   than requiring per-chat persona files. Support multiple selectable
   agents with editable `SOUL.md`, `USER.md`, `MEMORY.md`,
