@@ -6,13 +6,14 @@ Web adapters from calling the unrestricted legacy run manager directly.
 """
 
 from contextlib import aclosing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from collections.abc import Mapping
 from typing import Any, AsyncGenerator, Callable, Iterable, Optional
 from uuid import uuid4
 
 from src.agent_runtime.authority import RequestAuthority
 from src.action_intents import ToolIntent
+from src.gateway_agent_profile_context import AdmittedProfileContext
 from src.gateway_admission import AdmittedSession, AdmissionDenied, require_admitted_session
 from src.gateway_context_admission import owner_for_admitted_context
 from src.gateway_foreground_routes import (
@@ -147,6 +148,7 @@ class WebTurnComposition:
     compare_mode: bool = False
     search_context: str | None = None
     preset_id: str | None = None
+    profile_context: AdmittedProfileContext | None = field(default=None, repr=False)
     thinking_mode: str | None = None
     reasoning_effort: str | None = None
     temperature_override: float | None = None
@@ -314,10 +316,11 @@ class GatewayTurns:
         admission: AdmittedSession,
         *,
         allowed_models: Iterable[str] | None,
+        allow_fallback: bool = True,
     ) -> AdmittedForegroundPolicy:
         """Use only the admitted owner when reading fallback preferences."""
         return resolve_admitted_foreground_policy(
-            admission, allowed_models=allowed_models,
+            admission, allowed_models=allowed_models, allow_fallback=allow_fallback,
         )
 
     def build_foreground_routes(
@@ -420,6 +423,18 @@ class GatewayTurns:
         ):
             raise AdmissionDenied(403, "Invalid composed Web turn inputs")
 
+        profile_messages = []
+        if composition.profile_context is not None:
+            if (
+                not isinstance(composition.profile_context, AdmittedProfileContext)
+                or composition.incognito or getattr(session, "incognito", False)
+                or composition.internal_tool_request or composition.tool_approval_id
+                or composition.research_requested or composition.research_pending
+                or composition.image_generation_session or composition.compare_mode
+            ):
+                raise AdmissionDenied(403, "Unsupported private profile turn configuration")
+            profile_messages = composition.profile_context.model_messages(admission)
+
         # Early pure intent/routing hints. The inherited route classifies
         # these before admission; they are routing hints, never grants.
         _search_enabled = bool(composition.search_enabled)
@@ -463,7 +478,7 @@ class GatewayTurns:
         exact_tool_approval = None
         approval_decision = None
         tool_approval_continuation = False
-        external_untrusted_context_seen = False
+        external_untrusted_context_seen = bool(profile_messages)
         if composition.tool_approval_id:
             store = composition.approval_store or tool_approval_store
             _, requested_decision = inspect_admitted_tool_approval(
@@ -577,6 +592,7 @@ class GatewayTurns:
         foreground_policy = self.resolve_foreground_policy(
             admission,
             allowed_models=composition.allowed_models,
+            allow_fallback=not profile_messages,
         )
         _foreground_fallback_models = (
             frozenset(
@@ -605,6 +621,7 @@ class GatewayTurns:
             session_id=session_id,
             selected_notes_context=composition.selected_notes_context,
             preset_id=composition.preset_id,
+            private_profile_messages=profile_messages,
             att_ids=list(composition.att_ids),
             use_web=composition.use_web,
             use_rag=composition.use_rag,

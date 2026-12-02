@@ -815,17 +815,24 @@ without editing documents; it checks the previous selection to reject stale
 writes. Delete a saved profile by supplying its current revision; deleting
 the active default also clears its selection. This removes the saved
 documents, not answers in conversation history or copies in prior backups.
-Direct owner requests to `POST /api/v1/turns` use the default
-when `profile_id` is omitted, choose another profile by ID, or opt out for
-one turn with `null`. Delegated tokens cannot manage or directly supply
-private profile context. Profile documents are bounded reference data for
+Direct owner requests to `POST /api/v1/turns` use the default when
+`profile_id` is omitted, choose another profile by ID, or opt out for one
+turn with `null`. Web requests must explicitly name a profile or ask
+for the default with `use_default_profile`; legacy, group and utility
+callers that omit both fields do not receive private profile documents.
+Profile documents are not added to incognito, approval, internal or
+specialized research, comparison, image, and native notes turns. A turn
+with profile documents stays on the selected model route; it won't send
+those documents to another endpoint on automatic foreground fallback.
+Delegated tokens cannot manage or directly supply private profile context. Profile documents are bounded reference data for
 the session's configured model, not a permission grant, a model setting,
 or entries in history or its compaction input. Model answers are ordinary
 conversation content: they may reflect documents and are visible to clients
 already authorized to read the conversation. Only include material appropriate
-to send to the selected model and expose through its answers. Web selection,
-cross-client parity and memory lifecycle remain open; private profiles do
-not replace legacy presets or create separate runnable capabilities.
+to send to the selected model and expose through its answers. The Web profile
+editor and selector, cross-client parity, and memory lifecycle remain open;
+private profiles do not replace legacy presets or create separate runnable
+capabilities.
 
 - Store a persistent default agent/persona in user configuration rather
   than requiring per-chat persona files. Support multiple selectable

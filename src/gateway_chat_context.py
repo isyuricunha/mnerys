@@ -50,6 +50,7 @@ async def assemble_chat_context(
     ports: ChatContextPorts | None = None,
     require_text_user_content: bool = False,
     allow_attachment_preprocessing: bool = False,
+    private_profile_messages: list[dict] | None = None,
 ) -> ChatContext:
     """Build the full context (preface + messages) for an LLM call.
 
@@ -213,6 +214,8 @@ async def assemble_chat_context(
 
     # Capture used memories immediately
     used_memories = ports.used_memories(chat_processor)
+    if private_profile_messages:
+        preface.extend(private_profile_messages)
 
     # Inject pre-fetched search context (compare mode)
     if search_context and allow_tool_preprocessing and not casual_low_signal:

@@ -42,7 +42,9 @@ from src.gateway_web_text_cutover import (
 from routes.gateway_text_adapter import (
     start_strict_text_web_response, resume_strict_text_web_response,
 )
+from src.agent_profiles import PROFILE_ID_PATTERN
 from src.gateway_admission import AdmissionDenied
+from src.gateway_agent_profile_context import load_admitted_profile_context
 from src.gateway_web_notes_profile import select_restricted_notes_web_input
 from src.gateway_turn_composer import ToolApprovalTurnRequest
 from routes.gateway_notes_adapter import (
@@ -2190,6 +2192,17 @@ def setup_chat_routes(
         # Same allowed_models + daily-cap gate as chat_stream (mirror so the
         # non-streaming path can't be used to bypass).
         _enforce_chat_privileges(request, sess)
+        if chat_request.use_default_profile and "profile_id" in chat_request.model_fields_set:
+            raise HTTPException(400, "Select only one private profile")
+        profile = _chat_profile(
+            _admitted_session, sess, session, chat_request.profile_id,
+            chat_request.use_default_profile,
+            restricted=bool(
+                use_research or is_internal_tool_request(request)
+                or _is_image_generation_session(sess, owner=owner)
+            ),
+        )
+        profile_messages = profile.model_messages(_admitted_session) if profile else []
 
         tool_policy = build_effective_tool_policy(last_user_message=message)
         allow_tool_preprocessing = not tool_policy.block_all_tool_calls
@@ -2204,6 +2217,7 @@ def setup_chat_routes(
         foreground_policy = gateway_turns.resolve_foreground_policy(
             _admitted_session,
             allowed_models=_allowed_models_for_request(request),
+            allow_fallback=not profile_messages,
         )
 
         # Build shared context (preset, preprocess, preface, compact)
@@ -2213,6 +2227,7 @@ def setup_chat_routes(
             message=message,
             session_id=session,
             preset_id=preset_id,
+            private_profile_messages=profile_messages,
             att_ids=att_ids,
             use_web=use_web,
             time_filter=time_filter,
@@ -2348,6 +2363,15 @@ def setup_chat_routes(
             "endpoint_label": actual_route.get("endpoint_label"),
         }
 
+    def _chat_profile(admission, sess, session_id, profile_id, use_default, *, restricted=False):
+        try:
+            return load_admitted_profile_context(
+                admission, sess, session_id,
+                profile_id=profile_id, use_default=use_default, restricted_turn=restricted,
+            )
+        except AdmissionDenied as exc:
+            raise HTTPException(exc.status_code, exc.detail) from exc
+
     # ------------------------------------------------------------------ #
     # POST /api/chat_stream
     # ------------------------------------------------------------------ #
@@ -2369,6 +2393,38 @@ def setup_chat_routes(
         _set_user_time_from_request(request)
 
         form_data = await request.form()
+        profile_fields = (
+            form_data.getlist("profile_id") if hasattr(form_data, "getlist")
+            else [form_data["profile_id"]] if "profile_id" in form_data else []
+        )
+        if type(body) is dict and "profile_id" in body:
+            profile_fields.append(body["profile_id"])
+        default_profile_fields = (
+            form_data.getlist("use_default_profile") if hasattr(form_data, "getlist")
+            else [form_data["use_default_profile"]] if "use_default_profile" in form_data else []
+        )
+        if type(body) is dict and "use_default_profile" in body:
+            if type(body["use_default_profile"]) is not bool:
+                raise HTTPException(400, "Invalid default profile selection")
+            default_profile_fields.append(body["use_default_profile"])
+        if (
+            len(profile_fields) > 1 or len(default_profile_fields) > 1
+            or (profile_fields and default_profile_fields)
+        ):
+            raise HTTPException(400, "Select only one private profile")
+        use_default_profile = False
+        if default_profile_fields:
+            raw = default_profile_fields[0]
+            if raw not in ("true", "false") and type(raw) is not bool:
+                raise HTTPException(400, "Invalid default profile selection")
+            use_default_profile = raw is True or raw == "true"
+        profile_id = profile_fields[0] if profile_fields else None
+        if profile_id == "":
+            profile_id = None
+        if profile_id is not None and (
+            type(profile_id) is not str or not re.fullmatch(PROFILE_ID_PATTERN, profile_id)
+        ):
+            raise HTTPException(400, "Invalid private profile identifier")
         # Isolated, server-opted native-notes path. Run it before the legacy
         # branch consumes a review or retires a still-pending approval. Invalid
         # notes_v1 requests fail closed instead of falling into legacy tools.
@@ -2384,6 +2440,8 @@ def setup_chat_routes(
             )
         )
         if _native_notes_profile:
+            if profile_id is not None:
+                raise HTTPException(403, "Private profile context is not available for this turn")
             if os.environ.get("MNERYS_M21_WEB_NATIVE_NOTES_ROUTING") != "1":
                 raise HTTPException(403, "Native notes Web profile is disabled")
             _native_session_id = (
@@ -2580,6 +2638,8 @@ def setup_chat_routes(
             form_data.get("tool_approval_decision")
             or (body or {}).get("tool_approval_decision")
         )
+        if tool_approval_id and profile_id is not None:
+            raise HTTPException(403, "Private profile context is not available for this turn")
         exact_tool_approval = None
         pending_tool_approval = None
         retired_tool_approval_taint = False
@@ -3064,10 +3124,23 @@ def setup_chat_routes(
         # MNERYS_M21_WEB_CORE_CUTOVER. Research and image-generation turns
         # stay on the legacy path for now.
         # ------------------------------------------------------------------ #
+        _image_model = _is_image_generation_session(sess, owner=effective_user(request))
+        _research_pending = get_session_mode(session) == "research_pending"
+        _research_requested = str(use_research or "").lower() == "true"
+        _profile = _chat_profile(
+            _admitted_session, sess, session, profile_id, use_default_profile,
+            restricted=bool(
+                incognito or compare_mode or _research_requested or _research_pending or _image_model
+                or (type(body) is dict and any(
+                    body.get(flag) is True for flag in ("incognito", "compare_mode", "use_research")
+                ))
+                or tool_approval_id or is_internal_tool_request(request)
+            ),
+        )
         _web_cutover = (
             os.environ.get("MNERYS_M21_WEB_CORE_CUTOVER") == "1"
-            and str(use_research or "").lower() != "true"
-            and not _is_image_generation_session(sess, owner=effective_user(request))
+            and not _research_requested
+            and not _image_model
         )
         _web_records = (
             getattr(request.app.state, "gateway_turn_records", None)
@@ -3099,6 +3172,7 @@ def setup_chat_routes(
                 compare_mode=compare_mode,
                 search_context=search_context,
                 preset_id=preset_id,
+                profile_context=_profile,
                 thinking_mode=thinking_mode,
                 reasoning_effort=reasoning_effort,
                 temperature_override=temperature_override,
@@ -3124,8 +3198,8 @@ def setup_chat_routes(
                 chat_handler=chat_handler,
                 chat_processor=chat_processor,
                 ports=LegacyChatContextPorts(),
-                research_requested=bool(str(use_research).lower() == "true"),
-                research_pending=(get_session_mode(session) == "research_pending"),
+                research_requested=_research_requested,
+                research_pending=_research_pending,
                 tool_schema_full_route=(_effective_tool_schema_mode == "full"),
                 clean_route_requested=_clean_v3_route_requested,
                 initial_tool_intent=_tool_intent,
@@ -3269,7 +3343,7 @@ def setup_chat_routes(
                 and str(use_research).lower() == "true"
             )
             if not do_research and not tool_approval_continuation:
-                if get_session_mode(session) == 'research_pending':
+                if _research_pending:
                     do_research = True
                     logger.info(f"Session {session} in research_pending — auto-triggering research")
 
@@ -3286,7 +3360,7 @@ def setup_chat_routes(
                 except Exception as e:
                     logger.warning("Failed to parse attachments JSON, ignoring attachments", exc_info=e)
 
-            image_generation_session = _is_image_generation_session(sess, owner=effective_user(request))
+            image_generation_session = _image_model
             no_memory = str(form_data.get("no_memory", "")).lower() == "true"
             if image_generation_session:
                 no_memory = True
@@ -3296,9 +3370,11 @@ def setup_chat_routes(
                 last_user_message=message,
             )
             allow_tool_preprocessing = not pre_context_tool_policy.block_all_tool_calls
+            profile_messages = _profile.model_messages(_admitted_session) if _profile else []
             foreground_policy = gateway_turns.resolve_foreground_policy(
                 _admitted_session,
                 allowed_models=_allowed_models_for_request(request),
+                allow_fallback=not profile_messages,
             )
 
             # The already owner-admitted foreground policy is the sole source of
@@ -3383,6 +3459,7 @@ def setup_chat_routes(
                     interrupted_writer=append_interrupted_assistant_response,
                     enable_model_fallback=foreground_policy.enabled,
                     allowed_fallback_models=_strict_web_fallback_models,
+                    profile_context=_profile,
                     post_response_runner=run_post_response_tasks,
                     memory_manager=memory_manager,
                     memory_vector=memory_vector,
@@ -3424,6 +3501,7 @@ def setup_chat_routes(
                 )
 
             # Build shared context (stream path uses enhanced_message for context preface)
+            external_untrusted_context_seen = external_untrusted_context_seen or bool(profile_messages)
             ctx = await build_chat_context(
                 sess, request, chat_handler, chat_processor,
                 admission=_admitted_session,
@@ -3431,6 +3509,7 @@ def setup_chat_routes(
                 session_id=session,
                 selected_notes_context=selected_notes_context,
                 preset_id=preset_id,
+                private_profile_messages=profile_messages,
                 att_ids=att_ids,
                 use_web=use_web,
                 use_rag=use_rag,

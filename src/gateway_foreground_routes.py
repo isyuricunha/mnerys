@@ -44,12 +44,16 @@ def resolve_admitted_foreground_policy(
     admission: AdmittedSession,
     *,
     allowed_models: Collection[str] | None,
+    allow_fallback: bool = True,
 ) -> AdmittedForegroundPolicy:
-    """Read fallback consent for the admitted owner and allowed model set."""
+    """Read owner fallback consent unless the server restricts this turn to one route."""
     require_admitted_session(admission)
     owner = admission.principal.owner_id
-    policy = foreground_model_routing.resolve_foreground_model_policy(
-        owner=owner, allowed_models=allowed_models,
+    policy = (
+        foreground_model_routing.resolve_foreground_model_policy(
+            owner=owner, allowed_models=allowed_models,
+        )
+        if allow_fallback else ForegroundModelPolicy()
     )
     return AdmittedForegroundPolicy(admission, policy, _ROUTE_PROOF)
 

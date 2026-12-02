@@ -2,6 +2,8 @@ from pydantic import BaseModel, Field, field_validator
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 
+from src.agent_profiles import PROFILE_ID_PATTERN
+
 
 # Request Models
 class ChatRequest(BaseModel):
@@ -12,6 +14,8 @@ class ChatRequest(BaseModel):
     use_research: Optional[bool] = Field(default=False, description="Enable deep research")
     time_filter: Optional[str] = Field(default=None, description="Time filter for search")
     preset_id: Optional[str] = Field(default=None, description="Preset identifier")
+    profile_id: Optional[str] = Field(default=None, pattern=PROFILE_ID_PATTERN)
+    use_default_profile: bool = False
     selected_endpoint_id: Optional[str] = Field(default=None, description="Selected model endpoint ID")
     reasoning_effort: Optional[str] = Field(default=None, description="Reasoning effort override")
     

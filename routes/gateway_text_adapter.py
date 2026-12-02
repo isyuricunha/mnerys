@@ -18,6 +18,7 @@ from src.gateway_admission import AdmittedSession, AdmissionDenied
 from src.gateway_context_admission import owner_for_admitted_context
 from src.gateway_text_persistence import TrustedTextPersistence
 from src.gateway_attachment_context import validate_text_attachment_ids
+from src.gateway_agent_profile_context import AdmittedProfileContext
 from src.gateway_turn_composer import TextTurnRequest, TrustedTextTurnSettings
 from src.gateway_turns import GatewayTurns
 from src.gateway_web_compat_events import serialize_plain_text_web_sse
@@ -46,6 +47,7 @@ def start_strict_text_web_response(
     interrupted_writer: Any,
     enable_model_fallback: bool = False,
     allowed_fallback_models: frozenset[str] = frozenset(),
+    profile_context: AdmittedProfileContext | None = None,
     post_response_runner: Callable[..., None] | None = None,
     memory_manager: Any = None,
     memory_vector: Any = None,
@@ -106,6 +108,7 @@ def start_strict_text_web_response(
             persist_verified_text_attachments=bool(attachment_ids),
             enable_model_fallback=enable_model_fallback,
             allowed_fallback_models=allowed_fallback_models,
+            profile_context=profile_context,
         ),
         persistence=TrustedTextPersistence(
             session_manager=session_manager,

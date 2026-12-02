@@ -64,7 +64,11 @@ def cutover_fixture(monkeypatch, store=None):
                               allow_attachment_preprocessing=False):
         return (message, message, message, [], [])
 
+    async def handle_memory_command(*_args):
+        return None
+
     chat_handler = SimpleNamespace(
+        handle_memory_command=handle_memory_command,
         upload_handler=None,
         validate_and_extract_preset=fake_extract_preset,
         preprocess_message=fake_preprocess,
@@ -299,3 +303,108 @@ async def test_cutover_disabled_by_default_keeps_legacy_chain(monkeypatch):
     assert '"delta":"Legacy answer."' in text
     assert writes == ["Legacy answer."]
     assert not composed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cutover", ["0", "1"])
+@pytest.mark.parametrize("selected,expected", [
+    ("use-default", "DEFAULT PROFILE"), ("alternate", "SELECTED PROFILE"),
+    (None, None), ("", None),
+])
+async def test_profile_web_stream_shares_the_admitted_context_without_fallback(
+    monkeypatch, tmp_path, cutover, selected, expected,
+):
+    from src.agent_profiles import AgentProfileStore
+    from src import foreground_model_routing
+
+    _admission, session, _ports, writes, routes = cutover_fixture(monkeypatch)
+    monkeypatch.setenv("MNERYS_M21_WEB_CORE_CUTOVER", cutover)
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    store = AgentProfileStore(tmp_path)
+    store.put("alice", "default", "Default", {"SOUL.md": "DEFAULT PROFILE"}, make_default=True)
+    store.put("alice", "alternate", "Alternate", {"USER.md": "SELECTED PROFILE"})
+    lookups = []
+
+    def fallback_preferences(*args, **kwargs):
+        lookups.append(True)
+        return foreground_model_routing.ForegroundModelPolicy()
+
+    monkeypatch.setattr(foreground_model_routing, "resolve_foreground_model_policy", fallback_preferences)
+
+    async def fake_llm(candidates, messages, **_options):
+        assert len(candidates) == 1
+        if expected:
+            match = next(item for item in messages if expected in item["content"])
+            assert match["role"] == "user"
+            assert match["metadata"]["trusted"] is False
+            assert match["metadata"]["exclude_from_compaction_summary"] is True
+            other = "SELECTED PROFILE" if expected == "DEFAULT PROFILE" else "DEFAULT PROFILE"
+            assert other not in repr(messages)
+        else:
+            assert "PROFILE" not in repr(messages)
+        yield 'data: {"delta":"Fixture response."}\n\n'
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(chat_routes, "stream_llm_with_fallback", fake_llm)
+    form = {"message": "Say hello"}
+    if selected == "use-default":
+        form["use_default_profile"] = "true"
+    elif selected is not None:
+        form["profile_id"] = selected
+    response = await routes["/api/chat_stream"](chat_request(form))
+    frames = "".join([chunk async for chunk in response.body_iterator])
+    assert "Fixture response." in frames
+    assert "PROFILE" not in frames + repr(session.history)
+    assert writes == ["Fixture response."]
+    assert bool(lookups) is (expected is None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag,value", [
+    ("incognito", "true"), ("compare_mode", "true"),
+    ("use_research", "true"), ("tool_approval_id", "opaque"),
+])
+async def test_web_profile_selection_is_rejected_before_restricted_turn(
+    monkeypatch, tmp_path, flag, value,
+):
+    from fastapi import HTTPException
+    from src.agent_profiles import AgentProfileStore
+
+    _admission, session, _ports, _writes, routes = cutover_fixture(monkeypatch)
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    AgentProfileStore(tmp_path).put("alice", "fixture", "Fixture", {"SOUL.md": "PRIVATE"})
+    with pytest.raises(HTTPException) as error:
+        await routes["/api/chat_stream"](chat_request({
+            "message": "Say hello", "profile_id": "fixture", flag: value,
+        }))
+    assert error.value.status_code == 403
+    assert session.history == []
+
+
+@pytest.mark.asyncio
+async def test_profile_web_non_streaming_has_no_cross_endpoint_retry(monkeypatch, tmp_path):
+    from src.agent_profiles import AgentProfileStore
+    from src.request_models import ChatRequest
+
+    _admission, session, _ports, _writes, routes = cutover_fixture(monkeypatch)
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    AgentProfileStore(tmp_path).put(
+        "alice", "default", "Default", {"AGENTS.md": "PRIVATE DIRECT WEB"}, make_default=True,
+    )
+    calls = []
+
+    async def fake_llm(candidates, messages, **options):
+        calls.append(messages)
+        assert len(candidates) == 1
+        assert options["candidate_request_factory"] is None
+        return "Fixture response.", candidates[0], session.model
+
+    monkeypatch.setattr(chat_routes, "llm_call_async_with_route_fallback", fake_llm)
+    monkeypatch.setattr(chat_routes, "output_budget_for_session", lambda *args: 128)
+    for selection in ({"use_default_profile": True}, {}):
+        payload = ChatRequest(session=session.id, message="Say hello", **selection)
+        reply = await routes["/api/chat"](chat_request({}), payload)
+        assert reply["response"] == "Fixture response."
+        assert "PRIVATE DIRECT WEB" not in repr(reply)
+    assert "PRIVATE DIRECT WEB" in repr(calls[0])
+    assert "PRIVATE DIRECT WEB" not in repr(calls[1]) + repr(session.history)

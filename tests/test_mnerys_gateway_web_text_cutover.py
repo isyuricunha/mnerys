@@ -281,8 +281,9 @@ async def test_http_adapter_sanitizes_writer_failure(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("profile_id", [None, "alternate"])
 async def test_actual_web_chat_route_dispatches_opted_in_strict_profile(
-    monkeypatch,
+    monkeypatch, tmp_path, profile_id,
 ):
     import routes.chat_routes as chat_routes
     from tests.test_foreground_model_routing import (
@@ -304,6 +305,14 @@ async def test_actual_web_chat_route_dispatches_opted_in_strict_profile(
         "use_rag": "false",
         "active_doc_state": "none",
     }
+    if profile_id:
+        from src.agent_profiles import AgentProfileStore
+
+        monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+        AgentProfileStore(tmp_path).put(
+            "alice", profile_id, "Fixture", {"USER.md": "Selected strict profile"},
+        )
+        request._form["profile_id"] = profile_id
     returned = object()
     calls = []
 
@@ -320,6 +329,13 @@ async def test_actual_web_chat_route_dispatches_opted_in_strict_profile(
     assert calls[0]["text"] == "hello"
     assert calls[0]["admission"].session_id == "session-1"
     assert calls[0]["session"].id == "session-1"
+    private_context = calls[0]["profile_context"]
+    if profile_id:
+        guarded = private_context.model_messages(calls[0]["admission"])
+        assert "Selected strict profile" in guarded[0]["content"]
+        assert calls[0]["enable_model_fallback"] is False
+    else:
+        assert private_context is None
     assert callable(calls[0]["assistant_writer"])
     assert calls[0]["post_response_runner"] is chat_routes.run_post_response_tasks
     assert callable(calls[0]["after_user_saved"])

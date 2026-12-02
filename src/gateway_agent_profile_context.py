@@ -32,10 +32,10 @@ def load_admitted_profile_context(
     *,
     profile_id: str | None = None,
     use_default: bool = True,
-    incognito: bool = False,
+    restricted_turn: bool = False,
 ) -> AdmittedProfileContext | None:
     owner = owner_for_admitted_context(admission, session, session_id)
-    if not owner or admission.principal.delegated or incognito or getattr(session, "incognito", False):
+    if not owner or admission.principal.delegated or restricted_turn or getattr(session, "incognito", False):
         if profile_id is not None:
             raise AdmissionDenied(403, "Private profile context is not available for this turn")
         return None
