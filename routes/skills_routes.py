@@ -504,8 +504,9 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             status=body.status,
             version=body.version,
             confidence=body.confidence,
-            source=body.source,
-            teacher_model=body.teacher_model,
+            # Keep the request fields for older clients, but provenance is
+            # assigned by the server, never from editable skill content.
+            source="user",
             session_id=body.session_id,
             owner=user,
             # Old shape (manager translates)
@@ -806,9 +807,6 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             "fallback_for_toolsets": sk.fallback_for_toolsets,
             "status": sk.status,
             "confidence": sk.confidence,
-            "source": sk.source,
-            "teacher_model": sk.teacher_model,
-            "owner": sk.owner,
             "when_to_use": sk.when_to_use,
             "procedure": sk.procedure,
             "pitfalls": sk.pitfalls,

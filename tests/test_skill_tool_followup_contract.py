@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from services.memory.skill_format import Skill
 from services.memory.skills import SkillsManager
 from src.tools.system import do_manage_skills
 
@@ -15,8 +16,10 @@ def call(action, owner="sft_skill_fixture", **args):
 def test_publish_does_not_claim_success_when_visible_skill_is_not_writable(tmp_path, monkeypatch):
     monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
     manager = SkillsManager(str(tmp_path))
-    manager.add_skill(name="shared-fixture", description="Shared read-only fixture",
-                      procedure=["Say hello"], status="draft", source="builtin", owner=None)
+    manager.sync_builtin_skill(Skill(
+        name="shared-fixture", description="Shared read-only fixture",
+        procedure=["Say hello"], status="draft", source="builtin", owner=None,
+    ))
     before = call("view", name="shared-fixture")
     assert "status: draft" in before["results"]
     result = call("publish", name="shared-fixture")

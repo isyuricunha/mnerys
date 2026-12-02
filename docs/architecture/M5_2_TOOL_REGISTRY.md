@@ -542,6 +542,13 @@ Stored disable rules survive removal and apply again if a tool returns.
 Transport setup, notifications and teardown hold the same owning connection;
 tests use local MCP servers on all three transports.
 
+**Skill provenance.** Built-in procedures are maintained through
+trusted startup synchronization. Normal Web adds are labeled user-authored;
+agent adds are labeled learned. Generic skill edits cannot change the stored
+origin or teacher attribution or replace built-in content. The
+[Agent Skills format](https://agentskills.io/specification) is a content
+format; frontmatter is not proof of origin.
+
 **Residual limitations and M5.5 dependencies.** Skill scopes are owner +
 built-in today (project/session scopes arrive with M5.5's skill management);
 there is no hot reload, versioning, publication flow or marketplace; MCP tool

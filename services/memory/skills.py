@@ -418,6 +418,8 @@ class SkillsManager:
         status: str = "draft",
         version: str = "1.0.0",
     ) -> Dict:
+        if source == "builtin":
+            raise ValueError("Built-in skill provenance requires trusted startup synchronization")
         # Normalize name
         nm = slugify(name or title or description or "skill")
 
@@ -543,8 +545,8 @@ class SkillsManager:
         owner explicitly. This prevents a caller with one owner from
         mutating a file owned by another user that happens to share
         the same slug across category directories. The `owner` key in
-        `updates` is also ignored — ownership is not an editable field
-        via this path; rename or admin tooling is required for that.
+        `updates` is also ignored. Owner, source and teacher provenance
+        cannot be changed by editing a skill; they describe its origin.
         """
         for path in self._iter_skill_files():
             sk = self._read_skill(path)
@@ -552,12 +554,14 @@ class SkillsManager:
                 continue
             if (sk.owner or "") != (owner or ""):
                 continue
+            if sk.source == "builtin":
+                return False  # Only trusted startup sync can replace shipped content.
 
             old_dir = os.path.dirname(path)
 
             scalar_keys = (
                 "description", "version", "category", "status", "confidence",
-                "source", "teacher_model", "when_to_use",
+                "when_to_use",
                 "body_extra",
             )
             for k in scalar_keys:
