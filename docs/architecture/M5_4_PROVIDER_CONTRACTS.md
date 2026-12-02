@@ -136,3 +136,34 @@ operations), models.dev metadata cache with TTL/ETag + provenance + per-model
 overrides, pricing/context resolution UI, reasoning-effort configuration UI,
 Claude Code/Codex login-flow integration under permitted terms, and the hosted
 two-independent-provider acceptance (an authorized second provider).
+
+### Running the live tool matrix across independent providers
+
+Use `scripts/dev/live_provider_acceptance.py` with
+`MNERYS_LIVE_ACCEPTANCE=1` and `MNERYS_LIVE_REQUIRE_INDEPENDENT=1`.
+Inject the following variables from the operator's authorized secret store;
+do not paste real values into a command line, report, or commit.
+
+| Target | HTTPS endpoint variable | Model variable | API key variable |
+| --- | --- | --- | --- |
+| Chat Completions | `MNERYS_LIVE_BASE_URL` (base URL) | `MNERYS_LIVE_CHAT_MODEL` | `MNERYS_LIVE_CHAT_API_KEY` |
+| Anthropic Messages | `MNERYS_LIVE_MESSAGES_URL` (full `/messages` URL) | `MNERYS_LIVE_MESSAGES_MODEL` | `MNERYS_LIVE_MESSAGES_API_KEY` |
+
+The independent configuration refuses the same host or credential for both
+targets. Different hosts and keys alone do **not** prove independent upstreams:
+verify the provider and account separately before counting the result. The
+legacy M5.2 shared `MNERYS_LIVE_MODEL` and `MNERYS_LIVE_API_KEY` are accepted
+only on one HTTPS origin and never in independent mode.
+The existing adapters still construct wire headers in one place; see the
+[OpenAI Chat Completions reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+and [Claude API authentication and versioning](https://platform.claude.com/docs/en/api/overview)
+for provider requirements.
+
+The diagnostic emits typed tool outcomes without endpoints, models,
+credentials, arbitrary tool output, or provider error text. It uses disposable
+storage, ignores an inherited database DSN, disables MCP for its turns, and
+approves only matching synthetic Edit/Patch proposals. Check the matrix and
+the on-disk effect booleans; an exit code of zero does not prove that every
+probe passed. This is the tool-matrix portion of M5.4, not evidence for
+production deployment, provider independence, or the remaining acceptance
+checks. Offline configuration tests do not run inference.
