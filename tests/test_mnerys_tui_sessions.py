@@ -22,7 +22,7 @@ def _ok(body, status=200):
 
 
 def _session_gateway() -> tuple[AsyncGatewayClient, dict]:
-    state: dict = {"created": [], "patched": [], "details": []}
+    state: dict = {"created": [], "patched": [], "details": [], "limits": []}
 
     def handler(request):
         path = request.url.path
@@ -47,7 +47,16 @@ def _session_gateway() -> tuple[AsyncGatewayClient, dict]:
             state["patched"].append((path.rsplit("/", 1)[-1], body))
             skill = path.rsplit("/", 1)[-1]
             return _ok({"id": skill, "name": "n", "model": body.get("model", "m1")})
-        if path.startswith("/api/v1/sessions/s"):
+        if path.startswith("/api/v1/sessions/s") and path.endswith("/limits") and method == "GET":
+            session_id = path.split("/")[-2]
+            state["limits"].append(session_id)
+            return _ok({
+                "context_length": 32768 if session_id == "s2" else 8192,
+                "max_output_tokens": 4096,
+                "context_source": "provider",
+                "max_output_source": "provider",
+            })
+        if path.startswith("/api/v1/sessions/s") and method == "GET":
             session_id = path.rsplit("/", 1)[-1]
             state["details"].append(session_id)
             models = {
@@ -203,7 +212,9 @@ async def test_open_switches_to_the_selected_session():
         sessions_screen.list_view.index = 1
         await pilot.press("enter")
         await _settle(pilot, "model vendor/big")
+        await _settle(pilot, "context 32,768 (provider)")
         assert state["details"][-1] == "s2"
+        assert state["limits"][-1] == "s2"
         chat = next(
             s for s in pilot.app.screen_stack
             if isinstance(s, ChatScreen)

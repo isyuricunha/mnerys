@@ -18,9 +18,10 @@ def test_session_constructor_accepts_persisted_reasoning_effort():
     assert session.reasoning_effort == "max"
 
 
-def test_create_session_roundtrips_reasoning_without_touching_real_db(monkeypatch):
+def test_create_session_keeps_account_reasoning_policy_live_without_copying_it(monkeypatch):
     import core.session_manager as manager_module
-    import src.settings as settings
+    import src.global_reasoning as policy
+    import src.model_reasoning_levels as catalog
 
     class FakeDb:
         def __init__(self):
@@ -33,10 +34,11 @@ def test_create_session_roundtrips_reasoning_without_touching_real_db(monkeypatc
 
     fake = FakeDb()
     monkeypatch.setattr(manager_module, "SessionLocal", lambda: fake)
-    monkeypatch.setattr(
-        settings, "get_setting",
-        lambda name, default=None: "max" if name == "default_reasoning_effort" else default,
-    )
+    def unexpected_policy_read(*_args, **_kwargs):
+        raise AssertionError("Session creation must not snapshot account reasoning preference")
+
+    monkeypatch.setattr(policy, "global_preference", unexpected_policy_read)
+    monkeypatch.setattr(catalog, "supported_reasoning_levels", lambda *_args: ["low", "max"])
 
     manager = SessionManager.__new__(SessionManager)
     manager.sessions = {}
@@ -47,10 +49,10 @@ def test_create_session_roundtrips_reasoning_without_touching_real_db(monkeypatc
 
     assert fake.committed is True
     assert len(fake.added) == 1
-    assert fake.added[0].reasoning_effort == "max"
-    assert fake.added[0].thinking_mode == "effort:max"
-    assert result.reasoning_effort == "max"
-    assert result.thinking_mode == "effort:max"
+    assert fake.added[0].reasoning_effort is None
+    assert fake.added[0].thinking_mode == "on"
+    assert result.reasoning_effort is None
+    assert result.thinking_mode == "on"
     assert manager.sessions[result.id] is result
 
 
