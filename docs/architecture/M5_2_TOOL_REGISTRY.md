@@ -524,6 +524,11 @@ execution authority or preserve permissions after revocation. Full proactive
 refresh and in-flight lifecycle validation remain M5.5 work; see the
 [protocol tool-list notification contract](https://modelcontextprotocol.io/specification/2025-11-25/server/tools).
 
+**Complete MCP discovery.** All three transports collect the entire
+[tools/list page sequence](https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/pagination)
+before publishing tools. Cyclic cursors, duplicate names and excessive
+catalogs fail discovery instead of exposing an incomplete tool list.
+
 **Residual limitations and M5.5 dependencies.** Skill scopes are owner +
 built-in today (project/session scopes arrive with M5.5's skill management);
 there is no hot reload, versioning, publication flow or marketplace; MCP tool

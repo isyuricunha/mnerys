@@ -145,6 +145,41 @@ def mcp_tool_is_readonly(tool: Dict) -> bool:
     return name.startswith(_MCP_READONLY_VERBS)
 
 
+_MAX_TOOL_LIST_PAGES = 32
+_MAX_DISCOVERED_TOOLS = 4096
+
+
+async def _list_server_tools(session, *, include_annotations: bool = True) -> list[dict]:
+    """Collect the complete MCP tools/list result before publishing it."""
+    tools = []
+    names = set()
+    seen_cursors = set()
+    cursor = None
+    for _ in range(_MAX_TOOL_LIST_PAGES):
+        page = await session.list_tools() if cursor is None else await session.list_tools(cursor=cursor)
+        for tool in page.tools:
+            if tool.name in names:
+                raise ValueError("MCP tools/list returned a duplicate tool name")
+            if len(tools) >= _MAX_DISCOVERED_TOOLS:
+                raise ValueError("MCP tools/list exceeds the catalog size limit")
+            names.add(tool.name)
+            row = {
+                "name": tool.name,
+                "description": tool.description or "",
+                "input_schema": deepcopy(getattr(tool, "inputSchema", {})),
+            }
+            if include_annotations:
+                row["annotations"] = getattr(tool, "annotations", None)
+            tools.append(row)
+        cursor = getattr(page, "nextCursor", None)
+        if cursor is None:
+            return tools
+        if not isinstance(cursor, str) or cursor in seen_cursors:
+            raise ValueError("MCP tools/list returned an invalid cursor")
+        seen_cursors.add(cursor)
+    raise ValueError("MCP tools/list exceeds the page limit")
+
+
 class McpManager:
     """Manages MCP server connections and tool routing."""
 
@@ -230,19 +265,7 @@ class McpManager:
                 session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
 
                 await session.initialize()
-                tools_result = await session.list_tools()
-
-                tools = []
-                for tool in tools_result.tools:
-                    tools.append({
-                        "name": tool.name,
-                        "description": tool.description or "",
-                        "input_schema": tool.inputSchema if hasattr(tool, "inputSchema") else {},
-                        # MCP tool annotations (readOnlyHint / destructiveHint) drive
-                        # plan-mode read-only gating. Absent on many servers, so we
-                        # fall back to a name heuristic in mcp_tool_is_readonly().
-                        "annotations": getattr(tool, "annotations", None),
-                    })
+                tools = await _list_server_tools(session)
 
                 # Extract identity hints from env vars (e.g. email address, API name)
                 # so tool descriptions can distinguish between multiple instances of
@@ -300,19 +323,7 @@ class McpManager:
                 session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
 
                 await session.initialize()
-                tools_result = await session.list_tools()
-
-                tools = []
-                for tool in tools_result.tools:
-                    tools.append({
-                        "name": tool.name,
-                        "description": tool.description or "",
-                        "input_schema": tool.inputSchema if hasattr(tool, 'inputSchema') else {},
-                        # MCP tool annotations (readOnlyHint / destructiveHint) drive
-                        # plan-mode read-only gating. Absent on many servers, so we
-                        # fall back to a name heuristic in mcp_tool_is_readonly().
-                        "annotations": getattr(tool, 'annotations', None),
-                    })
+                tools = await _list_server_tools(session)
 
                 self._sessions[server_id] = session
                 self._register_resource_connection(server_id, session)
@@ -389,14 +400,7 @@ class McpManager:
             session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
             await session.initialize()
 
-            tools_result = await session.list_tools()
-            tools = []
-            for tool in tools_result.tools:
-                tools.append({
-                    "name": tool.name,
-                    "description": tool.description or "",
-                    "input_schema": tool.inputSchema if hasattr(tool, "inputSchema") else {},
-                })
+            tools = await _list_server_tools(session, include_annotations=False)
 
             self._sessions[server_id] = session
             self._register_resource_connection(server_id, session)
