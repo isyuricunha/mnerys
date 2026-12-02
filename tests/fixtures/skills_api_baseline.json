@@ -78,6 +78,27 @@
       "/api/skills/{skill_id}",
       "get_skill"
     ],
+      [
+        [
+          "GET"
+        ],
+        "/api/skills/{skill_id}/revisions",
+        "list_skill_revisions"
+      ],
+      [
+        [
+          "GET"
+        ],
+        "/api/skills/{skill_id}/revisions/{revision_id}",
+        "preview_skill_revision"
+      ],
+      [
+        [
+          "POST"
+        ],
+        "/api/skills/{skill_id}/revisions/{revision_id}/restore",
+        "restore_skill_revision"
+      ],
     [
       [
         "GET"

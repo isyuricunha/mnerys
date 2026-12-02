@@ -72,6 +72,10 @@ class SkillImportUrlRequest(BaseModel):
     url: str = Field(..., min_length=8, max_length=2000)
 
 
+class SkillRestoreRevisionRequest(BaseModel):
+    expected_current_revision: str = Field(..., pattern=r"^[a-f0-9]{64}$")
+
+
 class SkillUpdateRequest(BaseModel):
     name: Optional[str] = None
     description: Optional[str] = None
@@ -568,6 +572,36 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             if sk.get("name") == skill_id or sk.get("id") == skill_id:
                 return sk
         raise HTTPException(404, "Skill not found")
+
+    @router.get("/{skill_id}/revisions")
+    async def list_skill_revisions(request: Request, skill_id: str):
+        result = skills_manager.skill_revisions(skill_id, owner=_owner(request))
+        if result is None:
+            raise HTTPException(404, "Skill not found")
+        return result
+
+    @router.get("/{skill_id}/revisions/{revision_id}")
+    async def preview_skill_revision(request: Request, skill_id: str, revision_id: str):
+        result = skills_manager.read_skill_revision(skill_id, revision_id, owner=_owner(request))
+        if result is None:
+            raise HTTPException(404, "Skill revision not found")
+        return result
+
+    @router.post("/{skill_id}/revisions/{revision_id}/restore")
+    async def restore_skill_revision(
+        request: Request, skill_id: str, revision_id: str, body: SkillRestoreRevisionRequest,
+    ):
+        from services.memory.skill_history import RevisionConflict
+
+        try:
+            result = skills_manager.restore_skill_revision(
+                skill_id, revision_id, body.expected_current_revision, owner=_owner(request),
+            )
+        except RevisionConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if result is None:
+            raise HTTPException(404, "Skill revision not found")
+        return result
 
     @router.get("/{skill_id}/markdown")
     async def get_skill_markdown(request: Request, skill_id: str):

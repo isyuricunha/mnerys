@@ -29,6 +29,7 @@ from typing import Dict, Iterable, List, Optional
 from src.path_confinement import confine
 
 from .skill_format import Skill, slugify
+from . import skill_history
 
 logger = logging.getLogger(__name__)
 
@@ -539,12 +540,17 @@ class SkillsManager:
             nm = f"{base}-{i}"
             i += 1
 
+        validated = []
+        for rel, content in files.items():
+            safe = _safe_relpath(rel)
+            if any(part.casefold() == skill_history.HISTORY_NAME for part in safe.split("/")):
+                raise SkillImportError("bundle contains a reserved skill history path")
+            validated.append((safe, content))
         skill_dir = self._skill_dir(cat, nm)
         os.makedirs(skill_dir, exist_ok=True)
 
         # Preserve bundle layout (templates/, references/, etc.) under the skill dir.
-        for rel, content in files.items():
-            safe = _safe_relpath(rel)
+        for safe, content in validated:
             dest = os.path.join(skill_dir, safe)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             atomic_write_text(dest, content)
@@ -561,7 +567,89 @@ class SkillsManager:
         sk.path = self._skill_file(cat, nm)
         return sk.to_dict()
 
+    def _find_owned_skill(self, name: str, owner: Optional[str]):
+        for path in self._iter_skill_files():
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    markdown = handle.read()
+                skill = Skill.from_markdown(markdown, path=path)
+            except Exception:
+                # Match the normal skill reader: one malformed file must
+                # not block reads or writes to a different owner's skill.
+                continue
+            if skill.name == name and (skill.owner or "") == (owner or "") and skill.source != "builtin":
+                return path, skill, markdown
+        return None
+
+    def skill_revisions(self, name: str, owner: Optional[str] = None) -> Optional[dict]:
+        current = self._find_owned_skill(name, owner)
+        if current is None:
+            return None
+        path, _, markdown = current
+        return {
+            "current_revision": skill_history.revision_id(markdown),
+            "revisions": [
+                {key: row[key] for key in ("id", "at", "version")}
+                for row in skill_history.read(path)
+            ],
+        }
+
+    def read_skill_revision(self, name: str, revision: str, owner: Optional[str] = None) -> Optional[dict]:
+        current = self._find_owned_skill(name, owner)
+        if current is None:
+            return None
+        return next((row for row in skill_history.read(current[0]) if row["id"] == revision), None)
+
+    def _content_transaction(self, operation, *args, **kwargs):
+        from core.atomic_io import store_transaction
+
+        lock_path = os.path.join(self.skills_root, "_content")
+        return store_transaction(lambda: lock_path)(operation)(*args, **kwargs)
+
+    def restore_skill_revision(
+        self, name: str, revision: str, expected_current: str, owner: Optional[str] = None,
+    ) -> Optional[dict]:
+        return self._content_transaction(
+            self._restore_skill_revision, name, revision, expected_current, owner,
+        )
+
+    def _restore_skill_revision(self, name, revision, expected_current, owner):
+        current = self._find_owned_skill(name, owner)
+        if current is None:
+            return None
+        path, skill, markdown = current
+        previous_version = skill.version
+        if skill_history.revision_id(markdown) != expected_current:
+            raise skill_history.RevisionConflict("Skill changed; review the current revision before restoring")
+        previous = next((row for row in skill_history.read(path) if row["id"] == revision), None)
+        if previous is None:
+            return None
+        restored = Skill.from_markdown(previous["markdown"])
+        for field in _AUDIT_CONTENT_FIELDS:
+            if field not in {"name", "category"}:
+                setattr(skill, field, getattr(restored, field))
+        # Restoration is a deliberate change, not a new approval. Preserve
+        # owner, slug, category, origin, and usage, but never inherit evidence.
+        skill.status = "draft"
+        skill_history.remember(path, markdown, previous_version)
+        usage = self._load_usage()
+        entry = self._usage_entry(usage, skill.name, skill.owner)
+        if entry:
+            for field in tuple(entry):
+                if (field.startswith("audit_") or field in {
+                    "audited_at", "saved_turns", "saved_tool_calls", "baseline_verdict",
+                    "usefulness", "necessity",
+                }):
+                    entry.pop(field, None)
+            self._save_usage(usage)
+        self._write_skill(skill)
+        return {"name": skill.name, "status": skill.status,
+                "current_revision": skill_history.revision_id(skill.to_markdown())}
+
     def update_skill(self, skill_id: str, updates: Dict, owner: Optional[str] = None) -> bool:
+        return self._content_transaction(self._update_skill, skill_id, updates, owner)
+
+    def _update_skill(self, skill_id: str, updates: Dict, owner: Optional[str]) -> bool:
         """`skill_id` is the slug name. Allows updating any field plus
         renames if `name` changes (file is moved on disk).
 
@@ -576,78 +664,77 @@ class SkillsManager:
         `updates` is also ignored. Owner, source and teacher provenance
         cannot be changed by editing a skill; they describe its origin.
         """
-        for path in self._iter_skill_files():
-            sk = self._read_skill(path)
-            if not sk or sk.name != skill_id:
-                continue
-            if (sk.owner or "") != (owner or ""):
-                continue
-            if sk.source == "builtin":
-                return False  # Only trusted startup sync can replace shipped content.
+        owned = self._find_owned_skill(skill_id, owner)
+        if not owned:
+            return False
+        path, sk, previous_markdown = owned
+        old_dir = os.path.dirname(path)
+        previous_digest = _audit_content_digest(sk)
+        previous_version = sk.version
 
-            old_dir = os.path.dirname(path)
-            previous_digest = _audit_content_digest(sk)
+        scalar_keys = (
+            "description", "version", "category", "status", "confidence",
+            "when_to_use",
+            "body_extra",
+        )
+        for k in scalar_keys:
+            if k in updates:
+                setattr(sk, k, updates[k])
+        list_keys = ("tags", "procedure", "pitfalls", "verification",
+                     "platforms", "requires_toolsets", "fallback_for_toolsets")
+        for k in list_keys:
+            if k in updates:
+                setattr(sk, k, list(updates[k] or []))
 
-            scalar_keys = (
-                "description", "version", "category", "status", "confidence",
-                "when_to_use",
-                "body_extra",
-            )
-            for k in scalar_keys:
-                if k in updates:
-                    setattr(sk, k, updates[k])
-            list_keys = ("tags", "procedure", "pitfalls", "verification",
-                         "platforms", "requires_toolsets", "fallback_for_toolsets")
-            for k in list_keys:
-                if k in updates:
-                    setattr(sk, k, list(updates[k] or []))
+        # Old-schema field aliases
+        if "title" in updates and "description" not in updates:
+            sk.description = updates["title"]
+        if "problem" in updates and "when_to_use" not in updates:
+            sk.when_to_use = updates["problem"]
+        if "solution" in updates and "body_extra" not in updates and not sk.procedure:
+            sk.body_extra = updates["solution"]
+        if "steps" in updates and "procedure" not in updates:
+            sk.procedure = list(updates["steps"] or [])
 
-            # Old-schema field aliases
-            if "title" in updates and "description" not in updates:
-                sk.description = updates["title"]
-            if "problem" in updates and "when_to_use" not in updates:
-                sk.when_to_use = updates["problem"]
-            if "solution" in updates and "body_extra" not in updates and not sk.procedure:
-                sk.body_extra = updates["solution"]
-            if "steps" in updates and "procedure" not in updates:
-                sk.procedure = list(updates["steps"] or [])
+        # Rename
+        new_name = slugify(updates.get("name") or sk.name)
+        if new_name != sk.name:
+            sk.name = new_name
 
-            # Rename
-            new_name = slugify(updates.get("name") or sk.name)
-            if new_name != sk.name:
-                sk.name = new_name
+        new_path = self._skill_file(sk.category, sk.name)
+        if new_path != path and os.path.isdir(os.path.dirname(new_path)):
+            logger.warning("Skill rename target already exists")
+            return False
 
-            if _audit_content_digest(sk) != previous_digest:
-                # Preserve pre-digest results until the first content edit.
-                # Bind such a result to the old instructions before replacing
-                # the file, so it cannot become a pass for the new revision.
-                usage = self._load_usage()
-                audit = self._usage_entry(usage, skill_id, sk.owner)
-                if audit.get("audit_verdict") and not audit.get("audit_content_digest"):
-                    audit["audit_content_digest"] = previous_digest
-                    self._save_usage(usage)
+        if _audit_content_digest(sk) != previous_digest:
+            skill_history.remember(path, previous_markdown, previous_version)
+            # Preserve pre-digest results until the first content edit.
+            # Bind such a result to the old instructions before replacing
+            # the file, so it cannot become a pass for the new revision.
+            usage = self._load_usage()
+            audit = self._usage_entry(usage, skill_id, sk.owner)
+            if audit.get("audit_verdict") and not audit.get("audit_content_digest"):
+                audit["audit_content_digest"] = previous_digest
+                self._save_usage(usage)
 
-            # Write to potentially new path
-            new_path = self._skill_file(sk.category, sk.name)
-            if new_path != path:
-                # Move the whole skill directory if rename or recategorize
-                new_dir = os.path.dirname(new_path)
-                if os.path.isdir(new_dir):
-                    logger.warning(f"Skill rename target exists: {new_dir}")
-                    return False
-                os.makedirs(os.path.dirname(new_dir), exist_ok=True)
-                os.rename(old_dir, new_dir)
-                # Also rename usage key
-                usage = self._load_usage()
-                old_usage_key = self._usage_key(skill_id, sk.owner)
-                if old_usage_key in usage:
-                    usage[self._usage_key(sk.name, sk.owner)] = usage.pop(old_usage_key)
-                    self._save_usage(usage)
-            self._write_skill(sk)
-            return True
-        return False
+        if new_path != path:
+            # Move the whole skill directory, including its private history.
+            new_dir = os.path.dirname(new_path)
+            os.makedirs(os.path.dirname(new_dir), exist_ok=True)
+            os.rename(old_dir, new_dir)
+            # Also rename usage key
+            usage = self._load_usage()
+            old_usage_key = self._usage_key(skill_id, sk.owner)
+            if old_usage_key in usage:
+                usage[self._usage_key(sk.name, sk.owner)] = usage.pop(old_usage_key)
+                self._save_usage(usage)
+        self._write_skill(sk)
+        return True
 
     def delete_skill(self, skill_id: str, owner: Optional[str] = None) -> bool:
+        return self._content_transaction(self._delete_skill, skill_id, owner)
+
+    def _delete_skill(self, skill_id: str, owner: Optional[str]) -> bool:
         for path in self._iter_skill_files():
             sk = self._read_skill(path)
             if not sk or sk.name != skill_id:
@@ -729,7 +816,7 @@ class SkillsManager:
                 target = confine(os.path.dirname(path), ref_path, allow_root=False)
             except (ValueError, OSError):
                 return None
-            if not os.path.isfile(target):
+            if os.path.basename(target).casefold() == skill_history.HISTORY_NAME or not os.path.isfile(target):
                 return None
             try:
                 with open(target, encoding="utf-8") as f:

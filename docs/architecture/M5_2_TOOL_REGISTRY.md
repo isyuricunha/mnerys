@@ -556,8 +556,22 @@ runs reject publication of a result if that content changed during the run;
 the test-job status marks the result stale. Batch passes, repair retries
 and publication use the saved content actually tested, and stale versions
 are excluded from batch publication and deduplication changes. Suggested
-post-pass edits do not inherit a passing audit. Durable version/revert flows
-are still separate M5.5 work.
+post-pass edits do not inherit a passing audit.
+
+**Skill revision and restore.** Material edits retain up to 20 previous
+`SKILL.md` snapshots per skill, private to its owner. Use
+`GET /api/skills/{skill_id}/revisions` to list revisions and get the current
+revision ID, and `GET /api/skills/{skill_id}/revisions/{revision_id}` to preview
+one. Restore with `POST /api/skills/{skill_id}/revisions/{revision_id}/restore`
+and send `expected_current_revision`. A competing edit produces HTTP 409
+instead of being overwritten. Restore keeps the current owner, name, category
+and provenance, saves the existing Markdown in history, and leaves the
+restored content as a draft without inherited audit evidence.
+
+History is not an agent-readable skill reference and is not accepted from
+imported bundles. It covers Markdown only; attachment contents and the
+standard JSON backup export are unchanged. Preserve the skill directory in a
+filesystem backup to retain history across machines.
 
 **Residual limitations and M5.5 dependencies.** Skill scopes are owner +
 built-in today (project/session scopes arrive with M5.5's skill management);
