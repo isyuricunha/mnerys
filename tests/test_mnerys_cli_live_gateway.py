@@ -93,9 +93,20 @@ def live_env(tmp_path_factory):
             server.kill()
 
 
+def _profile_env(root: Path) -> dict[str, str]:
+    # An installed CLI test must not read or create the runner's real profile.
+    home = root / "home"
+    return {
+        "HOME": str(home),
+        "USERPROFILE": str(home),
+        "APPDATA": str(home / "AppData" / "Roaming"),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+    }
+
+
 def _cli(live_env, *args, token: str | None = "test-token",
          env=None, timeout=120, check=True):
-    merged = {"MNERYS_ENDPOINT": live_env["endpoint"]}
+    merged = {**_profile_env(live_env["root"]), "MNERYS_ENDPOINT": live_env["endpoint"]}
     if token is not None:
         merged["MNERYS_TOKEN"] = token
     if env:
@@ -151,6 +162,7 @@ def test_live_cancellation_requests_the_exact_turn(live_env):
         cwd=live_env["root"],
         env={
             **os.environ,
+            **_profile_env(live_env["root"]),
             "PYTHONPATH": str(REPO),
             "MNERYS_ENDPOINT": live_env["endpoint"],
             "MNERYS_TOKEN": "test-token",
@@ -183,6 +195,7 @@ def test_local_serve_and_local_chat_share_the_gateway_contract(live_env, tmp_pat
         cwd=live_env["root"],
         env={
             **os.environ,
+            **_profile_env(live_env["root"]),
             "MNERYS_APP_DIR": str(tmp_path),
             "MNERYS_APP_PYTHON": sys.executable,
             "PYTHONPATH": str(REPO),
