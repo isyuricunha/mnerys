@@ -3335,8 +3335,10 @@ def setup_chat_routes(
                 chat_mode=chat_mode_raw,
                 no_memory=_strict_no_memory,
                 use_rag=_strict_use_rag,
-                use_web=use_web,
-                allow_web_search=allow_web_search,
+                # Agent-first normalization clears these legacy preferences.
+                # Eligibility must still see what the client actually requested.
+                use_web=form_data.get("use_web"),
+                allow_web_search=form_data.get("allow_web_search"),
                 thinking_mode=thinking_mode,
                 reasoning_effort=reasoning_effort,
                 temperature_override=temperature_override,

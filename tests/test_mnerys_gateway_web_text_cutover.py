@@ -336,6 +336,7 @@ async def test_actual_web_chat_route_dispatches_opted_in_strict_profile(
     {"disable_switch": True},
     {"field": ("allow_bash", "true")},
     {"field": ("use_web", "true")},
+    {"field": ("allow_web_search", "true")},
     {"field": ("no_memory", "false")},
     {"field": ("active_doc_id", "forged")},
 ])
