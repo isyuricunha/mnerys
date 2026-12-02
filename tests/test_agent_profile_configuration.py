@@ -1,3 +1,4 @@
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -60,3 +61,50 @@ def test_same_profile_slug_is_independent_across_accounts(tmp_path):
     assert store.get("bob", "default")["name"] == "Bob"
     assert store.list("alice")["default_profile_id"] == "default"
     assert store.list("bob")["default_profile_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_compaction_does_not_send_private_profile_documents_to_the_utility_model(
+    tmp_path, monkeypatch,
+):
+    from types import SimpleNamespace
+
+    from src import context_compactor as compactor
+    from src.gateway_admission import GatewayAdmission, SessionOwnership
+    from src.gateway_agent_profile_context import load_admitted_profile_context
+
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    AgentProfileStore(tmp_path).put(
+        "alice", "fixture", "Fixture", {"MEMORY.md": "PRIVATE PROFILE SENTINEL"}, make_default=True,
+    )
+    admission = GatewayAdmission().admit(
+        Principal("alice", "browser"), "fixture", lambda _: SessionOwnership(owner_id="alice"),
+    )
+    session = SimpleNamespace(id="fixture", owner="alice")
+    profile = load_admitted_profile_context(admission, session, session.id).model_messages(admission)
+    seen = []
+
+    async def utility(_url, _model, messages, **_options):
+        seen.extend(messages)
+        return "Safe summary."
+
+    monkeypatch.setattr(compactor, "llm_call_async", utility)
+    monkeypatch.setattr(compactor, "resolve_endpoint", lambda *args, **kwargs: (None, None, None))
+    monkeypatch.setattr(compactor, "effort_for_call", lambda *args: None)
+    monkeypatch.setattr(compactor, "estimate_tokens", lambda messages: 10000)
+    history = [
+        {"role": role, "content": text}
+        for role, text in (("user", "Question"), ("assistant", "Answer"),
+                           ("user", "Next question"), ("assistant", "Next answer"))
+    ]
+    plan = {}
+    messages, _, changed = await compactor.maybe_compact(
+        session, "http://localhost", "fixture", profile + history, owner="alice",
+        persist=False, compaction_state=plan, context_length=4096,
+    )
+    assert changed and len(seen) == 2
+    assert "Question" in repr(seen)
+    assert "PRIVATE PROFILE SENTINEL" not in repr(seen) + repr(plan)
+    assert plan["split_point"] == 2
+    assert profile[0] in messages
+    assert messages[-2:] == history[-2:]

@@ -527,11 +527,22 @@ async def maybe_compact(
             )
         return compacted, context_length, changed
 
-    # Split into system preface and conversation
+    # Turn-local private references are refreshed from their source on each
+    # turn. Never feed them into a durable summary or count them as history
+    # rows to be replaced. Keep them as guarded reference messages instead.
     system_msgs = []
+    turn_local_refs = []
     convo_msgs = []
     for msg in messages:
-        if msg.get("role") == "system":
+        metadata = msg.get("metadata") or {}
+        if (
+            msg.get("role") == "user"
+            and isinstance(metadata, dict)
+            and metadata.get("trusted") is False
+            and metadata.get("exclude_from_compaction_summary") is True
+        ):
+            turn_local_refs.append(msg)
+        elif msg.get("role") == "system":
             system_msgs.append(msg)
         else:
             convo_msgs.append(msg)
@@ -602,7 +613,7 @@ async def maybe_compact(
         "content": f"[Conversation summary — earlier messages were compacted]\n{summary}",
     }
 
-    compacted = system_msgs + [summary_msg] + recent
+    compacted = system_msgs + [summary_msg] + turn_local_refs + recent
 
     # Update session history to match. Pass len(system_msgs) so the
     # recent_history slice in _update_session_history uses the correct

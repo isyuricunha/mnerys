@@ -18,7 +18,7 @@ This is not a remote client entry point.
 
 from collections.abc import Mapping
 from contextlib import aclosing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import json
 import logging
 import os
@@ -34,6 +34,7 @@ from src.tool_approvals import (
 )
 from src.agent_runtime.resources import NativeBackendResource
 from src.agent_runtime.authority import ExactOperation
+from src.gateway_agent_profile_context import AdmittedProfileContext
 from src.gateway_admission import AdmittedSession, AdmissionDenied, require_admitted_session
 from src.gateway_chat_context import assemble_chat_context
 from src.gateway_context_admission import owner_for_admitted_context
@@ -151,6 +152,7 @@ class TrustedTextTurnSettings:
     # plan/compare modifiers. The adapter owns parsing/normalization; these
     # are never deserialized from raw request fields by the composer.
     preset_id: str | None = None
+    profile_context: AdmittedProfileContext | None = field(default=None, repr=False)
     thinking_mode: str | None = None
     reasoning_effort: str | None = None
     temperature: float | None = None
@@ -256,6 +258,15 @@ async def stream_composed_text_turn(
         attachment_ids = validate_text_attachment_ids(request.attachment_ids)
     if not isinstance(settings, TrustedTextTurnSettings):
         raise AdmissionDenied(403, "Invalid trusted turn settings")
+    private_profile_messages = []
+    if settings.profile_context is not None:
+        if (
+            not isinstance(settings.profile_context, AdmittedProfileContext)
+            or continuation or settings.incognito or getattr(session, "incognito", False)
+            or settings.enable_model_fallback
+        ):
+            raise AdmissionDenied(403, "Unsupported private profile turn configuration")
+        private_profile_messages = settings.profile_context.model_messages(admission)
     if (
         type(settings.interaction_mode) is not str
         or settings.interaction_mode not in {"chat", "agent"}
@@ -767,6 +778,16 @@ async def stream_composed_text_turn(
         for item in model_messages
     )):
         model_messages.append({"role": "user", "content": context.preprocessed.user_content})
+
+    if private_profile_messages:
+        # Keep raw profile documents out of durable history and out of the
+        # compaction summary input. Count them only in the final prompt budget.
+        index = next(
+            (index for index, item in enumerate(model_messages) if item.get("role") != "system"),
+            len(model_messages),
+        )
+        model_messages[index:index] = private_profile_messages
+        model_messages = ports.trim(model_messages, context.context_length)
 
     authority = authority_for_admitted_turn(
         admission, message,

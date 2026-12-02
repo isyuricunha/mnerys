@@ -18,6 +18,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from routes.gateway_principal import principal_for_chat_request
+from src.agent_profiles import PROFILE_ID_PATTERN
+from src.gateway_agent_profile_context import load_admitted_profile_context
 from src.gateway_admission import (
     AdmissionDenied, GatewayAdmission, SessionOwnership,
 )
@@ -71,6 +73,7 @@ class TurnCreateBody(BaseModel):
     mode: str = Field(default="chat", pattern="^(chat|agent)$")
     message: str = Field(min_length=1, max_length=200_000)
     idempotency_key: Optional[str] = Field(default=None, max_length=128)
+    profile_id: str | None = Field(default=None, pattern=PROFILE_ID_PATTERN)
 
 
 class ApprovalDecisionBody(BaseModel):
@@ -160,6 +163,13 @@ async def create_turn(body: TurnCreateBody, request: Request) -> dict:
         raise HTTPException(
             status_code=403, detail="Incognito sessions are not gateway-turn eligible",
         )
+    try:
+        profile_context = load_admitted_profile_context(
+            admission, session, body.session_id,
+            profile_id=body.profile_id, use_default="profile_id" not in body.model_fields_set,
+        )
+    except AdmissionDenied as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     gateway: GatewayTurns = request.app.state.gateway_turns
     records = _records_for(request)
     turn_id = (
@@ -196,7 +206,9 @@ async def create_turn(body: TurnCreateBody, request: Request) -> dict:
             ports=ports,
             chat_handler=request.app.state.chat_handler,
             chat_processor=request.app.state.chat_processor,
-            settings=TrustedTextTurnSettings(interaction_mode=body.mode),
+            settings=TrustedTextTurnSettings(
+                interaction_mode=body.mode, profile_context=profile_context,
+            ),
             client_rendering=False,
             records=records,
             turn_id=turn_id,

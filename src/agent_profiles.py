@@ -12,7 +12,8 @@ from core.atomic_io import atomic_write_json, store_transaction
 CONTEXT_NAMES = frozenset({"SOUL.md", "USER.md", "MEMORY.md", "AGENTS.md"})
 _MAX_PROFILES = 32
 _MAX_DOCUMENT_CHARS = 16_000
-_PROFILE_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+PROFILE_ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,63}$"
+_PROFILE_ID = re.compile(PROFILE_ID_PATTERN)
 
 
 class ProfileConflict(ValueError):
@@ -49,6 +50,12 @@ class AgentProfileStore:
 
     def get(self, owner: str, profile_id: str) -> dict | None:
         return self._read(self._path(owner))["profiles"].get(profile_id)
+
+    def select(self, owner: str, profile_id: str | None = None) -> dict | None:
+        """Read the selected profile and default pointer from the same snapshot."""
+        state = self._read(self._path(owner))
+        selected = profile_id if profile_id is not None else state["default_profile_id"]
+        return state["profiles"].get(selected) if selected is not None else None
 
     def put(
         self, owner: str, profile_id: str, name: str, documents: Mapping[str, str],
