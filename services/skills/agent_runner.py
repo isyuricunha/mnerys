@@ -171,19 +171,23 @@ async def run_test_job(
     # the score alone (missing-fixture or parse failures shouldn't punish it).
     if skills_manager is not None:
         v = (job["verdict"] or {}).get("verdict") or "unknown"
+        recorded = False
         try:
-            skills_manager.set_audit(
+            recorded = skills_manager.set_audit(
                 name,
                 v,
                 by_teacher=False,
                 worker_model=model,
                 owner=owner,
+                tested_markdown=md,
                 **deps.verdict_efficiency(job.get("verdict")),
             )
         except Exception:
-            pass
+            job["audit_record_error"] = True
         conf = {"pass": 0.95, "needs_work": 0.6, "fail": 0.4}.get(v)
-        if conf is not None:
+        if recorded is False and not job.get("audit_record_error"):
+            job["verdict_stale"] = True
+        if recorded is not False and conf is not None:
             try:
                 skills_manager.update_skill(name, {"confidence": conf}, owner=owner)
             except Exception:

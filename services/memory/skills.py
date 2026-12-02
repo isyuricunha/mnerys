@@ -19,6 +19,7 @@ loads while a user migrates them to disk.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -73,6 +74,21 @@ def _approval_policy(owner: Optional[str]) -> tuple[bool, float]:
     except (TypeError, ValueError):
         minimum = default_minimum
     return bool(prefs.get("auto_approve_skills", True)), max(0.0, min(1.0, minimum))
+
+
+_AUDIT_CONTENT_FIELDS = (
+    "name", "description", "version", "category", "tags", "platforms",
+    "requires_toolsets", "fallback_for_toolsets", "when_to_use", "procedure",
+    "pitfalls", "verification", "body_extra",
+)
+
+
+def _audit_content_digest(skill: Skill) -> str:
+    """Bind a result to applicable instructions, not confidence or status."""
+    payload = {field: getattr(skill, field) for field in _AUDIT_CONTENT_FIELDS}
+    return hashlib.sha256(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8"),
+    ).hexdigest()
 
 
 def activation_eligible(skill: Dict, *, auto_approve: bool, min_confidence: float) -> bool:
@@ -176,15 +192,22 @@ class SkillsManager:
                   saved_tool_calls: Optional[int] = None,
                   baseline_verdict: Optional[str] = None,
                   usefulness: Optional[float] = None,
-                  audit_summary: Optional[str] = None) -> None:
-        """Record the last test/audit result for a skill in the usage sidecar
-        (so it surfaces in load() without touching SKILL.md). Drives the
-        'verified' check + teacher mark on the card."""
+                  audit_summary: Optional[str] = None,
+                  tested_markdown: Optional[str] = None) -> bool:
+        """Record an audit for the tested version, not later edits."""
         import time as _t
+
+        current = self.read_skill_md(name, owner=owner)
+        if not current:
+            return False
+        digest = _audit_content_digest(Skill.from_markdown(current))
+        if tested_markdown is not None and _audit_content_digest(Skill.from_markdown(tested_markdown)) != digest:
+            return False
         usage = self._load_usage()
         key = self._usage_key(name, owner)
         e = usage.setdefault(key, {"uses": 0, "last_used": None})
         e["audit_verdict"] = verdict
+        e["audit_content_digest"] = digest
         # Replace, rather than retain, the explanation from a previous run.
         e["audit_summary"] = str(audit_summary or "")[:2000]
         # Version 2 fixes audit-arm isolation and separates functional success
@@ -215,6 +238,7 @@ class SkillsManager:
                 e.pop("usefulness", None)
         e["audited_at"] = _t.time()
         self._save_usage(usage)
+        return True
 
     def set_necessity(self, name: str, necessary: bool,
                       redundant_with=None, reason: str = "",
@@ -312,24 +336,28 @@ class SkillsManager:
             u = self._usage_entry(usage, sk.name, sk.owner)
             d["uses"] = int(u.get("uses", 0))
             d["last_used"] = u.get("last_used")
-            audit_verdict = u.get("audit_verdict")
+            digest = u.get("audit_content_digest")
+            audit_stale = bool(digest and digest != _audit_content_digest(sk))
+            d["audit_stale"] = audit_stale
+            audit = {} if audit_stale else u
+            audit_verdict = audit.get("audit_verdict")
             try:
-                audit_version = int(u.get("audit_version") or 0)
+                audit_version = int(audit.get("audit_version") or 0)
             except (TypeError, ValueError):
                 audit_version = 0
             if audit_verdict == "inconclusive" and audit_version < 2:
                 audit_verdict = None
             d["audit_verdict"] = audit_verdict
-            d["audit_summary"] = u.get("audit_summary", "") if audit_verdict else ""
+            d["audit_summary"] = audit.get("audit_summary", "") if audit_verdict else ""
             d["audit_version"] = audit_version
-            d["audit_by_teacher"] = bool(u.get("audit_by_teacher"))
-            d["audit_worker_model"] = u.get("audit_worker_model")
-            d["audit_teacher_model"] = u.get("audit_teacher_model")
-            d["audited_at"] = u.get("audited_at") if audit_verdict else None
-            d["saved_turns"] = u.get("saved_turns")
-            d["saved_tool_calls"] = u.get("saved_tool_calls")
-            d["baseline_verdict"] = u.get("baseline_verdict")
-            d["usefulness"] = u.get("usefulness")
+            d["audit_by_teacher"] = bool(audit.get("audit_by_teacher"))
+            d["audit_worker_model"] = audit.get("audit_worker_model")
+            d["audit_teacher_model"] = audit.get("audit_teacher_model")
+            d["audited_at"] = audit.get("audited_at") if audit_verdict else None
+            d["saved_turns"] = audit.get("saved_turns")
+            d["saved_tool_calls"] = audit.get("saved_tool_calls")
+            d["baseline_verdict"] = audit.get("baseline_verdict")
+            d["usefulness"] = audit.get("usefulness")
             d["necessity"] = u.get("necessity")
             out.append(d)
             seen_names.add(sk.name)
@@ -558,6 +586,7 @@ class SkillsManager:
                 return False  # Only trusted startup sync can replace shipped content.
 
             old_dir = os.path.dirname(path)
+            previous_digest = _audit_content_digest(sk)
 
             scalar_keys = (
                 "description", "version", "category", "status", "confidence",
@@ -587,6 +616,16 @@ class SkillsManager:
             new_name = slugify(updates.get("name") or sk.name)
             if new_name != sk.name:
                 sk.name = new_name
+
+            if _audit_content_digest(sk) != previous_digest:
+                # Preserve pre-digest results until the first content edit.
+                # Bind such a result to the old instructions before replacing
+                # the file, so it cannot become a pass for the new revision.
+                usage = self._load_usage()
+                audit = self._usage_entry(usage, skill_id, sk.owner)
+                if audit.get("audit_verdict") and not audit.get("audit_content_digest"):
+                    audit["audit_content_digest"] = previous_digest
+                    self._save_usage(usage)
 
             # Write to potentially new path
             new_path = self._skill_file(sk.category, sk.name)

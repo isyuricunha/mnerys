@@ -400,3 +400,33 @@ def test_manual_audit_selection_preserves_published_and_builtin_rules(scope, sel
             return [{'name': 'draft', 'status': 'draft'}, {'name': 'published', 'status': 'published'},
                     {'name': 'checked', 'audit_verdict': 'pass'}, {'name': 'builtin', 'source': 'builtin'}]
     assert job_coordinator.select_audit_names(Manager(), 'alice', scope, selected, skip) == (names, expected_scope)
+
+
+async def test_manual_audit_flags_a_changed_version_without_updating_confidence(tmp_path, monkeypatch):
+    from services.memory.skills import SkillsManager
+    from services.skills import job_coordinator
+
+    async def stream(*args, **kwargs):
+        yield 'data: {"delta":"fixture result"}\n\n'
+
+    async def arm(*args, **kwargs):
+        return "fixture baseline", {}, None
+
+    manager = SkillsManager(str(tmp_path))
+    manager.add_skill(name="demo", owner="alice", procedure=["Read a local fixture"], confidence=0.8)
+    original = manager.read_skill_md("demo", owner="alice")
+
+    async def evaluate(*args, **kwargs):
+        assert manager.update_skill("demo", {"procedure": ["Read another fixture"]}, owner="alice")
+        return {"verdict": "pass", "summary": "Old version passed", "issues": []}
+
+    job = {"status": "running", "log": []}
+    deps = replace(routes._audit_dependencies(), test_jobs={("alice", "demo"): job},
+                   run_arm=arm, evaluate_run=evaluate)
+    monkeypatch.setattr("src.agent_loop.stream_agent_loop", stream)
+    await agent_runner.run_test_job(("alice", "demo"), "demo", original, "task", "url", "m", {},
+                                    "alice", manager, deps=deps)
+    assert job_coordinator.test_status("alice", "demo", deps=deps)["verdict_stale"] is True
+    current = manager.load(owner="alice")[0]
+    assert current["audit_verdict"] is None
+    assert current["confidence"] == 0.8

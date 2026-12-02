@@ -549,6 +549,13 @@ origin or teacher attribution or replace built-in content. The
 [Agent Skills format](https://agentskills.io/specification) is a content
 format; frontmatter is not proof of origin.
 
+**Skill test evidence.** Stored audits are bound to the instructions and
+applicability metadata of a specific skill revision, not its confidence or
+publication state. Edits hide stale evidence without erasing usage. Manual
+runs reject publication of a result if that content changed during the run;
+the test-job status marks the result stale. Batch audit publication races
+and durable version/revert flows are still separate M5.5 work.
+
 **Residual limitations and M5.5 dependencies.** Skill scopes are owner +
 built-in today (project/session scopes arrive with M5.5's skill management);
 there is no hot reload, versioning, publication flow or marketplace; MCP tool
