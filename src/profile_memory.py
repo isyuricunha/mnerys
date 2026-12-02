@@ -8,6 +8,7 @@ from core.atomic_io import atomic_write_json
 from src.agent_profiles import AgentProfileStore, ProfileConflict, ProfileNotFound
 from src.memory import MemoryManager, MemoryStoreUnreadable, get_text_similarity
 
+PROFILE_MEMORY_FORMAT = "mnerys-profile-memory-v1"
 MAX_PROFILE_MEMORIES = 512
 MAX_PROFILE_MEMORY_CHARS = 5000
 PROFILE_MEMORY_CATEGORY = r"^(fact|preference|identity|project|context)$"
@@ -22,6 +23,19 @@ def read_profile_memory(directory: Path | None, owner: str) -> list[dict]:
     return rows
 
 
+def _public_memory(row: dict) -> dict:
+    return {key: row[key] for key in ("id", "text", "category", "timestamp")}
+
+
+def _write_profile_memory(directory: Path, rows: list[dict]) -> None:
+    # Reuse the canonical local memory filename but keep unrelated account
+    # state out of this bank. The caller holds the profile transaction lock.
+    for private_dir in (directory.parent.parent, directory.parent, directory):
+        private_dir.mkdir(exist_ok=True, mode=0o700)
+    canonical = MemoryManager(str(directory), create=False)
+    atomic_write_json(canonical.memory_file, rows, indent=2)
+
+
 class ProfileMemoryStore:
     def __init__(self, profiles: AgentProfileStore):
         self.profiles = profiles
@@ -29,12 +43,9 @@ class ProfileMemoryStore:
     def export(self, owner: str, profile_id: str) -> dict:
         def collect(directory, enabled):
             return {
-                "format": "mnerys-profile-memory-v1", "profile_id": profile_id,
+                "format": PROFILE_MEMORY_FORMAT, "profile_id": profile_id,
                 "enabled": enabled,
-                "memories": [
-                    {key: row[key] for key in ("id", "text", "category", "timestamp")}
-                    for row in read_profile_memory(directory, owner)
-                ],
+                "memories": [_public_memory(row) for row in read_profile_memory(directory, owner)],
             }
 
         return self.profiles.with_memory_state(owner, profile_id, collect)
@@ -75,14 +86,38 @@ class ProfileMemoryStore:
             rows = read_profile_memory(directory, owner)
             if len(rows) >= MAX_PROFILE_MEMORIES:
                 raise ProfileConflict("Profile memory limit reached")
-            for private_dir in (directory.parent.parent, directory.parent, directory):
-                private_dir.mkdir(exist_ok=True, mode=0o700)
             canonical = MemoryManager(str(directory), create=False)
             row = canonical.add_entry(text, source="user", category=category, owner=owner)
-            atomic_write_json(canonical.memory_file, rows + [row], indent=2)
-            return {key: row[key] for key in ("id", "text", "category", "timestamp")}
+            _write_profile_memory(directory, rows + [row])
+            return _public_memory(row)
 
         return self.profiles.with_memory_state(owner, profile_id, add, expected_revision=expected_revision)
+
+    def restore(
+        self, owner: str, profile_id: str, imported: list[dict], *, expected_revision: str,
+    ) -> dict:
+        """Restore exact exported records without overwriting existing memories."""
+        def merge(directory, enabled):
+            if not enabled or directory is None:
+                raise ProfileConflict("Enable local memory for this profile before restoring memories")
+            existing = read_profile_memory(directory, owner)
+            known = {row["id"]: _public_memory(row) for row in existing}
+            appended = []
+            for row in imported:
+                prior = known.get(row["id"])
+                if prior is not None:
+                    if prior != row:
+                        raise ProfileConflict("A memory ID has different contents; nothing was restored")
+                    continue
+                appended.append({**row, "owner": owner, "source": "import", "uses": 0})
+                known[row["id"]] = row
+            if len(known) > MAX_PROFILE_MEMORIES:
+                raise ProfileConflict("Profile memory limit reached; nothing was restored")
+            if appended:
+                _write_profile_memory(directory, existing + appended)
+            return {"added": len(appended), "unchanged": len(imported) - len(appended)}
+
+        return self.profiles.with_memory_state(owner, profile_id, merge, expected_revision=expected_revision)
 
     def forget(self, owner: str, profile_id: str, memory_id: str) -> None:
         def remove(directory, _enabled):

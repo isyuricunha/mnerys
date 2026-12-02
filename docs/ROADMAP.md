@@ -837,13 +837,15 @@ not retained on reload. Verified locally on desktop and mobile against the
 Gateway API. Local profile memory management is owner-only and separate
 from persona documents and the account memory bank. The scoped API
 supports explicit opt-in/out, saving a memory, exporting the bank, and
-forgetting a memory. Opting out preserves existing records for export or
+forgetting a memory. An exported bank can be restored into an explicitly
+chosen enabled profile; a conflicting record ID aborts the entire import.
+Opting out preserves existing records for export or
 deletion; forget saved memories before deleting the profile. The memory
 bank is recalled locally for relevant, owner-admitted Web/Gateway chat
 when enabled. Per-session and request memory opt-outs still apply. Profiled
 turns do not recall account or legacy persona memory or send the response
 to automatic naming or extraction. Saved memories are not added by the
-assistant automatically. Cross-client parity, import, retention, the Web
+assistant automatically. Cross-client parity, retention, the Web
 memory controls and Hindsight remain open. Private profiles do not replace
 legacy presets or create separate capabilities.
 

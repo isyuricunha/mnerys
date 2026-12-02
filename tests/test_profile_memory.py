@@ -151,3 +151,46 @@ def test_stale_admitted_profile_never_recalls_after_opt_out(tmp_path, monkeypatc
     assert "Project unicorn protocol" not in repr(after)
     assert "Documents remain separate." in repr(after)
     assert len(banks.export("alice", "a")["memories"]) == 2
+
+
+def test_profile_memory_restore_is_idempotent_and_conflicts_do_not_write(tmp_path, monkeypatch):
+    from uuid import uuid4
+
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(gateway_api, "principal_for_chat_request", lambda _request: Principal("alice", "browser"))
+    app = FastAPI()
+    app.include_router(gateway_api.router)
+    profiles = AgentProfileStore(tmp_path)
+    memories = ProfileMemoryStore(profiles)
+
+    def configure(slug):
+        profile = profiles.put("alice", slug, slug, {})
+        return profiles.set_memory_enabled("alice", slug, enabled=True, expected_revision=profile["revision"])
+
+    source, destination = configure("source"), configure("destination")
+    saved = memories.remember("alice", "source", text="Keep this memory in a backup",
+                              category="project", expected_revision=source["revision"])
+    backup = memories.export("alice", "source")
+    path = "/api/v1/agent-profiles/destination/memories/restore"
+    item = {"backup": backup, "expected_revision": destination["revision"]}
+    with TestClient(app) as client:
+        first = client.post(path, json=item)
+        assert first.status_code == 200 and first.headers["cache-control"] == "no-store"
+        assert first.json() == {"added": 1, "unchanged": 0}
+        assert client.post(path, json=item).json() == {"added": 0, "unchanged": 1}
+        conflict = backup | {"memories": [
+            saved | {"id": str(uuid4()), "text": "Must roll back this append"},
+            saved | {"text": "Different text with an existing ID"},
+        ]}
+        assert client.post(path, json=item | {"backup": conflict}).status_code == 409
+        assert client.post(path, json=item | {"backup": backup | {"format": "unknown"}}).status_code == 422
+        assert client.post(path, json=item | {"backup": backup | {"owner": "foreign"}}).status_code == 422
+        assert client.post(path, json=item | {"backup": backup | {
+            "memories": [saved | {"text": " "}]
+        }}).status_code == 422
+        assert memories.export("alice", "destination")["memories"] == [saved]
+        profiles.set_memory_enabled("alice", "destination", enabled=False, expected_revision=destination["revision"])
+        assert client.post(path, json=item).status_code == 409
+    # Restoring does not invalidate or mutate the original.
+    assert memories.export("alice", "source") == backup
+    assert ProfileMemoryStore(AgentProfileStore(tmp_path)).export("alice", "destination")["memories"] == [saved]

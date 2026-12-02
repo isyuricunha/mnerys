@@ -11,7 +11,7 @@ turn records. Capability discovery never grants execution rights.
 import json
 import logging
 from collections.abc import AsyncIterator
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
@@ -26,7 +26,9 @@ from src.gateway_admission import (
 from src.gateway_turn_composer import TextTurnRequest, TrustedTextTurnSettings
 from src.gateway_turn_records import TurnRecordError
 from src.gateway_turns import GatewayTurns
-from src.profile_memory import MAX_PROFILE_MEMORY_CHARS, PROFILE_MEMORY_CATEGORY
+from src.profile_memory import (
+    MAX_PROFILE_MEMORIES, MAX_PROFILE_MEMORY_CHARS, PROFILE_MEMORY_CATEGORY, PROFILE_MEMORY_FORMAT,
+)
 
 logger = logging.getLogger("mnerys.gateway_api")
 
@@ -909,6 +911,31 @@ class AgentProfileMemoryEntry(BaseModel):
     expected_revision: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
+class ProfileMemoryBackupItem(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    id: str = Field(pattern=r"^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$")
+    text: str = Field(min_length=1, max_length=MAX_PROFILE_MEMORY_CHARS, pattern=r"\S")
+    category: str = Field(pattern=PROFILE_MEMORY_CATEGORY)
+    timestamp: int = Field(ge=0)
+
+
+class ProfileMemoryBackup(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    format: Literal[PROFILE_MEMORY_FORMAT]
+    profile_id: str = Field(pattern=PROFILE_ID_PATTERN)
+    enabled: bool
+    memories: list[ProfileMemoryBackupItem] = Field(max_length=MAX_PROFILE_MEMORIES)
+
+
+class AgentProfileMemoryRestore(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    expected_revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    backup: ProfileMemoryBackup
+
+
 def _profile_memory_operation(request: Request, operation):
     from src.agent_profiles import ProfileConflict, ProfileNotFound, default_store
     from src.memory import MemoryStoreUnreadable
@@ -952,6 +979,19 @@ async def add_profile_memory(
     response.headers["Cache-Control"] = "no-store"
     return _profile_memory_operation(request, lambda _profiles, memory, owner: memory.remember(
         owner, profile_id, text=body.text, category=body.category, expected_revision=body.expected_revision,
+    ))
+
+
+@router.post("/agent-profiles/{profile_id}/memories/restore")
+async def restore_profile_memories(
+    request: Request, response: Response, profile_id: str, body: AgentProfileMemoryRestore,
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    # The URL and principal select the destination. Backup metadata does
+    # not set consent, change ownership, or move records from the source.
+    return _profile_memory_operation(request, lambda _profiles, memory, owner: memory.restore(
+        owner, profile_id, [item.model_dump() for item in body.backup.memories],
+        expected_revision=body.expected_revision,
     ))
 
 
