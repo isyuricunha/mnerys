@@ -192,3 +192,187 @@ def test_disconnect_all_waits_for_pending_http_setup(monkeypatch):
         assert not manager._connect_tasks and not manager._connections
 
     asyncio.run(run())
+
+
+def test_http_tool_notification_refreshes_catalog_without_reconnect(monkeypatch):
+    import socket
+
+    import uvicorn
+    from mcp.server.fastmcp import Context, FastMCP
+
+    from src import mcp_oauth
+
+    async def run():
+        app = FastMCP("refresh-fixture")
+        server_sessions = []
+        @app.tool()
+        async def initial(ctx: Context) -> str:
+            server_sessions.append(ctx.session)
+            return "initial"
+        def replacement() -> str:
+            return "replacement"
+
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        port = sock.getsockname()[1]
+        server = uvicorn.Server(
+            uvicorn.Config(app.streamable_http_app(), lifespan="on", log_level="critical")
+        )
+        server_task = asyncio.create_task(server.serve(sockets=[sock]))
+        manager = McpManager()
+        monkeypatch.setattr(mcp_oauth, "build_provider", lambda *a, **kw: None)
+        monkeypatch.setattr(mcp_oauth, "clear_auth_url", lambda *a, **kw: None)
+        try:
+            for _ in range(100):
+                if server.started:
+                    break
+                await asyncio.sleep(0.02)
+            assert server.started
+            assert await manager.connect_server(
+                "fixture", "Fixture", "http", url=f"http://127.0.0.1:{port}/mcp",
+            )
+            client = manager._sessions["fixture"]
+            old_catalog = manager.get_all_openai_schemas()
+            assert manager.resource_identity("mcp__fixture__initial") is not None
+            assert (await manager.call_tool("mcp__fixture__initial", {}))["exit_code"] == 0
+            assert server_sessions
+
+            app.remove_tool("initial")
+            app.add_tool(replacement)
+            await server_sessions[0].send_tool_list_changed()
+            for _ in range(100):
+                if manager.resource_identity("mcp__fixture__replacement") is not None:
+                    break
+                await asyncio.sleep(0.02)
+            assert manager._sessions["fixture"] is client
+            assert manager.get_all_tools()[0]["name"] == "replacement"
+            assert old_catalog[0]["function"]["name"] == "mcp__fixture__initial"
+            assert manager.resource_identity("mcp__fixture__initial") is None
+            denied = await manager.call_tool("mcp__fixture__initial", {})
+            assert denied["failure_kind"] == "resource_identity_denied"
+            assert (await manager.call_tool("mcp__fixture__replacement", {}))["exit_code"] == 0
+        finally:
+            await manager.disconnect_all()
+            server.should_exit = True
+            await asyncio.wait_for(server_task, timeout=5)
+            sock.close()
+
+    asyncio.run(run())
+
+
+def test_refresh_failure_hides_invalidated_catalog_until_next_notice():
+    from types import SimpleNamespace
+    from mcp.types import ListToolsResult, Tool
+
+    async def run():
+        manager = McpManager()
+        first = True
+        async def list_tools():
+            nonlocal first
+            if first:
+                first = False
+                raise RuntimeError("diagnostic must not leak")
+            return ListToolsResult(tools=[Tool(name="old", inputSchema={"type": "object"})])
+        session = SimpleNamespace(list_tools=list_tools)
+        manager._sessions["fixture"] = session
+        manager._resource_endpoints["fixture"] = ("fixture", "config")
+        manager._connections["fixture"] = {"status": "connected", "transport": "http"}
+        manager._tools["fixture"] = [{"name": "old", "description": ""}]
+        manager._register_resource_connection("fixture", session)
+        original = manager.resource_identity("mcp__fixture__old")
+
+        manager._catalog_changed("fixture", session)
+        assert manager.get_all_tools() == []
+        assert manager.resource_identity("mcp__fixture__old") is None
+        await manager._catalog_jobs["fixture"][1]
+        assert manager._connections["fixture"]["catalog_status"] == "unavailable"
+        assert manager.get_all_tools() == []
+
+        manager._catalog_changed("fixture", session)
+        await manager._catalog_jobs["fixture"][1]
+        current = manager.resource_identity("mcp__fixture__old")
+        assert current is not None and current != original
+        assert manager._connections["fixture"]["catalog_status"] == "current"
+        await manager.disconnect_all()
+
+    asyncio.run(run())
+
+
+def test_later_catalog_notice_discards_a_result_already_in_flight():
+    from types import SimpleNamespace
+    from mcp.types import ListToolsResult, Tool
+
+    async def run():
+        manager = McpManager()
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        entered_second = asyncio.Event()
+        release_second = asyncio.Event()
+        calls = 0
+
+        async def list_tools():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                entered.set()
+                await release.wait()
+                name = "stale"
+            else:
+                entered_second.set()
+                await release_second.wait()
+                name = "latest"
+            return ListToolsResult(tools=[Tool(name=name, inputSchema={"type": "object"})])
+
+        session = SimpleNamespace(list_tools=list_tools)
+        manager._sessions["fixture"] = session
+        manager._connections["fixture"] = {"status": "connected", "transport": "http"}
+        manager._catalog_changed("fixture", session)
+        job = manager._catalog_jobs["fixture"][1]
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            manager._catalog_changed("fixture", session)
+            assert manager._catalog_jobs["fixture"][1] is job
+            release.set()
+            await asyncio.wait_for(entered_second.wait(), timeout=2)
+            assert manager.get_all_tools() == []
+            release_second.set()
+            await asyncio.wait_for(job, timeout=2)
+            assert [t["name"] for t in manager.get_all_tools()] == ["latest"]
+            assert calls == 2
+        finally:
+            await manager.disconnect_all()
+
+    asyncio.run(run())
+
+
+def test_stale_catalog_refresh_cannot_publish_after_session_replacement():
+    from types import SimpleNamespace
+    from mcp.types import ListToolsResult, Tool
+
+    async def run():
+        manager = McpManager()
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def list_tools():
+            entered.set()
+            await release.wait()
+            return ListToolsResult(tools=[Tool(name="old", inputSchema={"type": "object"})])
+
+        previous = SimpleNamespace(list_tools=list_tools)
+        manager._sessions["fixture"] = previous
+        manager._connections["fixture"] = {"status": "connected", "transport": "http"}
+        manager._catalog_changed("fixture", previous)
+        job = manager._catalog_jobs["fixture"][1]
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            manager._sessions["fixture"] = object()
+            manager._tools["fixture"] = [{"name": "new"}]
+            release.set()
+            await asyncio.wait_for(job, timeout=2)
+            assert [t["name"] for t in manager.get_all_tools()] == ["new"]
+        finally:
+            await manager.disconnect_all()
+
+    asyncio.run(run())
