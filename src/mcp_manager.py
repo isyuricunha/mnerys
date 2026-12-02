@@ -9,7 +9,8 @@ import json
 import logging
 import os
 import re
-import asyncio 
+import asyncio
+from copy import deepcopy
 from typing import Any, Dict, List, Optional, Set, Tuple
 from src.database import McpServer, SessionLocal
 
@@ -690,6 +691,8 @@ class McpManager:
 
         Tool names are namespaced as mcp__{server_id}__{tool_name}.
         disabled_map: optional {server_id: set_of_disabled_tool_names} to filter out.
+        Nested schemas are private to this projection; an in-flight turn
+        must not share them with the registry or a later administrative read.
         """
         schemas = []
         for server_id, tools in self._tools.items():
@@ -717,7 +720,9 @@ class McpManager:
                     "function": {
                         "name": qualified,
                         "description": f"[MCP:{label}] {tool['description']}",
-                        "parameters": tool.get("input_schema", {"type": "object", "properties": {}}),
+                        "parameters": deepcopy(tool.get(
+                            "input_schema", {"type": "object", "properties": {}},
+                        )),
                     },
                 }
                 schemas.append(schema)
@@ -737,7 +742,7 @@ class McpManager:
                     "name": tool["name"],
                     "qualified_name": f"mcp__{server_id}__{tool['name']}",
                     "description": tool.get("description", ""),
-                    "input_schema": tool.get("input_schema") or {},
+                    "input_schema": deepcopy(tool.get("input_schema") or {}),
                     "is_disabled": tool["name"] in disabled,
                 })
         return result

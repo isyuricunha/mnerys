@@ -517,6 +517,13 @@ native calls), native calling, compact preview and the Web/CLI/TUI paths.
 MCP names are unchanged; the qwen3.8 carve-out is untouched (schemas are
 withheld for that router exactly as before).
 
+**Schema snapshot isolation.** Model and administrative MCP catalog reads
+receive independent copies of nested schemas. Replacing a server's catalog
+affects new reads without mutating earlier projections. This does not grant
+execution authority or preserve permissions after revocation. Full proactive
+refresh and in-flight lifecycle validation remain M5.5 work; see the
+[protocol tool-list notification contract](https://modelcontextprotocol.io/specification/2025-11-25/server/tools).
+
 **Residual limitations and M5.5 dependencies.** Skill scopes are owner +
 built-in today (project/session scopes arrive with M5.5's skill management);
 there is no hot reload, versioning, publication flow or marketplace; MCP tool

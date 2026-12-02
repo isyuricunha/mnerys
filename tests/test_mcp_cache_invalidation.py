@@ -100,3 +100,35 @@ def test_owned_stdio_stack_closes_in_connection_owner_task():
         assert "owned" not in mgr._stacks
 
     asyncio.run(run())
+
+
+def test_turn_schema_is_detached_from_registry_and_other_readers():
+    mgr = _make_mgr()
+    input_schema = {
+        "type": "object",
+        "properties": {"term": {"type": "string"}},
+        "required": ["term"],
+    }
+    _inject_tools(mgr, "fixtures", [
+        {"name": "lookup", "description": "Look up a fixture", "input_schema": input_schema}
+    ])
+
+    old_turn = mgr.get_all_openai_schemas()
+    admin_list = mgr.get_all_tools()
+    # A caller's UI/model-specific projection may rewrite nested schema fields.
+    admin_list[0]["input_schema"]["required"].clear()
+    admin_list[0]["input_schema"]["properties"]["term"]["type"] = "number"
+    assert old_turn[0]["function"]["parameters"]["required"] == ["term"]
+    assert mgr.get_all_openai_schemas()[0]["function"]["parameters"] == input_schema
+    assert input_schema["properties"]["term"]["type"] == "string"
+
+    # A replacement affects only new inventory reads, not the old turn.
+    asyncio.run(mgr.disconnect_server("fixtures"))
+    _inject_tools(mgr, "fixtures", [
+        {"name": "lookup", "description": "Look up a new fixture",
+         "input_schema": {"type": "object", "properties": {"id": {"type": "integer"}}}},
+    ])
+    new_turn = mgr.get_all_openai_schemas()
+    assert "id" in new_turn[0]["function"]["parameters"]["properties"]
+    assert "term" in old_turn[0]["function"]["parameters"]["properties"]
+    assert mgr.get_all_openai_schemas({"fixtures": {"lookup"}}) == []
