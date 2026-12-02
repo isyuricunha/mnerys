@@ -488,7 +488,7 @@
     },
     {
      "key": "input-icon-btn",
-     "selector": "#web-toggle-btn"
+     "selector": "#overflow-plus-btn"
     },
     {
      "key": "tool-indicator",
