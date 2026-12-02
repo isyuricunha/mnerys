@@ -192,12 +192,12 @@ class McpManager:
         self._sessions: Dict[str, Any] = {}
         # server_id -> exit stack (for cleanup)
         self._stacks: Dict[str, Any] = {}
-        # server_id -> background connect task (HTTP transport / OAuth)
+        # server_id -> task owning setup and transport lifetime
         self._connect_tasks: Dict[str, Any] = {}
-        self._http_disconnecting: Set[str] = set()
+        self._disconnecting: Set[str] = set()
         self._catalog_invalidations: Dict[str, object] = {}
         self._catalog_jobs: Dict[str, Tuple[Any, asyncio.Task]] = {}
-        # Built-in stdio and Streamable HTTP owners keep their AsyncExitStack in the task that
+        # Transport owners keep their AsyncExitStack in the task that
         # entered it. AnyIO cancel scopes must be exited by that same task.
         self._owner_shutdown_events: Dict[str, asyncio.Event] = {}
         self._owner_tasks: Dict[str, asyncio.Task] = {}
@@ -219,7 +219,7 @@ class McpManager:
         url: Optional[str] = None,
     ) -> bool:
         """Connect to an MCP server via stdio, SSE, or Streamable HTTP transport."""
-        if server_id in self._http_disconnecting:
+        if server_id in self._disconnecting:
             return False
         active_task = self._connect_tasks.get(server_id)
         if active_task is not None and not active_task.done():
@@ -235,9 +235,17 @@ class McpManager:
                 effective_env = {**os.environ, **(env or {})}
                 self._resource_owners[server_id] = str(effective_env.get("ODYSSEUS_MCP_MEMORY_OWNER") or effective_env.get("ODYSSEUS_MEMORY_OWNER") or "").strip()
             if transport == "stdio":
-                res = await self._connect_stdio(server_id, name, command, args or [], env or {})
+                res = await self._start_owned_connect(
+                    server_id, name, transport,
+                    lambda ready: self._connect_stdio(
+                        server_id, name, command, args or [], env or {}, ready=ready,
+                    ),
+                )
             elif transport == "sse":
-                res = await self._connect_sse(server_id, name, url)
+                res = await self._start_owned_connect(
+                    server_id, name, transport,
+                    lambda ready: self._connect_sse(server_id, name, url, ready=ready),
+                )
             elif transport == "http":
                 res = await self._start_http_connect(server_id, name, url)
             else:
@@ -253,7 +261,9 @@ class McpManager:
             self._generation += 1
             return False
 
-    async def _connect_stdio(self, server_id: str, name: str, command: str, args: List[str], env: Dict[str, str]) -> bool:
+    async def _connect_stdio(
+        self, server_id: str, name: str, command: str, args: List[str], env: Dict[str, str], *, ready,
+    ) -> bool:
         """Connect to an MCP server via stdio transport."""
         try:
             from mcp import ClientSession, StdioServerParameters
@@ -272,7 +282,10 @@ class McpManager:
             try:
                 transport = await stack.enter_async_context(stdio_client(server_params))
                 read_stream, write_stream = transport
-                session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
+                on_message, bind_catalog = self._catalog_notification_handler(server_id)
+                session = await stack.enter_async_context(
+                    ClientSession(read_stream, write_stream, message_handler=on_message)
+                )
 
                 await session.initialize()
                 tools = await _list_server_tools(session)
@@ -296,16 +309,19 @@ class McpManager:
                     "name": name,
                     "transport": "stdio",
                     "tool_count": len(tools),
+                    "catalog_status": "current",
                     "identity": identity,
                 }
 
                 registered = True
+                bind_catalog(session)
 
             finally:
                 if not registered:
                     await stack.aclose()
 
             logger.info(f"MCP server connected: {name} ({server_id}) - {len(tools)} tools via stdio")
+            await self._keep_catalog_owner(server_id, session, ready)
             return True
 
         except ImportError:
@@ -317,7 +333,7 @@ class McpManager:
             }
             return False
 
-    async def _connect_sse(self, server_id: str, name: str, url: str) -> bool:
+    async def _connect_sse(self, server_id: str, name: str, url: str, *, ready) -> bool:
         """Connect to an MCP server via SSE transport."""
         try:
             from mcp import ClientSession
@@ -330,7 +346,10 @@ class McpManager:
             try:
                 transport = await stack.enter_async_context(sse_client(url))
                 read_stream, write_stream = transport
-                session = await stack.enter_async_context(ClientSession(read_stream, write_stream))
+                on_message, bind_catalog = self._catalog_notification_handler(server_id)
+                session = await stack.enter_async_context(
+                    ClientSession(read_stream, write_stream, message_handler=on_message)
+                )
 
                 await session.initialize()
                 tools = await _list_server_tools(session)
@@ -344,11 +363,14 @@ class McpManager:
                     "name": name,
                     "transport": "sse",
                     "tool_count": len(tools),
+                    "catalog_status": "current",
                 }
 
                 registered = True
+                bind_catalog(session)
 
                 logger.info(f"MCP server connected: {name} ({server_id}) - {len(tools)} tools via SSE")
+                await self._keep_catalog_owner(server_id, session, ready)
                 return True
 
             finally:
@@ -361,33 +383,42 @@ class McpManager:
             return False
 
     async def _start_http_connect(self, server_id: str, name: str, url: str, wait: float = 8.0) -> bool:
-        """Begin a Streamable HTTP connect in the background. Returns within
-        `wait` seconds: True if it connected (cached-token path), otherwise the
-        flow is awaiting browser authorization and status becomes 'needs_auth'."""
-        self._connections[server_id] = {"status": "connecting", "name": name, "transport": "http"}
+        """Begin Streamable HTTP setup; pending OAuth can outlive readiness."""
+        return await self._start_owned_connect(
+            server_id, name, "http",
+            lambda ready: self._connect_http(server_id, name, url, ready=ready),
+            wait=wait,
+        )
+
+    async def _start_owned_connect(self, server_id, name, transport, start, *, wait=20.0):
+        self._connections[server_id] = {"status": "connecting", "name": name, "transport": transport}
         ready = asyncio.get_running_loop().create_future()
-        task = asyncio.create_task(self._connect_http(server_id, name, url, ready=ready))
+        task = asyncio.create_task(start(ready))
         self._connect_tasks[server_id] = task
 
         def forget_finished(owner):
             if self._connect_tasks.get(server_id) is owner:
                 self._connect_tasks.pop(server_id, None)
+            if not owner.cancelled():
+                exc = owner.exception()
+                if exc is not None and ready.done():
+                    logger.warning("MCP transport ended after readiness (%s)", type(exc).__name__)
 
         task.add_done_callback(forget_finished)
-        done, _ = await asyncio.wait({task, ready}, timeout=wait)
+        try:
+            done, _ = await asyncio.wait({task, ready}, timeout=wait)
+        except asyncio.CancelledError:
+            if self._connect_tasks.get(server_id) is task:
+                await self.disconnect_server(server_id)
+            raise
         if task in done:
-            if task.cancelled():
-                return False
-            try:
-                return task.result()
-            except Exception as e:
-                self._connections[server_id] = {"status": "error", "error": str(e), "name": name}
-                return False
+            return False if task.cancelled() else task.result()
         if ready in done:
             return ready.result()
-        # Still running → either awaiting authorization, or discovery/DCR is
-        # still in flight. If _on_redirect already published needs_auth+auth_url,
-        # leave it; otherwise mark needs_auth (auth_url filled in once it fires).
+        if transport != "http":
+            await self.disconnect_server(server_id)
+            raise TimeoutError("MCP connection setup timed out")
+        # Browser authorization (or discovery of its URL) is still pending.
         from src.mcp_oauth import pop_auth_url
         cur = self._connections.get(server_id, {})
         if cur.get("status") != "needs_auth":
@@ -397,8 +428,48 @@ class McpManager:
             }
         return False
 
+    def _catalog_notification_handler(self, server_id: str):
+        from mcp import types
+
+        session = None
+        changed_before_registration = False
+
+        async def on_message(message):
+            nonlocal changed_before_registration
+            if not (
+                isinstance(message, types.ServerNotification)
+                and isinstance(message.root, types.ToolListChangedNotification)
+            ):
+                return
+            if session is None:
+                changed_before_registration = True
+            else:
+                self._catalog_changed(server_id, session)
+
+        def bind_catalog(registered_session):
+            nonlocal session
+            session = registered_session
+            if changed_before_registration:
+                self._catalog_changed(server_id, session)
+
+        return on_message, bind_catalog
+
+    async def _keep_catalog_owner(self, server_id: str, session, ready) -> None:
+        if ready is not None:
+            ready.set_result(True)
+        try:
+            await self.hold_owned_connection(server_id)
+        finally:
+            if self._sessions.get(server_id) is session:
+                self._sessions.pop(server_id, None)
+                self._resource_connections.pop(server_id, None)
+                self._tools.pop(server_id, None)
+                self._connections.pop(server_id, None)
+                self._generation += 1
+                await self._stop_catalog_refresh(server_id)
+
     def _catalog_changed(self, server_id: str, session: Any) -> None:
-        if self._sessions.get(server_id) is not session or server_id in self._http_disconnecting:
+        if self._sessions.get(server_id) is not session or server_id in self._disconnecting:
             return
         self._catalog_invalidations[server_id] = object()
         # The notification says our previous catalog is no longer authoritative.
@@ -412,12 +483,12 @@ class McpManager:
             return
         if job:
             job[1].cancel()
-        task = asyncio.create_task(self._refresh_http_catalog(server_id, session))
+        task = asyncio.create_task(self._refresh_tool_catalog(server_id, session))
         self._catalog_jobs[server_id] = (session, task)
 
-    async def _refresh_http_catalog(self, server_id: str, session: Any) -> None:
+    async def _refresh_tool_catalog(self, server_id: str, session: Any) -> None:
         try:
-            while self._sessions.get(server_id) is session and server_id not in self._http_disconnecting:
+            while self._sessions.get(server_id) is session and server_id not in self._disconnecting:
                 # Coalesce notification bursts and let the SDK reader handle
                 # replies. Never await tools/list inside its message handler.
                 await asyncio.sleep(0.1)
@@ -425,8 +496,9 @@ class McpManager:
                 if invalidation is None or self._sessions.get(server_id) is not session:
                     return
                 try:
+                    transport = self._connections[server_id].get("transport")
                     tools = await asyncio.wait_for(
-                        _list_server_tools(session, include_annotations=False), timeout=10,
+                        _list_server_tools(session, include_annotations=transport != "http"), timeout=10,
                     )
                 except Exception:
                     if self._sessions.get(server_id) is session:
@@ -434,7 +506,7 @@ class McpManager:
                             continue
                         self._connections[server_id]["catalog_status"] = "unavailable"
                     return
-                if self._sessions.get(server_id) is not session or server_id in self._http_disconnecting:
+                if self._sessions.get(server_id) is not session or server_id in self._disconnecting:
                     return
                 if self._catalog_invalidations.get(server_id) is not invalidation:
                     continue  # a newer notification arrived during the lookup
@@ -459,7 +531,7 @@ class McpManager:
     async def _connect_http(self, server_id: str, name: str, url: str, *, ready=None) -> bool:
         """Connect to a Streamable HTTP MCP server (with automatic OAuth)."""
         try:
-            from mcp import ClientSession, types
+            from mcp import ClientSession
             from mcp.client.streamable_http import streamablehttp_client
             from contextlib import AsyncExitStack
             from src.mcp_oauth import build_provider, clear_auth_url
@@ -478,21 +550,7 @@ class McpManager:
             try:
                 transport = await stack.enter_async_context(streamablehttp_client(url, auth=provider))
                 read_stream, write_stream, _get_session_id = transport
-                session = None
-                changed_before_registration = False
-
-                async def on_message(message):
-                    nonlocal changed_before_registration
-                    if not (
-                        isinstance(message, types.ServerNotification)
-                        and isinstance(message.root, types.ToolListChangedNotification)
-                    ):
-                        return
-                    if session is not None and self._sessions.get(server_id) is session:
-                        self._catalog_changed(server_id, session)
-                    else:
-                        changed_before_registration = True
-
+                on_message, bind_catalog = self._catalog_notification_handler(server_id)
                 session = await stack.enter_async_context(
                     ClientSession(read_stream, write_stream, message_handler=on_message)
                 )
@@ -510,8 +568,7 @@ class McpManager:
                     "tool_count": len(tools), "catalog_status": "current",
                 }
                 registered = True
-                if changed_before_registration:
-                    self._catalog_changed(server_id, session)
+                bind_catalog(session)
             finally:
                 if not registered:
                     await stack.aclose()
@@ -520,20 +577,7 @@ class McpManager:
             # to invalidate the tool-prompt cache.
             self._generation += 1
             logger.info(f"MCP server connected: {name} ({server_id}) - {len(tools)} tools via http")
-            if ready is not None:
-                ready.set_result(True)
-            # The same task that entered AnyIO's scopes must close them.
-            # A readiness future is separate from lifetime completion.
-            try:
-                await self.hold_owned_connection(server_id)
-            finally:
-                if self._sessions.get(server_id) is session:
-                    self._sessions.pop(server_id, None)
-                    self._resource_connections.pop(server_id, None)
-                    self._tools.pop(server_id, None)
-                    self._connections.pop(server_id, None)
-                    self._generation += 1
-                    await self._stop_catalog_refresh(server_id)
+            await self._keep_catalog_owner(server_id, session, ready)
             return True
         except ImportError:
             logger.warning("MCP package not installed. Install with: pip install mcp")
@@ -546,21 +590,17 @@ class McpManager:
 
     async def disconnect_server(self, server_id: str):
         """Disconnect from an MCP server."""
-        if server_id in self._http_disconnecting:
+        if server_id in self._disconnecting:
             return
-        is_http = server_id in self._connect_tasks
-        if is_http:
-            self._http_disconnecting.add(server_id)
+        self._disconnecting.add(server_id)
         try:
             await self._disconnect_server(server_id)
         finally:
-            if is_http:
-                self._http_disconnecting.discard(server_id)
+            self._disconnecting.discard(server_id)
 
     async def _disconnect_server(self, server_id: str):
         await self._stop_catalog_refresh(server_id)
-        # Cancel any in-flight HTTP/OAuth background connect so it stops
-        # publishing status for a server that may be getting deleted.
+        # Cancel and join unpublished setup before removing registry state.
         task = self._connect_tasks.pop(server_id, None)
         if task is not None and not task.done() and server_id not in self._owner_tasks:
             task.cancel()
@@ -574,9 +614,8 @@ class McpManager:
         except Exception:
             pass
 
-        # Built-in stdio transports are entered by a long-lived owner task.
-        # Signal it and let that task close the stack; closing it here would
-        # violate AnyIO cancel-scope task affinity and leak subprocesses.
+        # Signal the transport owner instead of exiting its AnyIO scopes
+        # from this (potentially unrelated) task.
         owner_event = self._owner_shutdown_events.get(server_id)
         owner_task = self._owner_tasks.get(server_id)
         if owner_event is not None:
@@ -687,7 +726,8 @@ class McpManager:
         # The builtin memory producer uses a fixed owner, not model arguments.
         # The builtin RAG producer has no owner contract; its legacy global
         # store cannot acquire private read scope through discovery.
-        if server == "rag" or (server == "memory" and not self._resource_owners.get(server)):
+        if (server in self._disconnecting or server == "rag"
+                or (server == "memory" and not self._resource_owners.get(server))):
             return None
         record = self._resource_connections.get(server)
         if (not record or self._sessions.get(server) is not record[2]
@@ -714,10 +754,13 @@ class McpManager:
         if not session:
             return {"error": f"MCP server not connected: {server_id}", "exit_code": 1}
 
-        if self._connections.get(server_id, {}).get("transport") == "http" and (
-            server_id in self._http_disconnecting
+        if (
+            server_id in self._disconnecting
             or server_id in self._catalog_invalidations
-            or not any(row.get("name") == tool_name for row in self._tools.get(server_id, ()))
+            or (
+                self._connections.get(server_id, {}).get("catalog_status") is not None
+                and not any(row.get("name") == tool_name for row in self._tools.get(server_id, ()))
+            )
         ):
             return {"error": "Tool is not in the current MCP catalog", "exit_code": 1,
                     "failure_kind": "resource_identity_denied"}

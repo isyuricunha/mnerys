@@ -529,8 +529,8 @@ refresh and in-flight lifecycle validation remain M5.5 work; see the
 before publishing tools. Cyclic cursors, duplicate names and excessive
 catalogs fail discovery instead of exposing an incomplete tool list.
 
-**Streamable HTTP catalog refresh.** A protocol `notifications/tools/list_changed`
-message from the current HTTP session invalidates the catalog and schedules
+**MCP catalog refresh.** A protocol `notifications/tools/list_changed`
+message from the current stdio, SSE or Streamable HTTP session invalidates the catalog and schedules
 a bounded discovery in a separate task. The previously advertised tools
 are hidden until a complete new list is available, and earlier resource
 bindings cannot execute on the new catalog. Newer notifications supersede
@@ -539,7 +539,8 @@ A failed refresh leaves the catalog unavailable until another notification
 or reconnect. The administrator's server list distinguishes catalog status
 from connection status and counts only tools present in the current catalog.
 Stored disable rules survive removal and apply again if a tool returns.
-This path is not yet wired for stdio or legacy SSE.
+Transport setup, notifications and teardown hold the same owning connection;
+tests use local MCP servers on all three transports.
 
 **Residual limitations and M5.5 dependencies.** Skill scopes are owner +
 built-in today (project/session scopes arrive with M5.5's skill management);

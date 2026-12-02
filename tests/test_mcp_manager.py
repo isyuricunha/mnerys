@@ -1,6 +1,8 @@
 import asyncio
 from unittest.mock import patch
 
+import pytest
+
 from src.mcp_manager import _format_mcp_connection_error, McpManager
 
 
@@ -194,7 +196,8 @@ def test_disconnect_all_waits_for_pending_http_setup(monkeypatch):
     asyncio.run(run())
 
 
-def test_http_tool_notification_refreshes_catalog_without_reconnect(monkeypatch):
+@pytest.mark.parametrize("transport", ["http", "sse"])
+def test_network_tool_notification_refreshes_catalog_without_reconnect(monkeypatch, transport):
     import socket
 
     import uvicorn
@@ -216,9 +219,9 @@ def test_http_tool_notification_refreshes_catalog_without_reconnect(monkeypatch)
         sock.bind(("127.0.0.1", 0))
         sock.listen()
         port = sock.getsockname()[1]
-        server = uvicorn.Server(
-            uvicorn.Config(app.streamable_http_app(), lifespan="on", log_level="critical")
-        )
+        asgi_app = app.streamable_http_app() if transport == "http" else app.sse_app()
+        endpoint = "mcp" if transport == "http" else "sse"
+        server = uvicorn.Server(uvicorn.Config(asgi_app, lifespan="on", log_level="critical"))
         server_task = asyncio.create_task(server.serve(sockets=[sock]))
         manager = McpManager()
         monkeypatch.setattr(mcp_oauth, "build_provider", lambda *a, **kw: None)
@@ -230,7 +233,7 @@ def test_http_tool_notification_refreshes_catalog_without_reconnect(monkeypatch)
                 await asyncio.sleep(0.02)
             assert server.started
             assert await manager.connect_server(
-                "fixture", "Fixture", "http", url=f"http://127.0.0.1:{port}/mcp",
+                "fixture", "Fixture", transport, url=f"http://127.0.0.1:{port}/{endpoint}",
             )
             client = manager._sessions["fixture"]
             old_catalog = manager.get_all_openai_schemas()
@@ -372,6 +375,58 @@ def test_stale_catalog_refresh_cannot_publish_after_session_replacement():
             release.set()
             await asyncio.wait_for(job, timeout=2)
             assert [t["name"] for t in manager.get_all_tools()] == ["new"]
+        finally:
+            await manager.disconnect_all()
+
+    asyncio.run(run())
+
+
+def test_stdio_notification_changes_tools_on_owned_connection(tmp_path):
+    import sys
+
+    fixture = tmp_path / "fixture_mcp.py"
+    fixture.write_text(
+        """from mcp.server.fastmcp import Context, FastMCP
+app = FastMCP("stdio-fixture")
+
+def replacement() -> str:
+    return "replacement"
+
+@app.tool()
+async def initial(ctx: Context) -> str:
+    app.remove_tool("initial")
+    app.add_tool(replacement)
+    await ctx.session.send_tool_list_changed()
+    return "initial"
+
+app.run(transport="stdio")
+""",
+        encoding="utf-8",
+    )
+
+    async def run():
+        manager = McpManager()
+        try:
+            assert await manager.connect_server(
+                "fixture", "Fixture", "stdio", command=sys.executable, args=[str(fixture)],
+            )
+            client = manager._sessions["fixture"]
+            owner = manager._connect_tasks["fixture"]
+            previous = manager.get_all_openai_schemas()
+            result = await manager.call_tool("mcp__fixture__initial", {})
+            assert result["exit_code"] == 0
+            for _ in range(100):
+                if manager.resource_identity("mcp__fixture__replacement") is not None:
+                    break
+                await asyncio.sleep(0.02)
+            assert manager._sessions["fixture"] is client and not owner.done()
+            assert [tool["name"] for tool in manager.get_all_tools()] == ["replacement"]
+            assert previous[0]["function"]["name"] == "mcp__fixture__initial"
+            assert (await manager.call_tool("mcp__fixture__initial", {}))["failure_kind"] == "resource_identity_denied"
+            assert (await manager.call_tool("mcp__fixture__replacement", {}))["exit_code"] == 0
+            await manager.disconnect_server("fixture")
+            assert owner.done() and owner.result()
+            assert not manager.get_all_tools() and not manager._stacks
         finally:
             await manager.disconnect_all()
 
