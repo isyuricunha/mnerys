@@ -119,8 +119,9 @@ def finalize_batch(skills_manager, results: list[dict], owner, log, *, deps: Aud
     processed = {str(r.get("skill")) for r in results if r.get("skill")}
     protected = {
         str(r.get("skill")) for r in results
-        if r.get("skill") and r.get("result") == "approval_required"
+        if r.get("skill") and r.get("result") in {"approval_required", "stale"}
     }
+    protected.update(str(s["name"]) for s in current if s.get("name") and s.get("audit_stale"))
 
     def tokens(sk: dict) -> set[str]:
         text = " ".join([

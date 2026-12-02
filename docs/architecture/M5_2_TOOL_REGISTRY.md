@@ -553,8 +553,11 @@ format; frontmatter is not proof of origin.
 applicability metadata of a specific skill revision, not its confidence or
 publication state. Edits hide stale evidence without erasing usage. Manual
 runs reject publication of a result if that content changed during the run;
-the test-job status marks the result stale. Batch audit publication races
-and durable version/revert flows are still separate M5.5 work.
+the test-job status marks the result stale. Batch passes, repair retries
+and publication use the saved content actually tested, and stale versions
+are excluded from batch publication and deduplication changes. Suggested
+post-pass edits do not inherit a passing audit. Durable version/revert flows
+are still separate M5.5 work.
 
 **Residual limitations and M5.5 dependencies.** Skill scopes are owner +
 built-in today (project/session scopes arrive with M5.5's skill management);
