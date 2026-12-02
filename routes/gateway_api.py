@@ -13,7 +13,7 @@ import logging
 from collections.abc import AsyncIterator
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -844,6 +844,23 @@ async def save_agent_profile(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Invalid agent profile") from exc
+
+
+@router.delete("/agent-profiles/{profile_id}", status_code=204)
+async def delete_agent_profile(
+    request: Request, profile_id: str,
+    expected_revision: str = Query(pattern=r"^[a-f0-9]{64}$"),
+) -> Response:
+    from src.agent_profiles import ProfileConflict, ProfileNotFound, default_store
+
+    owner = _profile_configuration_owner(request)
+    try:
+        default_store().delete(owner, profile_id, expected_revision=expected_revision)
+    except ProfileNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ProfileConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
 class AgentProfileDefaultBody(BaseModel):

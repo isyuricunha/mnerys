@@ -129,3 +129,55 @@ async def test_compaction_does_not_send_private_profile_documents_to_the_utility
     assert plan["split_point"] == 2
     assert profile[0] in messages
     assert messages[-2:] == history[-2:]
+
+
+def test_profile_delete_verifies_revision_and_preserves_other_profiles(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    store = AgentProfileStore(tmp_path)
+
+    def principal(request):
+        kind = "bearer" if request.headers.get("x-fixture-delegated") else "browser"
+        return Principal(request.headers.get("x-fixture-owner"), kind)
+
+    monkeypatch.setattr(gateway_api, "principal_for_chat_request", principal)
+    app = FastAPI()
+    app.include_router(gateway_api.router)
+    alice = {"x-fixture-owner": "alice"}
+    bob = {"x-fixture-owner": "bob"}
+    delegated = {**alice, "x-fixture-delegated": "yes"}
+    store.put("alice", "untouched", "Keep", {"USER.md": "Kept."})
+    first = store.put("alice", "remove", "Remove", {"MEMORY.md": "Delete me."}, make_default=True)
+    if os.name == "posix":
+        store.root.chmod(0o755)  # Upgrade an older permissive profile directory.
+    update = store.put(
+        "alice", "remove", "Remove", {"MEMORY.md": "Delete me."},
+        expected_revision=first["revision"],
+    )
+    if os.name == "posix":
+        assert store.root.stat().st_mode & 0o777 == 0o700
+    assert first["revision"] != update["revision"]
+    url = "/api/v1/agent-profiles/remove"
+    params = {"expected_revision": update["revision"]}
+
+    with TestClient(app) as client:
+        assert client.delete(url, headers=alice).status_code == 422
+        assert client.delete(url, headers=bob, params=params).status_code == 404
+        assert client.delete(url, headers=delegated, params=params).status_code == 403
+        assert client.delete(url, headers=alice, params={"expected_revision": first["revision"]}).status_code == 409
+        deleted = client.delete(url, headers=alice, params=params)
+        assert deleted.status_code == 204 and deleted.content == b""
+        assert client.get(url, headers=alice).status_code == 404
+        assert store.list("alice") == {
+            "default_profile_id": None, "profiles": [{"id": "untouched", "name": "Keep"}],
+        }
+        profile_files = list(Path(store.root).glob("*.json"))
+        assert len(profile_files) == 1 and "Delete me." not in profile_files[0].read_text()
+        recreated = client.put(url, headers=alice, json={
+            "name": "Remove", "documents": {"MEMORY.md": "Delete me."},
+        })
+        assert recreated.status_code == 200
+        assert recreated.json()["revision"] != update["revision"]
+        assert client.delete(url, headers=alice, params=params).status_code == 409

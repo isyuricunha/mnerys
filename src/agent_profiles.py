@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import secrets
 from typing import Mapping
 
 from core.atomic_io import atomic_write_json, store_transaction
@@ -32,6 +34,13 @@ class AgentProfileStore:
         if not isinstance(owner, str) or not owner.strip():
             raise ValueError("Agent profiles require an explicit owner")
         return self.root / (hashlib.sha256(owner.encode("utf-8")).hexdigest() + ".json")
+
+    def _prepare_directory(self) -> None:
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if os.name == "posix" and self.root.stat().st_mode & 0o077:
+            # Existing installations might have been created with their
+            # process umask rather than a private application directory.
+            self.root.chmod(0o700)
 
     def _read(self, path: Path) -> dict:
         try:
@@ -63,6 +72,7 @@ class AgentProfileStore:
 
     def set_default(self, owner: str, profile_id: str | None, *, expected_profile_id: str | None) -> dict:
         path = self._path(owner)
+        self._prepare_directory()
 
         @store_transaction(lambda: str(path))
         def save():
@@ -79,6 +89,25 @@ class AgentProfileStore:
 
         return save()
 
+    def delete(self, owner: str, profile_id: str, *, expected_revision: str) -> None:
+        path = self._path(owner)
+        self._prepare_directory()
+
+        @store_transaction(lambda: str(path))
+        def remove():
+            state = self._read(path)
+            row = state["profiles"].get(profile_id)
+            if row is None:
+                raise ProfileNotFound("Agent profile not found")
+            if row["revision"] != expected_revision:
+                raise ProfileConflict("Agent profile changed; reload before deleting")
+            del state["profiles"][profile_id]
+            if state["default_profile_id"] == profile_id:
+                state["default_profile_id"] = None
+            atomic_write_json(str(path), state, indent=2)
+
+        remove()
+
     def put(
         self, owner: str, profile_id: str, name: str, documents: Mapping[str, str],
         *, make_default: bool = False, expected_revision: str | None = None,
@@ -91,6 +120,7 @@ class AgentProfileStore:
         ):
             raise ValueError("Invalid agent profile context documents")
         path = self._path(owner)
+        self._prepare_directory()
 
         @store_transaction(lambda: str(path))
         def save():
@@ -101,9 +131,9 @@ class AgentProfileStore:
             if (current or {}).get("revision") != expected_revision:
                 raise ProfileConflict("Agent profile changed; reload before saving")
             row = {"id": profile_id, "name": name, "documents": dict(documents)}
-            row["revision"] = hashlib.sha256(
-                json.dumps(row, sort_keys=True, ensure_ascii=False).encode("utf-8"),
-            ).hexdigest()
+            # An opaque revision identifies this write, not just its text.
+            # An old delete/edit must not apply to a recreated identical row.
+            row["revision"] = secrets.token_hex(32)
             state["profiles"][profile_id] = row
             if make_default:
                 state["default_profile_id"] = profile_id

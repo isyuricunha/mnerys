@@ -812,7 +812,10 @@ learning/revert flows.
 a configured default. Replacing a saved profile requires its current
 revision. `PUT /api/v1/agent-profile-default` changes or clears the default
 without editing documents; it checks the previous selection to reject stale
-writes. Direct owner requests to `POST /api/v1/turns` use the default
+writes. Delete a saved profile by supplying its current revision; deleting
+the active default also clears its selection. This removes the saved
+documents, not answers in conversation history or copies in prior backups.
+Direct owner requests to `POST /api/v1/turns` use the default
 when `profile_id` is omitted, choose another profile by ID, or opt out for
 one turn with `null`. Delegated tokens cannot manage or directly supply
 private profile context. Profile documents are bounded reference data for
