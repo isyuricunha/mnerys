@@ -6,6 +6,7 @@
 // ES6 module — IIFE removed
 
 import Storage from './storage.js';
+import { appendAgentProfileSelection, initAgentProfiles } from './agentProfiles.js?v=20261202privateprofile1';
 import { tokenCount, sourceLabel, outputSliderSpec } from './contextLimitsPresentation.mjs';
 import uiModule from './ui.js?v=20260916largetoolscroll1';
 import sessionModule from './sessions.js';
@@ -1571,6 +1572,7 @@ import { invalidateSettings } from './appConfig.js';
    */
   export function init(apiBase) {
     API_BASE = apiBase;
+    initAgentProfiles(apiBase, () => sessionModule.getCurrentSessionId?.(), el('overflow-plus-btn'));
     initSlashCommands({ apiBase, isStreaming: () => !!_getForegroundStreamState() });
     // Initialize email inbox
     emailInbox.init(documentModule);
@@ -2819,6 +2821,9 @@ import { invalidateSettings } from './appConfig.js';
       if (isIncognito) {
         fd.append('incognito', 'true');
       }
+      appendAgentProfileSelection(fd, streamSessionId, {
+        incognito: isIncognito, restricted: Boolean(approvalForSend) || fd.has('use_research'),
+      });
       const _ws = (Storage.KEYS && Storage.get(Storage.KEYS.WORKSPACE, '')) || '';
       if (_ws) {
         fd.append('workspace', _ws);

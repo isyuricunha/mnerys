@@ -829,10 +829,13 @@ the session's configured model, not a permission grant, a model setting,
 or entries in history or its compaction input. Model answers are ordinary
 conversation content: they may reflect documents and are visible to clients
 already authorized to read the conversation. Only include material appropriate
-to send to the selected model and expose through its answers. The Web profile
-editor and selector, cross-client parity, and memory lifecycle remain open;
-private profiles do not replace legacy presets or create separate runnable
-capabilities.
+to send to the selected model and expose through its answers. The Web
+composer exposes **More tools → Private profiles** for create, edit, default
+and delete, plus a per-chat override in the open tab. Changes to a saved
+profile or the account default are server-side; the per-chat override is
+not retained on reload. Verified locally on desktop and mobile against the
+Gateway API. Cross-client parity and memory lifecycle remain open. Private
+profiles do not replace legacy presets or create separate capabilities.
 
 - Store a persistent default agent/persona in user configuration rather
   than requiring per-chat persona files. Support multiple selectable

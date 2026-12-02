@@ -2844,3 +2844,45 @@ details a:hover {
   color: var(--red);
   opacity: 1;
 }
+
+
+/* Private agent profile editor, separate from legacy persona presets. */
+.agent-profiles-dialog {
+  width: min(38rem, calc(100vw - 1.5rem));
+  max-height: 87dvh;
+  box-sizing: border-box;
+  overflow: auto;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  padding: clamp(0.85rem, 3vw, 1.35rem);
+}
+.agent-profiles-dialog::backdrop { background: rgb(0 0 0 / 0.55); }
+.agent-profiles-dialog header, .agent-profiles-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.agent-profiles-dialog header { justify-content: space-between; }
+.agent-profiles-dialog h2 { font-size: 1.15rem; margin: 0; }
+.agent-profiles-dialog p { margin-block: 0.65rem; }
+.agent-profiles-dialog fieldset { border: 0; padding: 0; min-width: 0; margin: 0.4rem 0 0; }
+.agent-profiles-dialog label { display: block; margin-top: 0.55rem; }
+.agent-profiles-dialog :is(input, select, textarea, button) {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-height: 2.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  padding: 0.4rem 0.6rem;
+  color: var(--fg);
+  background: var(--bg);
+  font: inherit;
+}
+.agent-profiles-dialog :is(input, select, textarea) { width: 100%; }
+.agent-profiles-dialog textarea { resize: vertical; font-family: monospace; }
+.agent-profiles-dialog button:disabled { opacity: 0.55; cursor: not-allowed; }
+.agent-profiles-actions { margin-top: 0.55rem; }
+.agent-profiles-actions select { flex: 1 1 9rem; min-width: 0; width: auto; }
