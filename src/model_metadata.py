@@ -161,6 +161,14 @@ def _validated_catalog(raw: Any) -> Optional[dict]:
     return raw if providers else None
 
 
+def _usable_etag(value: Any) -> Optional[str]:
+    # RFC 9110 entity tags are quoted opaque validators, optionally weak.
+    # Never replay a malformed or unbounded validator from a cached file.
+    if isinstance(value, str) and len(value) <= 512 and re.fullmatch(r'(?:W/)?"[!#-~]*"', value):
+        return value
+    return None
+
+
 class _ModelsDevCache:
     def __init__(self):
         self._lock = threading.Lock()
@@ -177,15 +185,25 @@ class _ModelsDevCache:
         try:
             with open(_catalog_path(), encoding="utf-8") as handle:
                 snapshot = json.load(handle)
-            if not isinstance(snapshot, dict):
+            if (
+                not isinstance(snapshot, dict) or snapshot.get("schema_version") != 1
+                or snapshot.get("source") != MODELS_DEV_SOURCE or snapshot.get("url") != MODELS_DEV_API_URL
+            ):
                 return
-            self._data = snapshot.get("catalog") if isinstance(snapshot.get("catalog"), dict) else None
-            self._etag = snapshot.get("etag")
-            self._fetched_at = snapshot.get("fetched_at")
-            self._stale = snapshot.get("stale", True)
+            catalog = _validated_catalog(snapshot.get("catalog"))
+            if catalog is None:
+                return
+            fetched_at = snapshot.get("fetched_at")
+            self._data = catalog
+            self._etag = _usable_etag(snapshot.get("etag"))
+            self._fetched_at = (
+                fetched_at if type(fetched_at) in {int, float} and 0 < fetched_at <= time.time()
+                else None
+            )
+            self._stale = snapshot.get("stale") is not False or self._fetched_at is None
         except FileNotFoundError:
             return
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             logger.warning("models.dev catalog snapshot unreadable; ignoring it")
 
     def snapshot(self) -> Tuple[Optional[dict], dict]:
@@ -243,42 +261,46 @@ class _ModelsDevCache:
         try:
             import httpx
 
-            headers = {}
+            headers = {"Accept-Encoding": "identity"}
             if self._etag:
                 headers["If-None-Match"] = self._etag
             try:
-                with httpx.Client(timeout=_FETCH_TIMEOUT, follow_redirects=False) as client:
-                    response = client.get(MODELS_DEV_API_URL, headers=headers)
-                if response.status_code == 304 and self._data is not None:
-                    with self._lock:
-                        self._fetched_at = time.time()
-                        self._stale = False
-                        self._save_snapshot_locked()
-                    return {"refreshed": False, "reason": "not modified (304)", "etag": self._etag}
-                if response.status_code != 200:
-                    self._record_error(f"HTTP {response.status_code}")
-                    return {"refreshed": False, "reason": f"HTTP {response.status_code}"}
-                if len(response.content) > _MAX_CATALOG_BYTES:
-                    self._record_error("catalog response exceeds the size limit")
-                    return {"refreshed": False, "reason": "response too large"}
-                content_type = response.headers.get("content-type", "")
-                if "json" not in content_type:
-                    self._record_error(f"unexpected content type {content_type!r}")
-                    return {"refreshed": False, "reason": "unexpected content type"}
-                catalog = _validated_catalog(json.loads(response.content))
+                with httpx.Client(
+                    timeout=_FETCH_TIMEOUT, follow_redirects=False, transport=transport,
+                ) as client, client.stream("GET", MODELS_DEV_API_URL, headers=headers) as response:
+                    if response.status_code == 304 and self._data is not None and self._etag:
+                        with self._lock:
+                            etag = _usable_etag(response.headers.get("etag")) or self._etag
+                            self._publish_snapshot_locked(self._data, etag)
+                        return {"refreshed": False, "reason": "not modified (304)", "etag": self._etag}
+                    if response.status_code != 200:
+                        self._record_error(f"HTTP {response.status_code}")
+                        return {"refreshed": False, "reason": f"HTTP {response.status_code}"}
+                    content_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
+                    if content_type != "application/json" and not content_type.endswith("+json"):
+                        self._record_error("unexpected catalog content type")
+                        return {"refreshed": False, "reason": "unexpected content type"}
+                    # Do not inflate untrusted compressed data before enforcing
+                    # the budget. The fixed catalog endpoint supports identity.
+                    encoding = response.headers.get("content-encoding", "").strip().lower()
+                    if encoding not in {"", "identity"}:
+                        self._record_error("unexpected catalog content encoding")
+                        return {"refreshed": False, "reason": "unexpected content encoding"}
+                    body = bytearray()
+                    for chunk in response.iter_bytes(chunk_size=64 * 1024):
+                        if len(body) + len(chunk) > _MAX_CATALOG_BYTES:
+                            self._record_error("catalog response exceeds the size limit")
+                            return {"refreshed": False, "reason": "response too large"}
+                        body.extend(chunk)
+                catalog = _validated_catalog(json.loads(body))
                 if catalog is None:
                     self._record_error("malformed catalog structure")
                     return {"refreshed": False, "reason": "malformed catalog"}
                 with self._lock:
-                    self._data = catalog
-                    self._etag = response.headers.get("etag")
-                    self._fetched_at = time.time()
-                    self._stale = False
-                    self._last_error = None
-                    self._save_snapshot_locked()
+                    self._publish_snapshot_locked(catalog, _usable_etag(response.headers.get("etag")))
                 return {"refreshed": True, "providers": len(catalog), "etag": self._etag}
-            except (httpx.HTTPError, ValueError, OSError) as exc:
-                self._record_error(f"{type(exc).__name__}: {exc}"[:200])
+            except (httpx.HTTPError, ValueError, OSError, ImportError, RecursionError) as exc:
+                self._record_error(type(exc).__name__)
                 return {"refreshed": False, "reason": "fetch failed; snapshot kept"}
         finally:
             with self._lock:
@@ -298,22 +320,24 @@ class _ModelsDevCache:
             self._last_error = message
             self._stale = True
 
-    def _save_snapshot_locked(self) -> None:
-        path = _catalog_path()
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        payload = {
+    def _publish_snapshot_locked(self, catalog: dict, etag: Optional[str]) -> None:
+        from core.atomic_io import atomic_write_json
+
+        fetched_at = time.time()
+        atomic_write_json(_catalog_path(), {
             "schema_version": 1,
             "source": MODELS_DEV_SOURCE,
             "url": MODELS_DEV_API_URL,
-            "etag": self._etag,
-            "fetched_at": self._fetched_at,
-            "stale": self._stale,
-            "catalog": self._data,
-        }
-        temp = f"{path}.tmp-{os.getpid()}"
-        with open(temp, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False)
-        os.replace(temp, path)
+            "etag": etag,
+            "fetched_at": fetched_at,
+            "stale": False,
+            "catalog": catalog,
+        })
+        self._data = catalog
+        self._etag = etag
+        self._fetched_at = fetched_at
+        self._stale = False
+        self._last_error = None
 
 
 _cache = _ModelsDevCache()

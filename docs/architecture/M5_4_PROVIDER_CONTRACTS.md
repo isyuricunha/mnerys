@@ -167,3 +167,12 @@ the on-disk effect booleans; an exit code of zero does not prove that every
 probe passed. This is the tool-matrix portion of M5.4, not evidence for
 production deployment, provider independence, or the remaining acceptance
 checks. Offline configuration tests do not run inference.
+
+### Catalog refresh failure behavior
+
+The fixed models.dev URL is read without redirects or credentials supplied by
+the application. Refresh requests ask for an uncompressed response and enforce
+the 16 MiB body cap during streaming. Conditional GET uses a validated ETag;
+a 304 refreshes an existing snapshot's timestamp without replacing its catalog.
+Invalid responses and failed writes leave the last valid catalog available
+with stale provenance. See [HTTP conditional request semantics](https://www.rfc-editor.org/rfc/rfc9110.html#name-if-none-match).
