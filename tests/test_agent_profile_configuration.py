@@ -19,6 +19,7 @@ def test_gateway_profile_configuration_is_private_durable_and_not_execution_auth
     app = FastAPI()
     app.include_router(gateway_api.router)
     base = "/api/v1/agent-profiles"
+    default = "/api/v1/agent-profile-default"
     alice = {"x-fixture-owner": "alice"}
     bob = {"x-fixture-owner": "bob"}
     delegated = {**alice, "x-fixture-delegated": "yes"}
@@ -32,6 +33,7 @@ def test_gateway_profile_configuration_is_private_durable_and_not_execution_auth
         assert client.put(f"{base}/fixture", headers=delegated, json=body).status_code == 403
         saved = client.put(f"{base}/fixture", headers=alice, json=body)
         assert saved.status_code == 200
+        assert saved.headers["cache-control"] == "no-store"
         edited = body | {"name": "Revised fixture"}
         assert client.put(f"{base}/fixture", headers=alice, json=edited).status_code == 409
         edited["expected_revision"] = saved.json()["revision"]
@@ -44,13 +46,32 @@ def test_gateway_profile_configuration_is_private_durable_and_not_execution_auth
         assert client.get(base, headers=alice).json() == {
             "default_profile_id": "fixture", "profiles": [{"id": "fixture", "name": "Revised fixture"}],
         }
+        assert client.get(f"{base}/fixture", headers=alice).headers["cache-control"] == "no-store"
+        assert client.get(base, headers=alice).headers["cache-control"] == "no-store"
         assert client.get("/api/v1/agents", headers=alice).json() == {
             "agents": [{"id": "chat", "modes": ["chat", "agent"]}],
         }
+        request = {"profile_id": None, "expected_profile_id": "fixture"}
+        assert client.put(default, headers=alice, json={"profile_id": None}).status_code == 422
+        assert client.put(default, headers=delegated, json=request).status_code == 403
+        assert client.put(default, headers=bob, json={
+            "profile_id": "fixture", "expected_profile_id": None,
+        }).status_code == 404
+        alternate = client.put(f"{base}/alternate", headers=alice, json={"name": "Alternate"})
+        assert alternate.status_code == 200
+        assert client.put(default, headers=alice, json={**request, "profile_id": "alternate"}).json() == {
+            "default_profile_id": "alternate",
+        }
+        assert client.put(default, headers=alice, json=request).status_code == 409
+        cleared = client.put(default, headers=alice, json={**request, "expected_profile_id": "alternate"})
+        assert cleared.json() == {"default_profile_id": None}
+        assert cleared.headers["cache-control"] == "no-store"
 
     reopened = AgentProfileStore(tmp_path)
     assert reopened.get("alice", "fixture")["documents"]["SOUL.md"] == "Owner-only context"
     assert reopened.get("bob", "fixture") is None
+    assert reopened.select("alice") is None
+    assert reopened.select("alice", "fixture")["revision"] == newer.json()["revision"]
 
 
 def test_same_profile_slug_is_independent_across_accounts(tmp_path):

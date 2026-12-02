@@ -810,7 +810,9 @@ learning/revert flows.
 **Configuration and owner Gateway turn composition verified locally.**
 `/api/v1/agent-profiles` stores private, owner-scoped profile documents and
 a configured default. Replacing a saved profile requires its current
-revision. Direct owner requests to `POST /api/v1/turns` use the default
+revision. `PUT /api/v1/agent-profile-default` changes or clears the default
+without editing documents; it checks the previous selection to reject stale
+writes. Direct owner requests to `POST /api/v1/turns` use the default
 when `profile_id` is omitted, choose another profile by ID, or opt out for
 one turn with `null`. Delegated tokens cannot manage or directly supply
 private profile context. Profile documents are bounded reference data for

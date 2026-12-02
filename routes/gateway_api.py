@@ -13,7 +13,7 @@ import logging
 from collections.abc import AsyncIterator
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -809,27 +809,32 @@ def _profile_configuration_owner(request: Request) -> str:
 
 
 @router.get("/agent-profiles")
-async def list_agent_profiles(request: Request) -> dict:
+async def list_agent_profiles(request: Request, response: Response) -> dict:
     from src.agent_profiles import default_store
 
+    response.headers["Cache-Control"] = "no-store"
     return default_store().list(_profile_configuration_owner(request))
 
 
 @router.get("/agent-profiles/{profile_id}")
-async def get_agent_profile(request: Request, profile_id: str) -> dict:
+async def get_agent_profile(request: Request, response: Response, profile_id: str) -> dict:
     from src.agent_profiles import default_store
 
     row = default_store().get(_profile_configuration_owner(request), profile_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Agent profile not found")
+    response.headers["Cache-Control"] = "no-store"
     return row
 
 
 @router.put("/agent-profiles/{profile_id}")
-async def save_agent_profile(request: Request, profile_id: str, body: AgentProfileBody) -> dict:
+async def save_agent_profile(
+    request: Request, response: Response, profile_id: str, body: AgentProfileBody,
+) -> dict:
     from src.agent_profiles import ProfileConflict, default_store
 
     owner = _profile_configuration_owner(request)
+    response.headers["Cache-Control"] = "no-store"
     try:
         return default_store().put(
             owner, profile_id, body.name, body.documents, make_default=body.make_default,
@@ -839,6 +844,31 @@ async def save_agent_profile(request: Request, profile_id: str, body: AgentProfi
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Invalid agent profile") from exc
+
+
+class AgentProfileDefaultBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    profile_id: str | None = Field(pattern=PROFILE_ID_PATTERN)
+    expected_profile_id: str | None = Field(pattern=PROFILE_ID_PATTERN)
+
+
+@router.put("/agent-profile-default")
+async def replace_agent_profile_default(
+    request: Request, response: Response, body: AgentProfileDefaultBody,
+) -> dict:
+    from src.agent_profiles import ProfileConflict, ProfileNotFound, default_store
+
+    owner = _profile_configuration_owner(request)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return default_store().set_default(
+            owner, body.profile_id, expected_profile_id=body.expected_profile_id,
+        )
+    except ProfileNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ProfileConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.get("/agents")

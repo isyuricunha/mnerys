@@ -20,6 +20,10 @@ class ProfileConflict(ValueError):
     """An owner-scoped write could not be applied to the current state."""
 
 
+class ProfileNotFound(LookupError):
+    """The requested profile does not exist for this owner."""
+
+
 class AgentProfileStore:
     def __init__(self, data_root):
         self.root = Path(data_root) / "agent-profiles"
@@ -56,6 +60,24 @@ class AgentProfileStore:
         state = self._read(self._path(owner))
         selected = profile_id if profile_id is not None else state["default_profile_id"]
         return state["profiles"].get(selected) if selected is not None else None
+
+    def set_default(self, owner: str, profile_id: str | None, *, expected_profile_id: str | None) -> dict:
+        path = self._path(owner)
+
+        @store_transaction(lambda: str(path))
+        def save():
+            state = self._read(path)
+            previous = state["default_profile_id"]
+            if previous != expected_profile_id:
+                raise ProfileConflict("Default profile changed; reload before saving")
+            if profile_id is not None and profile_id not in state["profiles"]:
+                raise ProfileNotFound("Agent profile not found")
+            if previous != profile_id:
+                state["default_profile_id"] = profile_id
+                atomic_write_json(str(path), state, indent=2)
+            return {"default_profile_id": profile_id}
+
+        return save()
 
     def put(
         self, owner: str, profile_id: str, name: str, documents: Mapping[str, str],
