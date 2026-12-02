@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import re
 import secrets
-from typing import Mapping
+from typing import Callable, Mapping
 
 from core.atomic_io import atomic_write_json, store_transaction
 
@@ -23,7 +23,12 @@ class ProfileConflict(ValueError):
 
 
 class ProfileNotFound(LookupError):
-    """The requested profile does not exist for this owner."""
+    """The requested profile or memory does not exist for this owner."""
+
+
+def public_profile(row: dict) -> dict:
+    """Expose settings, never the internal memory-bank identity."""
+    return {key: value for key, value in row.items() if key != "_memory_bank"}
 
 
 class AgentProfileStore:
@@ -41,6 +46,55 @@ class AgentProfileStore:
             # Existing installations might have been created with their
             # process umask rather than a private application directory.
             self.root.chmod(0o700)
+
+    def _memory_directory(self, owner: str, bank_id: str) -> Path:
+        if not isinstance(bank_id, str) or not re.fullmatch(r"[0-9a-f]{32}", bank_id):
+            raise ValueError("Invalid profile memory bank")
+        return self.root.parent / "agent-profile-memory" / self._path(owner).stem / bank_id
+
+    def with_memory_state(
+        self, owner: str, profile_id: str, action: Callable, *, expected_revision: str | None = None,
+    ):
+        """Serialize bank access with profile changes, consent and deletion."""
+        path = self._path(owner)
+        self._prepare_directory()
+
+        @store_transaction(lambda: str(path))
+        def run():
+            row = self._read(path)["profiles"].get(profile_id)
+            if row is None:
+                raise ProfileNotFound("Agent profile not found")
+            if expected_revision is not None and row["revision"] != expected_revision:
+                raise ProfileConflict("Agent profile changed; reload before saving")
+            bank = row.get("_memory_bank")
+            directory = self._memory_directory(owner, bank) if bank is not None else None
+            return action(directory, bool(row.get("memory_enabled")))
+
+        return run()
+
+    def set_memory_enabled(
+        self, owner: str, profile_id: str, *, enabled: bool, expected_revision: str,
+    ) -> dict:
+        path = self._path(owner)
+        self._prepare_directory()
+
+        @store_transaction(lambda: str(path))
+        def save():
+            state = self._read(path)
+            row = state["profiles"].get(profile_id)
+            if row is None:
+                raise ProfileNotFound("Agent profile not found")
+            if row["revision"] != expected_revision:
+                raise ProfileConflict("Agent profile changed; reload before saving")
+            if bool(row.get("memory_enabled")) != enabled:
+                if enabled and "_memory_bank" not in row:
+                    row["_memory_bank"] = secrets.token_hex(16)
+                row["memory_enabled"] = enabled
+                row["revision"] = secrets.token_hex(32)
+                atomic_write_json(str(path), state, indent=2)
+            return public_profile(row)
+
+        return save()
 
     def _read(self, path: Path) -> dict:
         try:
@@ -101,6 +155,14 @@ class AgentProfileStore:
                 raise ProfileNotFound("Agent profile not found")
             if row["revision"] != expected_revision:
                 raise ProfileConflict("Agent profile changed; reload before deleting")
+            bank = row.get("_memory_bank")
+            if bank is not None:
+                # Require explicit forgetting first: a profile deletion must
+                # never leave private memories detached from their owner UI.
+                from src.profile_memory import read_profile_memory
+
+                if read_profile_memory(self._memory_directory(owner, bank), owner):
+                    raise ProfileConflict("Forget this profile's saved memories before deleting it")
             del state["profiles"][profile_id]
             if state["default_profile_id"] == profile_id:
                 state["default_profile_id"] = None
@@ -131,6 +193,9 @@ class AgentProfileStore:
             if (current or {}).get("revision") != expected_revision:
                 raise ProfileConflict("Agent profile changed; reload before saving")
             row = {"id": profile_id, "name": name, "documents": dict(documents)}
+            if current is not None and "_memory_bank" in current:
+                row["_memory_bank"] = current["_memory_bank"]
+                row["memory_enabled"] = bool(current.get("memory_enabled"))
             # An opaque revision identifies this write, not just its text.
             # An old delete/edit must not apply to a recreated identical row.
             row["revision"] = secrets.token_hex(32)

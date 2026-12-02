@@ -1,0 +1,77 @@
+"""Explicit local memory for a private profile; separate from persona documents."""
+from __future__ import annotations
+
+from pathlib import Path
+import re
+
+from core.atomic_io import atomic_write_json
+from src.agent_profiles import AgentProfileStore, ProfileConflict, ProfileNotFound
+from src.memory import MemoryManager, MemoryStoreUnreadable
+
+MAX_PROFILE_MEMORIES = 512
+MAX_PROFILE_MEMORY_CHARS = 5000
+PROFILE_MEMORY_CATEGORY = r"^(fact|preference|identity|project|context)$"
+
+
+def read_profile_memory(directory: Path | None, owner: str) -> list[dict]:
+    if directory is None:
+        return []
+    rows = MemoryManager(str(directory), create=False).load_all_for_update()
+    if any(row.get("owner") != owner for row in rows):
+        raise MemoryStoreUnreadable("Profile memory owner mismatch")
+    return rows
+
+
+class ProfileMemoryStore:
+    def __init__(self, profiles: AgentProfileStore):
+        self.profiles = profiles
+
+    def export(self, owner: str, profile_id: str) -> dict:
+        def collect(directory, enabled):
+            return {
+                "format": "mnerys-profile-memory-v1", "profile_id": profile_id,
+                "enabled": enabled,
+                "memories": [
+                    {key: row[key] for key in ("id", "text", "category", "timestamp")}
+                    for row in read_profile_memory(directory, owner)
+                ],
+            }
+
+        return self.profiles.with_memory_state(owner, profile_id, collect)
+
+    def remember(
+        self, owner: str, profile_id: str, *, text: str, category: str, expected_revision: str,
+    ) -> dict:
+        text = text.strip()
+        if not 1 <= len(text) <= MAX_PROFILE_MEMORY_CHARS or not re.fullmatch(PROFILE_MEMORY_CATEGORY, category):
+            raise ValueError("Invalid profile memory")
+
+        def add(directory, enabled):
+            if not enabled or directory is None:
+                raise ProfileConflict("Enable local memory for this profile before adding memories")
+            rows = read_profile_memory(directory, owner)
+            if len(rows) >= MAX_PROFILE_MEMORIES:
+                raise ProfileConflict("Profile memory limit reached")
+            for private_dir in (directory.parent.parent, directory.parent, directory):
+                private_dir.mkdir(exist_ok=True, mode=0o700)
+            canonical = MemoryManager(str(directory), create=False)
+            row = canonical.add_entry(text, source="user", category=category, owner=owner)
+            atomic_write_json(canonical.memory_file, rows + [row], indent=2)
+            return {key: row[key] for key in ("id", "text", "category", "timestamp")}
+
+        return self.profiles.with_memory_state(owner, profile_id, add, expected_revision=expected_revision)
+
+    def forget(self, owner: str, profile_id: str, memory_id: str) -> None:
+        def remove(directory, _enabled):
+            rows = read_profile_memory(directory, owner)
+            kept = [row for row in rows if row["id"] != memory_id]
+            if directory is None or len(kept) == len(rows):
+                raise ProfileNotFound("Profile memory not found")
+            memory_file = Path(MemoryManager(str(directory), create=False).memory_file)
+            if kept:
+                atomic_write_json(str(memory_file), kept, indent=2)
+            else:
+                memory_file.unlink()
+                directory.rmdir()
+
+        self.profiles.with_memory_state(owner, profile_id, remove)

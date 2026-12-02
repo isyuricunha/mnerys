@@ -45,9 +45,10 @@ def get_text_similarity(text1: str, text2: str) -> float:
     return len(intersection) / len(union)
 
 class MemoryManager:
-    def __init__(self, data_dir: str):
+    def __init__(self, data_dir: str, *, create: bool = True):
         self.memory_file = os.path.join(data_dir, "memory.json")
-        self.ensure_file_exists()
+        if create:
+            self.ensure_file_exists()
         
     def extract_memory_from_chat(self, chat_history: List[Dict], session_id: str = None) -> List[Dict]:
         """

@@ -18,7 +18,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from routes.gateway_principal import principal_for_chat_request
-from src.agent_profiles import PROFILE_ID_PATTERN
+from src.agent_profiles import PROFILE_ID_PATTERN, public_profile
 from src.gateway_agent_profile_context import load_admitted_profile_context
 from src.gateway_admission import (
     AdmissionDenied, GatewayAdmission, SessionOwnership,
@@ -26,6 +26,7 @@ from src.gateway_admission import (
 from src.gateway_turn_composer import TextTurnRequest, TrustedTextTurnSettings
 from src.gateway_turn_records import TurnRecordError
 from src.gateway_turns import GatewayTurns
+from src.profile_memory import MAX_PROFILE_MEMORY_CHARS, PROFILE_MEMORY_CATEGORY
 
 logger = logging.getLogger("mnerys.gateway_api")
 
@@ -824,7 +825,7 @@ async def get_agent_profile(request: Request, response: Response, profile_id: st
     if row is None:
         raise HTTPException(status_code=404, detail="Agent profile not found")
     response.headers["Cache-Control"] = "no-store"
-    return row
+    return public_profile(row)
 
 
 @router.put("/agent-profiles/{profile_id}")
@@ -836,10 +837,10 @@ async def save_agent_profile(
     owner = _profile_configuration_owner(request)
     response.headers["Cache-Control"] = "no-store"
     try:
-        return default_store().put(
+        return public_profile(default_store().put(
             owner, profile_id, body.name, body.documents, make_default=body.make_default,
             expected_revision=body.expected_revision,
-        )
+        ))
     except ProfileConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
@@ -852,6 +853,7 @@ async def delete_agent_profile(
     expected_revision: str = Query(pattern=r"^[a-f0-9]{64}$"),
 ) -> Response:
     from src.agent_profiles import ProfileConflict, ProfileNotFound, default_store
+    from src.memory import MemoryStoreUnreadable
 
     owner = _profile_configuration_owner(request)
     try:
@@ -860,6 +862,8 @@ async def delete_agent_profile(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ProfileConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (MemoryStoreUnreadable, OSError) as exc:
+        raise HTTPException(status_code=503, detail="Profile data is temporarily unavailable") from exc
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
@@ -886,6 +890,74 @@ async def replace_agent_profile_default(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ProfileConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+
+class AgentProfileMemoryConsent(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    enabled: bool
+    expected_revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class AgentProfileMemoryEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    text: str = Field(min_length=1, max_length=MAX_PROFILE_MEMORY_CHARS)
+    category: str = Field(default="fact", pattern=PROFILE_MEMORY_CATEGORY)
+    expected_revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+def _profile_memory_operation(request: Request, operation):
+    from src.agent_profiles import ProfileConflict, ProfileNotFound, default_store
+    from src.memory import MemoryStoreUnreadable
+    from src.profile_memory import ProfileMemoryStore
+
+    owner = _profile_configuration_owner(request)
+    profiles = default_store()
+    try:
+        return operation(profiles, ProfileMemoryStore(profiles), owner)
+    except ProfileNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ProfileConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (MemoryStoreUnreadable, OSError) as exc:
+        raise HTTPException(status_code=503, detail="Profile data is temporarily unavailable") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid profile memory") from exc
+
+
+@router.put("/agent-profiles/{profile_id}/memory-consent")
+async def set_profile_memory_consent(
+    request: Request, response: Response, profile_id: str, body: AgentProfileMemoryConsent,
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    row = _profile_memory_operation(request, lambda profiles, _memory, owner: profiles.set_memory_enabled(
+        owner, profile_id, enabled=body.enabled, expected_revision=body.expected_revision,
+    ))
+    return {"enabled": bool(row.get("memory_enabled")), "revision": row["revision"]}
+
+
+@router.get("/agent-profiles/{profile_id}/memories")
+async def export_profile_memories(request: Request, response: Response, profile_id: str) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return _profile_memory_operation(request, lambda _profiles, memory, owner: memory.export(owner, profile_id))
+
+
+@router.post("/agent-profiles/{profile_id}/memories", status_code=201)
+async def add_profile_memory(
+    request: Request, response: Response, profile_id: str, body: AgentProfileMemoryEntry,
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return _profile_memory_operation(request, lambda _profiles, memory, owner: memory.remember(
+        owner, profile_id, text=body.text, category=body.category, expected_revision=body.expected_revision,
+    ))
+
+
+@router.delete("/agent-profiles/{profile_id}/memories/{memory_id}", status_code=204)
+async def forget_profile_memory(request: Request, profile_id: str, memory_id: str) -> Response:
+    _profile_memory_operation(request, lambda _profiles, memory, owner: memory.forget(owner, profile_id, memory_id))
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/agents")
