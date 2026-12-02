@@ -1803,6 +1803,34 @@ def test_api_models_returns_only_pinned_proxy_models_without_refresh_probe(monke
     assert json.loads(row.cached_models) == ["cached-model", "other-model"]
 
 
+def test_api_models_exposes_only_resolved_reasoning_levels_for_each_endpoint(monkeypatch):
+    from src import model_reasoning_levels
+
+    base_url = "https://provider.example/v1"
+    row = _route_ep(
+        "provider", base_url, cached_models=["known-model", "unknown-model"],
+        pinned_models=["known-model", "unknown-model"], endpoint_kind="proxy",
+        api_key="fake-key", refresh_mode="manual",
+    )
+    monkeypatch.setattr(model_routes, "ModelEndpoint", _RouteModelEndpoint)
+    monkeypatch.setattr(model_routes, "SessionLocal", lambda: _RouteDb([row]))
+    monkeypatch.setattr(model_routes, "_auth_disabled", lambda: True)
+    monkeypatch.setattr(model_routes, "build_chat_url", lambda base: f"{base}/chat/completions")
+    monkeypatch.setattr(threading, "Thread", _NoopThread)
+
+    def levels(model, endpoint_url):
+        assert endpoint_url == base_url + "/chat/completions"
+        return ["low", "high"] if model == "known-model" else []
+
+    monkeypatch.setattr(model_reasoning_levels, "supported_reasoning_levels", levels)
+    router = model_routes.setup_model_routes(model_discovery=None)
+    endpoint = _route_endpoint(router, "/api/models")(_route_request())["items"][0]
+
+    assert endpoint["models_metadata"] == {
+        "known-model": {"supported_reasoning_levels": ["low", "high"]},
+    }
+
+
 def test_api_models_openrouter_uses_pinned_models_not_hidden(monkeypatch):
     row = _route_ep(
         "openrouter",
