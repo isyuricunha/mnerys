@@ -333,7 +333,16 @@ def test_external_tool_images_are_threaded_as_multimodal_evidence():
 
 
 def test_declared_external_call_reaches_scoped_bridge(monkeypatch):
+    from src import tool_capabilities
     from src.agent_runtime.authority import OperationGrant, RequestAuthority
+
+    # A schema describes arguments, not effects. This fake inspect backend
+    # has an independently declared read-only capability.
+    registry = dict(tool_capabilities.TOOL_CAPABILITIES)
+    registry["inspect_state"] = tool_capabilities.ToolCapabilities(
+        frozenset({tool_capabilities.ToolEffect.READ_PUBLIC}),
+    )
+    monkeypatch.setattr(tool_capabilities, "TOOL_CAPABILITIES", registry)
     bridge_calls = []
     round_no = 0
     monkeypatch.setattr(agent_loop, "get_setting", lambda key, default=None: default)

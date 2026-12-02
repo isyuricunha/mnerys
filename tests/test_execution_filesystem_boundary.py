@@ -77,7 +77,9 @@ def _bind_mode(argv, dest):
 
 # ── what the namespace binds ────────────────────────────────────────────────
 @pytest.mark.skipif(os.name == "nt", reason="bwrap argv is POSIX-only")
-def test_home_and_mnt_are_read_only(workspace):
+def test_existing_home_and_mnt_are_read_only(workspace, monkeypatch):
+    is_dir = os.path.isdir
+    monkeypatch.setattr(os.path, "isdir", lambda path: path in {"/home", "/mnt"} or is_dir(path))
     argv = _argv(workspace)
     assert _bind_mode(argv, "/home") == "--ro-bind"
     assert _bind_mode(argv, "/mnt") == "--ro-bind"

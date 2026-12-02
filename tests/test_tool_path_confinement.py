@@ -122,12 +122,15 @@ def test_blocks_ssh_dir_absolute():
         _resolve_tool_path(os.path.join(home, ".ssh", "config"))
 
 
-def test_blocks_symlink_into_ssh(tmp_path):
+def test_blocks_symlink_into_ssh(tmp_path, monkeypatch):
     """A symlink under /tmp that points into ~/.ssh must be caught
     because realpath resolves the link before the deny-list check."""
     from src.tool_execution import _resolve_tool_path
-    ssh_dir = os.path.join(os.path.expanduser("~"), ".ssh")
-    os.makedirs(ssh_dir, exist_ok=True)
+    home = tmp_path / "home"
+    ssh_dir = home / ".ssh"
+    ssh_dir.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     link = tmp_path / "ssh_link"
     try:
         link.symlink_to(ssh_dir)

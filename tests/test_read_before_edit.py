@@ -150,21 +150,16 @@ def test_replaced_file_identity_is_rejected(tmp_path):
     assert path.read_text(encoding="utf-8") == "original\n"
 
 
-def test_same_inode_same_content_replacement_is_content_safe(tmp_path):
-    """The digest is the real guard: a replacement that reuses the inode with
-    identical content is content-equivalent, so the edit proceeds — identity
-    is a fast-path check, not the security boundary."""
+def test_same_file_with_unchanged_content_can_be_edited(tmp_path):
     path = tmp_path / "doc.txt"
     path.write_text("original\n", encoding="utf-8")
+    inode = path.stat().st_ino
     assert _read(path)["exit_code"] == 0
-    os.unlink(path)
     path.write_text("original\n", encoding="utf-8")
+    assert path.stat().st_ino == inode
     result = _edit(path, "original", "edited")
-    assert result["exit_code"] in (0, 1)
-    if result["exit_code"] == 1:
-        _error_mentions(result, "changed since it was read", "replaced or recreated")
-    else:
-        assert path.read_text(encoding="utf-8") == "edited\n"
+    assert result["exit_code"] == 0, result
+    assert path.read_text(encoding="utf-8") == "edited\n"
 
 
 # ── Partial reads ─────────────────────────────────────────────────────────

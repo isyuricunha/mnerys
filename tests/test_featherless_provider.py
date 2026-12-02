@@ -243,6 +243,18 @@ class _FakeDb:
 
 
 def test_create_featherless_endpoint(monkeypatch):
+    from src import endpoint_resolver, url_safety
+
+    def resolve(host):
+        assert host == "api.featherless.ai"
+        return ["93.184.216.34"]
+
+    # This route test exercises provider classification, not public DNS.
+    # Keep the real URL policy; replace only its DNS result.
+    monkeypatch.setattr(url_safety, "_default_resolver", resolve)
+    monkeypatch.setattr(endpoint_resolver, "_tailscale_cache", {
+        "api.featherless.ai": None,
+    })
     create = _route_endpoint(_ROUTER, "/api/model-endpoints", "POST")
     added = []
     class FakeDb:
