@@ -13,7 +13,7 @@ from src.agent_runtime.authority import ExactOperation, bind_request_authority
 from src.agent_runtime.resources import NativeBackendResource, ResourceIdentityError
 from src.agent_tools.subprocess_tools import BashTool
 from src.process_lifecycle import ProcessIdentity
-from tests.test_runtime_resource_integration import workspace, authority, dispatch
+from tests.test_runtime_resource_integration import approval_for, workspace, authority, dispatch
 from tests.test_background_resource_identity import seed
 from src.agent_runtime import process_resources as resources
 
@@ -31,7 +31,10 @@ async def test_real_dispatch_scans_workspace_once_per_binding(workspace, monkeyp
     admitted = authority(workspace, tool)
     for _ in range(2):
         calls.clear()
-        _, result = await dispatch(admitted, tool, content)
+        approval = approval_for(admitted, tool, content) if tool == 'python' else None
+        # Sealing is deliberately outside the measured dispatch path.
+        calls.clear()
+        _, result = await dispatch(admitted, tool, content, approval)
         assert result['exit_code'] == 0, result
         assert calls == [workspace]
         assert not list(resources._LAUNCH_DIR.glob('*.json'))
