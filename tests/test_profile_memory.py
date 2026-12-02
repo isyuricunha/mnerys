@@ -121,3 +121,33 @@ def test_profile_memory_serializes_writes_and_does_not_replace_corrupt_data(tmp_
     with pytest.raises(MemoryStoreUnreadable):
         profiles.delete("alice", "work", expected_revision=revision)
     assert file.read_text() == '["incomplete"'
+
+
+def test_stale_admitted_profile_never_recalls_after_opt_out(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from src.gateway_admission import GatewayAdmission, SessionOwnership
+    from src.gateway_agent_profile_context import load_admitted_profile_context
+
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    profiles = AgentProfileStore(tmp_path)
+    first = profiles.put("alice", "a", "A", {"USER.md": "Documents remain separate."})
+    enabled = profiles.set_memory_enabled("alice", "a", enabled=True, expected_revision=first["revision"])
+    banks = ProfileMemoryStore(profiles)
+    banks.remember("alice", "a", text="Project unicorn protocol", category="fact", expected_revision=enabled["revision"])
+    banks.remember("alice", "a", text="Rare unconnected fragment", category="fact", expected_revision=enabled["revision"])
+    proof = GatewayAdmission().admit(
+        Principal("alice", "browser"), "session", lambda _: SessionOwnership(owner_id="alice"),
+    )
+    session = SimpleNamespace(id="session", owner="alice")
+    context = load_admitted_profile_context(proof, session, "session", profile_id="a")
+    before = context.model_messages(proof, query="unicorn protocol")
+    assert "Project unicorn protocol" in repr(before)
+    assert "Rare unconnected fragment" not in repr(before)
+    assert "Project unicorn protocol" not in repr(context.model_messages(
+        proof, query="unicorn protocol", include_memory=False,
+    ))
+    profiles.set_memory_enabled("alice", "a", enabled=False, expected_revision=enabled["revision"])
+    after = context.model_messages(proof, query="unicorn protocol")
+    assert "Project unicorn protocol" not in repr(after)
+    assert "Documents remain separate." in repr(after)
+    assert len(banks.export("alice", "a")["memories"]) == 2

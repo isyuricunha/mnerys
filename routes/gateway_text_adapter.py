@@ -92,6 +92,7 @@ def start_strict_text_web_response(
             tools_blocked=True, tool_approval_continuation=False,
             incognito=False, compare_mode=False,
             agent_rounds=0, agent_tool_calls=0, extract_skills=False,
+            profile_scoped=profile_context is not None,
         )
 
     delivery = gateway.open_composed_detached_text_events(

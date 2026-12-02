@@ -2202,14 +2202,13 @@ def setup_chat_routes(
                 or _is_image_generation_session(sess, owner=owner)
             ),
         )
-        profile_messages = profile.model_messages(_admitted_session) if profile else []
 
         tool_policy = build_effective_tool_policy(last_user_message=message)
         allow_tool_preprocessing = not tool_policy.block_all_tool_calls
 
         # Inline memory command
         memory_response = None
-        if not tool_policy.blocks("manage_memory"):
+        if profile is None and not tool_policy.blocks("manage_memory"):
             memory_response = await chat_handler.handle_memory_command(sess, message)
         if memory_response:
             return {"response": memory_response}
@@ -2217,7 +2216,7 @@ def setup_chat_routes(
         foreground_policy = gateway_turns.resolve_foreground_policy(
             _admitted_session,
             allowed_models=_allowed_models_for_request(request),
-            allow_fallback=not profile_messages,
+            allow_fallback=profile is None,
         )
 
         # Build shared context (preset, preprocess, preface, compact)
@@ -2227,7 +2226,7 @@ def setup_chat_routes(
             message=message,
             session_id=session,
             preset_id=preset_id,
-            private_profile_messages=profile_messages,
+            profile_context=profile,
             att_ids=att_ids,
             use_web=use_web,
             time_filter=time_filter,
@@ -2351,6 +2350,7 @@ def setup_chat_routes(
             webhook_manager=webhook_manager,
             character_name=ctx.preset.character_name,
             tools_blocked=tool_policy.block_all_tool_calls,
+            profile_scoped=profile is not None,
         )
 
         return {
@@ -3370,11 +3370,10 @@ def setup_chat_routes(
                 last_user_message=message,
             )
             allow_tool_preprocessing = not pre_context_tool_policy.block_all_tool_calls
-            profile_messages = _profile.model_messages(_admitted_session) if _profile else []
             foreground_policy = gateway_turns.resolve_foreground_policy(
                 _admitted_session,
                 allowed_models=_allowed_models_for_request(request),
-                allow_fallback=not profile_messages,
+                allow_fallback=_profile is None,
             )
 
             # The already owner-admitted foreground policy is the sole source of
@@ -3501,7 +3500,7 @@ def setup_chat_routes(
                 )
 
             # Build shared context (stream path uses enhanced_message for context preface)
-            external_untrusted_context_seen = external_untrusted_context_seen or bool(profile_messages)
+            external_untrusted_context_seen = external_untrusted_context_seen or _profile is not None
             ctx = await build_chat_context(
                 sess, request, chat_handler, chat_processor,
                 admission=_admitted_session,
@@ -3509,7 +3508,7 @@ def setup_chat_routes(
                 session_id=session,
                 selected_notes_context=selected_notes_context,
                 preset_id=preset_id,
-                private_profile_messages=profile_messages,
+                profile_context=_profile,
                 att_ids=att_ids,
                 use_web=use_web,
                 use_rag=use_rag,
@@ -3733,6 +3732,8 @@ def setup_chat_routes(
                 _admitted_session, None,
                 browser_tools=frozenset(_BROWSER_MCP_TOOLS),
             ).disabled_tools)
+            if _profile is not None:
+                disabled_tools.add("manage_memory")
             # Only disable bash when the caller *explicitly* set it to a falsy
             # value. When unset (None), defer to per-user privilege checks below.
             # Web search is per-turn opt-in: either the chat pre-search setting
@@ -4694,6 +4695,7 @@ def setup_chat_routes(
                                     tools_blocked=tool_policy.block_all_tool_calls,
                                     tool_approval_continuation=tool_approval_continuation,
                                     client_runtime_context=client_runtime_context,
+                                    profile_scoped=_profile is not None,
                                 )
                             _stream_set(session, status="done")
                             yield chunk
@@ -5166,6 +5168,7 @@ def setup_chat_routes(
                                     tools_blocked=tool_policy.block_all_tool_calls,
                                     tool_approval_continuation=tool_approval_continuation,
                                     client_runtime_context=client_runtime_context,
+                                    profile_scoped=_profile is not None,
                                 )
                             _stream_set(session, status="done")
                             yield chunk

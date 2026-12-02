@@ -209,6 +209,7 @@ async def create_turn(body: TurnCreateBody, request: Request) -> dict:
             chat_processor=request.app.state.chat_processor,
             settings=TrustedTextTurnSettings(
                 interaction_mode=body.mode, profile_context=profile_context,
+                recall_profile_memory=True,
             ),
             client_rendering=False,
             records=records,

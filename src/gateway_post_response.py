@@ -59,6 +59,7 @@ def dispatch_admitted_post_response(
     agent_tool_calls: int = 0,
     skills_manager: Any = None,
     extract_skills: bool = True,
+    profile_scoped: bool = False,
 ) -> None:
     """Allow post-response work only for the original server-admitted owner.
 
@@ -76,7 +77,7 @@ def dispatch_admitted_post_response(
         raise AdmissionDenied(403, "Trusted post-response runner is required")
     for flag in (
         tools_blocked, tool_approval_continuation, incognito,
-        compare_mode, extract_skills,
+        compare_mode, extract_skills, profile_scoped,
     ):
         if type(flag) is not bool:
             raise AdmissionDenied(403, "Invalid trusted post-response flag")
@@ -93,7 +94,10 @@ def dispatch_admitted_post_response(
         skills_manager=skills_manager,
         owner=owner,
         extract_skills=extract_skills,
-        allow_background_extraction=post_response_extraction_allowed(
+        # A profiled turn never feeds private context or derivative text into
+        # auxiliary model jobs or the account-memory/skills extraction path.
+        **({"allow_model_autoname": False} if profile_scoped else {}),
+        allow_background_extraction=not profile_scoped and post_response_extraction_allowed(
             tools_blocked=tools_blocked,
             tool_approval_continuation=tool_approval_continuation,
             client_runtime_context=client_runtime_context,

@@ -153,6 +153,7 @@ class TrustedTextTurnSettings:
     # are never deserialized from raw request fields by the composer.
     preset_id: str | None = None
     profile_context: AdmittedProfileContext | None = field(default=None, repr=False)
+    recall_profile_memory: bool = False
     thinking_mode: str | None = None
     reasoning_effort: str | None = None
     temperature: float | None = None
@@ -258,15 +259,14 @@ async def stream_composed_text_turn(
         attachment_ids = validate_text_attachment_ids(request.attachment_ids)
     if not isinstance(settings, TrustedTextTurnSettings):
         raise AdmissionDenied(403, "Invalid trusted turn settings")
-    private_profile_messages = []
     if settings.profile_context is not None:
         if (
             not isinstance(settings.profile_context, AdmittedProfileContext)
             or continuation or settings.incognito or getattr(session, "incognito", False)
             or settings.enable_model_fallback
+            or "manage_memory" in (settings.offered_tools or ())
         ):
             raise AdmissionDenied(403, "Unsupported private profile turn configuration")
-        private_profile_messages = settings.profile_context.model_messages(admission)
     if (
         type(settings.interaction_mode) is not str
         or settings.interaction_mode not in {"chat", "agent"}
@@ -689,7 +689,11 @@ async def stream_composed_text_turn(
         allow_attachment_preprocessing=bool(attachment_ids),
         use_web=settings.enable_web,
         use_rag=settings.enable_rag,
-        no_memory=not settings.enable_memory,
+        no_memory=not (settings.enable_memory or (
+            settings.profile_context is not None and settings.recall_profile_memory
+        )),
+        profile_context=settings.profile_context,
+        profile_admission=admission,
         incognito=settings.incognito,
         search_context=settings.search_context,
         compare_mode=settings.compare_mode,
@@ -779,14 +783,9 @@ async def stream_composed_text_turn(
     )):
         model_messages.append({"role": "user", "content": context.preprocessed.user_content})
 
-    if private_profile_messages:
-        # Keep raw profile documents out of durable history and out of the
-        # compaction summary input. Count them only in the final prompt budget.
-        index = next(
-            (index for index, item in enumerate(model_messages) if item.get("role") != "system"),
-            len(model_messages),
-        )
-        model_messages[index:index] = private_profile_messages
+    if settings.profile_context is not None:
+        # The non-persisting direct path appends the active request after
+        # assembling history; budget again with that real request present.
         model_messages = ports.trim(model_messages, context.context_length)
 
     authority = authority_for_admitted_turn(

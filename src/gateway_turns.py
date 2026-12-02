@@ -423,7 +423,6 @@ class GatewayTurns:
         ):
             raise AdmissionDenied(403, "Invalid composed Web turn inputs")
 
-        profile_messages = []
         if composition.profile_context is not None:
             if (
                 not isinstance(composition.profile_context, AdmittedProfileContext)
@@ -433,7 +432,6 @@ class GatewayTurns:
                 or composition.image_generation_session or composition.compare_mode
             ):
                 raise AdmissionDenied(403, "Unsupported private profile turn configuration")
-            profile_messages = composition.profile_context.model_messages(admission)
 
         # Early pure intent/routing hints. The inherited route classifies
         # these before admission; they are routing hints, never grants.
@@ -478,7 +476,7 @@ class GatewayTurns:
         exact_tool_approval = None
         approval_decision = None
         tool_approval_continuation = False
-        external_untrusted_context_seen = bool(profile_messages)
+        external_untrusted_context_seen = composition.profile_context is not None
         if composition.tool_approval_id:
             store = composition.approval_store or tool_approval_store
             _, requested_decision = inspect_admitted_tool_approval(
@@ -592,7 +590,7 @@ class GatewayTurns:
         foreground_policy = self.resolve_foreground_policy(
             admission,
             allowed_models=composition.allowed_models,
-            allow_fallback=not profile_messages,
+            allow_fallback=composition.profile_context is None,
         )
         _foreground_fallback_models = (
             frozenset(
@@ -621,7 +619,7 @@ class GatewayTurns:
             session_id=session_id,
             selected_notes_context=composition.selected_notes_context,
             preset_id=composition.preset_id,
-            private_profile_messages=profile_messages,
+            profile_context=composition.profile_context, profile_admission=admission,
             att_ids=list(composition.att_ids),
             use_web=composition.use_web,
             use_rag=composition.use_rag,
@@ -724,6 +722,8 @@ class GatewayTurns:
             admission, None,
             browser_tools=composition.browser_tools,
         ).disabled_tools)
+        if composition.profile_context is not None:
+            disabled_tools.add("manage_memory")
         if allow_bash is not None and str(allow_bash).lower() != "true":
             disabled_tools.add("bash")
         web_intent = self.reconcile_web_intent(
@@ -2099,6 +2099,7 @@ class GatewayTurns:
         agent_tool_calls: int = 0,
         skills_manager: Any = None,
         extract_skills: bool = True,
+        profile_scoped: bool = False,
     ) -> None:
         """Authorize and dispatch inherited post-response work for this owner."""
         dispatch_admitted_post_response(
@@ -2122,6 +2123,7 @@ class GatewayTurns:
             agent_tool_calls=agent_tool_calls,
             skills_manager=skills_manager,
             extract_skills=extract_skills,
+            profile_scoped=profile_scoped,
         )
 
     def start_detached(

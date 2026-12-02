@@ -839,8 +839,12 @@ from persona documents and the account memory bank. The scoped API
 supports explicit opt-in/out, saving a memory, exporting the bank, and
 forgetting a memory. Opting out preserves existing records for export or
 deletion; forget saved memories before deleting the profile. The memory
-bank is not yet recalled on a turn. Cross-client parity, recall, import,
-retention, and Hindsight remain open. Private profiles do not replace
+bank is recalled locally for relevant, owner-admitted Web/Gateway chat
+when enabled. Per-session and request memory opt-outs still apply. Profiled
+turns do not recall account or legacy persona memory or send the response
+to automatic naming or extraction. Saved memories are not added by the
+assistant automatically. Cross-client parity, import, retention, the Web
+memory controls and Hindsight remain open. Private profiles do not replace
 legacy presets or create separate capabilities.
 
 - Store a persistent default agent/persona in user configuration rather

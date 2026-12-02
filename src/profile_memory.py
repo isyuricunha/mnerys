@@ -6,7 +6,7 @@ import re
 
 from core.atomic_io import atomic_write_json
 from src.agent_profiles import AgentProfileStore, ProfileConflict, ProfileNotFound
-from src.memory import MemoryManager, MemoryStoreUnreadable
+from src.memory import MemoryManager, MemoryStoreUnreadable, get_text_similarity
 
 MAX_PROFILE_MEMORIES = 512
 MAX_PROFILE_MEMORY_CHARS = 5000
@@ -38,6 +38,29 @@ class ProfileMemoryStore:
             }
 
         return self.profiles.with_memory_state(owner, profile_id, collect)
+
+    def recall(self, owner: str, profile_id: str, query: str, *, expected_revision: str) -> tuple[str, ...]:
+        """Read relevant local facts only from the admitted profile's current bank."""
+        query = query.strip()[:5000]
+        if not query:
+            return ()
+
+        def select(directory, enabled):
+            if not enabled or directory is None:
+                return ()
+            scored = [
+                (get_text_similarity(query, row["text"]), row["timestamp"], row["id"], row["text"])
+                for row in read_profile_memory(directory, owner)
+            ]
+            relevant = [row[-1][:1000] for row in sorted(scored, reverse=True) if row[0] >= 0.12]
+            return tuple(relevant[:4])
+
+        try:
+            return self.profiles.with_memory_state(owner, profile_id, select, expected_revision=expected_revision)
+        except (ProfileConflict, ProfileNotFound):
+            # Consent/profile changed after admission. Don't read a new bank
+            # or fall back to account-wide memories.
+            return ()
 
     def remember(
         self, owner: str, profile_id: str, *, text: str, category: str, expected_revision: str,

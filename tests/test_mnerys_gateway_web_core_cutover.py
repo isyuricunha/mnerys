@@ -408,3 +408,50 @@ async def test_profile_web_non_streaming_has_no_cross_endpoint_retry(monkeypatch
         assert "PRIVATE DIRECT WEB" not in repr(reply)
     assert "PRIVATE DIRECT WEB" in repr(calls[0])
     assert "PRIVATE DIRECT WEB" not in repr(calls[1]) + repr(session.history)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cutover", ["0", "1"])
+async def test_web_private_memory_uses_no_account_bank_or_background_learning(monkeypatch, tmp_path, cutover):
+    from src.agent_profiles import AgentProfileStore
+    from src.profile_memory import ProfileMemoryStore
+
+    _admission, _session, _ports, _writes, routes = cutover_fixture(monkeypatch)
+    monkeypatch.setenv("MNERYS_M21_WEB_CORE_CUTOVER", cutover)
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    profiles = AgentProfileStore(tmp_path)
+    row = profiles.put("alice", "mem", "Memory", {})
+    enabled = profiles.set_memory_enabled("alice", "mem", enabled=True, expected_revision=row["revision"])
+    ProfileMemoryStore(profiles).remember(
+        "alice", "mem", text="Unicorn release policy PRIVATE FACT", category="fact",
+        expected_revision=enabled["revision"],
+    )
+    prompts = []
+    prefaces = []
+    posts = []
+    original_preface = chat_routes.LegacyChatContextPorts.build_preface
+
+    def preface(self, processor, **options):
+        prefaces.append(options)
+        return original_preface(self, processor, **options)
+
+    async def model(_candidates, messages, **_options):
+        prompts.append(messages)
+        yield 'data: {"delta":"Fixture answer."}\n\n'
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(chat_routes.LegacyChatContextPorts, "build_preface", preface)
+    monkeypatch.setattr(chat_routes, "stream_llm_with_fallback", model)
+    monkeypatch.setattr(chat_routes, "run_post_response_tasks", lambda *args, **kwargs: posts.append(kwargs))
+    for request in ({"profile_id": "mem"}, {"profile_id": "mem", "no_memory": "true"}, {}):
+        response = await routes["/api/chat_stream"](chat_request({
+            "message": "What is the unicorn release policy?", **request,
+        }))
+        frames = "".join([event async for event in response.body_iterator])
+        assert "Fixture answer." in frames and "PRIVATE FACT" not in frames
+    assert "PRIVATE FACT" in repr(prompts[0])
+    assert "PRIVATE FACT" not in repr(prompts[1:])
+    assert [options["use_memory"] for options in prefaces][:2] == [False, False]
+    assert posts[0]["allow_background_extraction"] is False
+    assert posts[0]["allow_model_autoname"] is False
+    assert "allow_model_autoname" not in posts[-1]

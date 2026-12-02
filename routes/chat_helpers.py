@@ -17,6 +17,7 @@ from src.endpoint_resolver import normalize_base
 from src.context_compactor import maybe_compact, trim_for_context
 from src.model_context import estimate_tokens, get_context_length
 from src.auth_helpers import effective_user
+from src.gateway_agent_profile_context import AdmittedProfileContext
 from src.gateway_admission import AdmittedSession, AdmissionDenied
 from src.gateway_context_admission import owner_for_admitted_context
 from src.gateway_context_ports import ChatContextPorts
@@ -1022,7 +1023,7 @@ async def build_chat_context(
     auto_escalated: bool = False,
     context_resolution=None,
     admission: AdmittedSession | None = None,
-    private_profile_messages: list[dict] | None = None,
+    profile_context: AdmittedProfileContext | None = None,
 ) -> ChatContext:
     """HTTP adapter that retains the existing public call signature.
 
@@ -1044,7 +1045,8 @@ async def build_chat_context(
         message=message, session_id=session_id,
         selected_notes_context=selected_notes_context,
         preset_id=preset_id,
-        private_profile_messages=private_profile_messages,
+        profile_context=profile_context,
+        profile_admission=admission,
         att_ids=att_ids,
         use_web=use_web,
         use_rag=use_rag,
@@ -1098,14 +1100,16 @@ async def build_chat_context_core(
     context_resolution=None,
     on_user_message_persisted: Callable[[], None] | None = None,
     ports: ChatContextPorts | None = None,
-    private_profile_messages: list[dict] | None = None,
+    profile_context: AdmittedProfileContext | None = None,
+    profile_admission: AdmittedSession | None = None,
 ) -> ChatContext:
     """Legacy entry point; bind inherited services before calling the shared Core."""
     return await assemble_chat_context(
         sess, user, chat_handler, chat_processor, message, session_id,
         selected_notes_context=selected_notes_context,
         preset_id=preset_id,
-        private_profile_messages=private_profile_messages,
+        profile_context=profile_context,
+        profile_admission=profile_admission,
         att_ids=att_ids,
         use_web=use_web,
         use_rag=use_rag,
@@ -1560,6 +1564,7 @@ def run_post_response_tasks(
     allow_background_extraction: bool = True,
     preset_manager=None,
     persona_memory_schema: str = "general",
+    allow_model_autoname: bool = True,
 ):
     """Fire background tasks after a completed response: memory extraction, webhooks, auto-name, skill extraction.
 
@@ -1673,5 +1678,5 @@ def run_post_response_tasks(
         })
 
     # Auto-name
-    if needs_auto_name(sess.name):
+    if allow_model_autoname and needs_auto_name(sess.name):
         _spawn_bg(auto_name_session_after_stream(session_id, session_manager, sess))
