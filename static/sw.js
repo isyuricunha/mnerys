@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'mnerys-v4-eclipse-default';
+const CACHE_NAME = 'mnerys-v5-skill-revisions';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -48,7 +48,7 @@ const PRECACHE = [
   '/static/css/05-documents.css?v=20260929csssplit',
   '/static/css/06-admin-settings.css?v=20260929csssplit',
   '/static/css/07-documents.css?v=20260929csssplit',
-  '/static/css/08-skills.css?v=20260929csssplit',
+  '/static/css/08-skills.css?v=20261202revisionhistory1',
   '/static/css/09-gallery.css?v=20260929csssplit',
   '/static/css/10-cookbook.css?v=20260929csssplit',
   '/static/css/11-tasks.css?v=20260929csssplit',
@@ -69,7 +69,8 @@ const PRECACHE = [
   '/static/js/dragSort.js',
   '/static/js/sessions.js',
   '/static/js/memory.js',
-  '/static/js/skills.js?v=20260909kebabconsistency1',
+  '/static/js/skills.js?v=20261202revisionhistory1',
+  '/static/js/skillRevisions.js',
   '/static/js/skillsMetrics.js?v=20260908autonomousskills1',
   '/static/js/tourHints.js',
   '/static/js/fileHandler.js?v=20260909mobileattachmentedit1',

@@ -563,7 +563,8 @@ post-pass edits do not inherit a passing audit.
 `GET /api/skills/{skill_id}/revisions` to list revisions and get the current
 revision ID, and `GET /api/skills/{skill_id}/revisions/{revision_id}` to preview
 one. Restore with `POST /api/skills/{skill_id}/revisions/{revision_id}/restore`
-and send `expected_current_revision`. A competing edit produces HTTP 409
+and send `expected_current_revision`. The Skills card menu offers the same
+preview and an explicit **Restore as draft** action. A competing edit produces HTTP 409
 instead of being overwritten. Restore keeps the current owner, name, category
 and provenance, saves the existing Markdown in history, and leaves the
 restored content as a draft without inherited audit evidence.

@@ -778,6 +778,15 @@ isolation, model metadata/override behavior, reasoning and cache usage.
 
 #### M5.5 — MCP, skills, hot reload and verified learning
 
+**Local implementation verified; milestone still open.** The MCP catalog
+can refresh from a live stdio, SSE or Streamable HTTP connection without
+reconnecting. Prior projections stay detached and stale tool bindings cannot
+execute against the changed catalog. Skills now preserve origin, tie audit
+results to the tested revision, and support owner-only Markdown history and
+draft restore through the local API and Web panel. These checks do not
+establish hosted rollout, cross-client learning acceptance, or provider-side
+prompt-cache behavior. See [tool and skill contracts](architecture/M5_2_TOOL_REGISTRY.md).
+
 - Provide installation/configuration/discovery/enable-disable for MCP
   servers and skills via the shared Gateway, with owner-scoped
   permissions, explicit consent and command/slash-command integration.
