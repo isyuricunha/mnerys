@@ -996,8 +996,13 @@ async def restore_profile_memories(
 
 
 @router.delete("/agent-profiles/{profile_id}/memories/{memory_id}", status_code=204)
-async def forget_profile_memory(request: Request, profile_id: str, memory_id: str) -> Response:
-    _profile_memory_operation(request, lambda _profiles, memory, owner: memory.forget(owner, profile_id, memory_id))
+async def forget_profile_memory(
+    request: Request, profile_id: str, memory_id: str,
+    expected_revision: str | None = Query(default=None, pattern=r"^[a-f0-9]{64}$"),
+) -> Response:
+    _profile_memory_operation(request, lambda _profiles, memory, owner: memory.forget(
+        owner, profile_id, memory_id, expected_revision=expected_revision,
+    ))
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 

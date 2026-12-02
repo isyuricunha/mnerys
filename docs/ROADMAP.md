@@ -835,8 +835,9 @@ and delete, plus a per-chat override in the open tab. Changes to a saved
 profile or the account default are server-side; the per-chat override is
 not retained on reload. Verified locally on desktop and mobile against the
 Gateway API. Local profile memory management is owner-only and separate
-from persona documents and the account memory bank. The scoped API
-supports explicit opt-in/out, saving a memory, exporting the bank, and
+from persona documents and the account memory bank. The Web profile editor
+exposes these controls under **Local memory**, including a local JSON
+download and destination-confirmed restore. The scoped API supports explicit opt-in/out, saving a memory, exporting the bank, and
 forgetting a memory. An exported bank can be restored into an explicitly
 chosen enabled profile; a conflicting record ID aborts the entire import.
 Opting out preserves existing records for export or
@@ -845,8 +846,8 @@ bank is recalled locally for relevant, owner-admitted Web/Gateway chat
 when enabled. Per-session and request memory opt-outs still apply. Profiled
 turns do not recall account or legacy persona memory or send the response
 to automatic naming or extraction. Saved memories are not added by the
-assistant automatically. Cross-client parity, retention, the Web
-memory controls and Hindsight remain open. Private profiles do not replace
+assistant automatically. Cross-client parity, retention,
+background context isolation and Hindsight remain open. Private profiles do not replace
 legacy presets or create separate capabilities.
 
 - Store a persistent default agent/persona in user configuration rather

@@ -2886,3 +2886,16 @@ details a:hover {
 .agent-profiles-dialog button:disabled { opacity: 0.55; cursor: not-allowed; }
 .agent-profiles-actions { margin-top: 0.55rem; }
 .agent-profiles-actions select { flex: 1 1 9rem; min-width: 0; width: auto; }
+
+.agent-profiles-dialog details {
+  margin-top: 0.9rem;
+  padding-top: 0.7rem;
+  border-top: 1px solid var(--border);
+}
+.agent-profiles-dialog details summary { cursor: pointer; }
+#agent-profile-memory-list { padding-inline-start: 1.15rem; }
+#agent-profile-memory-list li {
+  padding-block: 0.55rem;
+  overflow-wrap: anywhere;
+}
+#agent-profile-memory-list p { white-space: pre-wrap; }

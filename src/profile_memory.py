@@ -119,7 +119,9 @@ class ProfileMemoryStore:
 
         return self.profiles.with_memory_state(owner, profile_id, merge, expected_revision=expected_revision)
 
-    def forget(self, owner: str, profile_id: str, memory_id: str) -> None:
+    def forget(
+        self, owner: str, profile_id: str, memory_id: str, *, expected_revision: str | None = None,
+    ) -> None:
         def remove(directory, _enabled):
             rows = read_profile_memory(directory, owner)
             kept = [row for row in rows if row["id"] != memory_id]
@@ -132,4 +134,4 @@ class ProfileMemoryStore:
                 memory_file.unlink()
                 directory.rmdir()
 
-        self.profiles.with_memory_state(owner, profile_id, remove)
+        self.profiles.with_memory_state(owner, profile_id, remove, expected_revision=expected_revision)

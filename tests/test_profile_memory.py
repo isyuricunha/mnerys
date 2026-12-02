@@ -86,7 +86,13 @@ def test_profile_memory_owner_consent_export_and_forgetting(tmp_path, monkeypatc
         assert "Persona source" not in snapshot.text and "Account memory" not in snapshot.text
         reopened = ProfileMemoryStore(AgentProfileStore(tmp_path))
         assert reopened.export("alice", "work") == snapshot.json()
-        assert client.delete(memories + "/" + memory["id"], headers=alice).status_code == 204
+        assert client.delete(memories + "/" + memory["id"], headers=alice, params={
+            "expected_revision": rev,
+        }).status_code == 409
+        assert client.get(memories, headers=alice).json() == snapshot.json()
+        assert client.delete(memories + "/" + memory["id"], headers=alice, params={
+            "expected_revision": disabled.json()["revision"],
+        }).status_code == 204
         assert client.get(memories, headers=alice).json()["memories"] == []
         assert client.delete(profile, headers=alice, params={
             "expected_revision": disabled.json()["revision"],
