@@ -266,6 +266,11 @@ class AuthManager:
             raise ValueError("Invalid retired username registry")
         return {name.strip().lower() for name in names}
 
+    def is_retired_username(self, username: str) -> bool:
+        """Check the committed ownership registry, never an in-flight write."""
+        with self._config_lock:
+            return username.strip().lower() in self._retired_usernames_locked()
+
     def create_user(self, username: str, password: str, is_admin: bool = False) -> bool:
         """Create a new user account."""
         username = username.strip().lower()

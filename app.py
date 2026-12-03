@@ -882,7 +882,10 @@ app.state.gateway_reminders = GatewayReminders(
 app.state.gateway_reminders_scheduling = os.environ.get("ODYSSEUS_INPROCESS_TASKS", "1").strip().lower() not in (
     "0", "false", "no", "off", "",
 )
-task_scheduler = TaskScheduler(session_manager, gateway_reminders=app.state.gateway_reminders)
+task_scheduler = TaskScheduler(
+    session_manager, gateway_reminders=app.state.gateway_reminders,
+    owner_is_retired=auth_manager.is_retired_username,
+)
 from src.event_bus import set_task_scheduler
 set_task_scheduler(task_scheduler)
 from routes.task.task_routes import setup_task_routes

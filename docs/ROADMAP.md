@@ -1025,7 +1025,11 @@ General workflow definitions, longer resumable runs and Telegram
 notification delivery remain open. On
 startup, an existing one-time workflow that began before a crash pauses
 for review instead of silently repeating potentially completed effects;
-a merely queued one remains eligible.
+a merely queued one remains eligible. The native scheduler also checks
+the current owner after waiting and before dispatch. A retired owner
+cannot start a queued workflow, and a changed task is not the same
+authorized dispatch. Skipped runs remain visible; this does not undo
+work that already started.
 
 - Deliver shared workflow definitions, scheduled/conditional jobs,
   long-running resumable tasks, notifications, MCP-powered integrations

@@ -378,7 +378,10 @@ def _resolve_research_settings(get_setting_fn):
 
 
 class TaskScheduler:
-    def __init__(self, session_manager, *, gateway_reminders=None):
+    def __init__(
+        self, session_manager, *, gateway_reminders=None,
+        owner_is_retired: Callable[[str], bool] | None = None,
+    ):
         self._session_manager = session_manager
         self._running = False
         self._task = None
@@ -390,6 +393,7 @@ class TaskScheduler:
         self._executing_lock = threading.RLock()
         self._pending_notifications = []  # completed task notifications
         self._gateway_reminders = gateway_reminders
+        self._owner_is_retired = owner_is_retired
         self._task_defer_counts = {}
         # Strict serial execution — exactly one task runs at a time. Anything
         # else (manual trigger, scheduled dispatch, task chain) waits behind
@@ -1027,13 +1031,54 @@ class TaskScheduler:
                 db.commit()
                 return
 
+            queued_scope = (task.owner, task.task_type, task.action)
+            task_name = task.name
             if gate_foreground:
                 waiting = db.query(TaskRun).filter(TaskRun.id == run_id).first()
                 if waiting and waiting.status == "queued":
                     waiting.result = "Queued — waiting for Odysseus to be idle…"
                     db.commit()
                 from src.interactive_gate import wait_for_interactive_quiet
-                await wait_for_interactive_quiet(f"scheduled task {task.name}")
+                await wait_for_interactive_quiet(f"scheduled task {task_name}")
+
+            # Authorization can change while a task is waiting. Refresh the
+            # row, then check its current named owner against the committed
+            # registry; a paused task or one with a different owner is not the
+            # same queued dispatch. Private reminders have their own fence.
+            checker = getattr(self, "_owner_is_retired", None)
+            if checker is not None:
+                def skip(message, *, pause=False):
+                    queued = db.get(TaskRun, run_id, populate_existing=True)
+                    if queued and queued.task_id == task_id and queued.status == "queued":
+                        queued.status = "skipped"
+                        queued.finished_at = _utcnow()
+                        queued.result = message
+                        queued.error = message
+                    if pause:
+                        task.status = "paused"
+                        task.next_run = None
+                    db.commit()
+
+                initial_owner = queued_scope[0]
+                task = db.get(ScheduledTask, task_id, populate_existing=True)
+                if task is None or task.status != "active" or (task.owner, task.task_type, task.action) != queued_scope:
+                    skip("Task changed while queued")
+                    return
+
+                if initial_owner:
+                    try:
+                        retired = await asyncio.to_thread(checker, initial_owner)
+                        if type(retired) is not bool:
+                            raise ValueError("Invalid account retirement result")
+                    except Exception:
+                        retired = None
+                    task = db.get(ScheduledTask, task_id, populate_existing=True)
+                    if task is None or task.status != "active" or (task.owner, task.task_type, task.action) != queued_scope:
+                        skip("Task changed while queued")
+                        return
+                    if retired is not False:
+                        skip("Task owner account was retired" if retired else "Could not verify task owner", pause=True)
+                        return
 
             # Flip the run from queued → running. Reset started_at to the
             # actual execution start so queue wait time is visible from
