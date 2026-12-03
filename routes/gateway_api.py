@@ -697,6 +697,97 @@ async def discovery_models(request: Request) -> dict:
     return {"models": items or []}
 
 
+class TelegramPairingStart(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    session_id: str = Field(min_length=1, max_length=128)
+
+
+class TelegramPairingConfirm(TelegramPairingStart):
+    pairing_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    verification_code: str = Field(pattern=r"^[A-Za-z0-9_-]{12}$")
+
+
+class TelegramLinkRevoke(TelegramPairingStart):
+    chat_id: int = Field(ge=1, le=(1 << 52) - 1)
+    linked_session_id: str = Field(min_length=1, max_length=128)
+    incarnation_id: str = Field(min_length=1, max_length=128)
+    link_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+def _telegram_browser_context(request: Request, session_id: str, *, write: bool):
+    admission, _session = _admit(request, session_id)
+    if admission.principal.credential_kind != "browser":
+        raise HTTPException(403, "Telegram enrollment requires a signed-in browser owner")
+    if write and (
+        request.headers.get("origin") != str(request.base_url).rstrip("/")
+        or request.headers.get("sec-fetch-site") not in (None, "same-origin")
+    ):
+        raise HTTPException(403, "Telegram enrollment requires a same-origin request")
+    runtime = getattr(request.app.state, "telegram_runtime", None)
+    if runtime is None or not runtime.username:
+        raise HTTPException(503, "Telegram connector is not active")
+    return admission, runtime
+
+
+@router.get("/telegram/links")
+async def telegram_links(request: Request, response: Response, session_id: str) -> dict:
+    from src.telegram_enrollment import TelegramEnrollmentDenied
+
+    response.headers["Cache-Control"] = "no-store"
+    admission, runtime = _telegram_browser_context(request, session_id, write=False)
+    try:
+        return {"links": runtime.enrollment.list_links(admission)}
+    except TelegramEnrollmentDenied as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+@router.post("/telegram/pairing/start", status_code=201)
+async def begin_telegram_pairing(body: TelegramPairingStart, request: Request, response: Response) -> dict:
+    from src.telegram_enrollment import TelegramEnrollmentDenied
+
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    admission, runtime = _telegram_browser_context(request, body.session_id, write=True)
+    try:
+        offer = runtime.enrollment.begin(admission)
+    except TelegramEnrollmentDenied as exc:
+        raise HTTPException(409, str(exc)) from None
+    return {
+        "pairing_id": offer.id, "expires_at": offer.expires_at,
+        "start_url": f"https://t.me/{runtime.username}?start={offer.start_code}",
+    }
+
+
+@router.post("/telegram/pairing/confirm")
+async def confirm_telegram_pairing(body: TelegramPairingConfirm, request: Request, response: Response) -> dict:
+    from src.telegram_enrollment import TelegramEnrollmentDenied
+
+    response.headers["Cache-Control"] = "no-store"
+    admission, runtime = _telegram_browser_context(request, body.session_id, write=True)
+    try:
+        binding = runtime.enrollment.confirm(admission, body.pairing_id, body.verification_code)
+    except TelegramEnrollmentDenied as exc:
+        raise HTTPException(409, str(exc)) from None
+    return {"session_id": binding.session_id, "linked": True}
+
+
+@router.post("/telegram/link/revoke")
+async def revoke_telegram_link(body: TelegramLinkRevoke, request: Request, response: Response) -> dict:
+    from src.telegram_enrollment import TelegramEnrollmentDenied
+
+    response.headers["Cache-Control"] = "no-store"
+    admission, runtime = _telegram_browser_context(request, body.session_id, write=True)
+    try:
+        revoked = runtime.enrollment.revoke(
+            admission, body.chat_id, expected_session_id=body.linked_session_id,
+            expected_incarnation_id=body.incarnation_id, expected_link_id=body.link_id,
+        )
+    except TelegramEnrollmentDenied as exc:
+        raise HTTPException(409, str(exc)) from None
+    return {"revoked": revoked}
+
+
 class AgentProfileBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

@@ -1461,10 +1461,31 @@ async def _startup_event():
     from src.process_reaper import reap_orphans_at_startup
     _startup_tasks.append(asyncio.create_task(reap_orphans_at_startup()))
 
+    from src.telegram_runtime import configured_telegram_runtime
+    app.state.telegram_runtime = None
+    app.state.telegram_task = None
+    try:
+        runtime = configured_telegram_runtime(
+            os.environ, services=app.state, sessions=SessionLocal, load_session=session_manager.get_session,
+            authenticated=not auth_disabled(),
+        )
+    except ValueError as exc:
+        logger.warning("Telegram is disabled due to configuration (%s)", type(exc).__name__)
+    else:
+        if runtime is not None:
+            app.state.telegram_runtime = runtime
+            app.state.telegram_task = asyncio.create_task(runtime.run(), name="telegram-runtime")
+            _startup_tasks.append(app.state.telegram_task)
+
     logger.info("Application startup complete")
 
 async def _shutdown_event():
     logger.info("Application shutting down...")
+    telegram_task = getattr(app.state, "telegram_task", None)
+    if telegram_task is not None:
+        telegram_task.cancel()
+        await asyncio.gather(telegram_task, return_exceptions=True)
+        app.state.telegram_runtime = None
     background_delivery = getattr(app.state, 'background_tool_delivery_task', None)
     if background_delivery:
         background_delivery.cancel()

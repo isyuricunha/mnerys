@@ -1,0 +1,162 @@
+"""Opt-in Bot API lifecycle and same-origin owner enrollment, no real bot."""
+import asyncio
+import json
+from types import SimpleNamespace
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from core.database import Base, Session, TelegramEnrollment, TelegramSessionLink
+from routes import gateway_api
+from src.gateway_admission import Principal
+from src.telegram_bot_api import TelegramBotApi
+from src.telegram_ingress import read_telegram_pairing_claim
+from src.telegram_runtime import TelegramRuntime, configured_telegram_runtime
+
+
+BOT = 42
+TOKEN = "42:synthetic-staging-token"
+ORIGIN = "http://testserver"
+BROWSER = {"Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"}
+
+
+@pytest.fixture
+def database(tmp_path):
+    engine = create_engine("sqlite:///" + str(tmp_path / "runtime.sqlite"))
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    with factory.begin() as db:
+        db.add(Session(id="chat", name="Chat", endpoint_url="http://example.invalid", model="stub",
+                       owner="alice", incarnation_id="test-epoch"))
+    try:
+        yield factory
+    finally:
+        engine.dispose()
+
+
+def _reply(obj):
+    return 200, json.dumps({"ok": True, "result": obj}).encode()
+
+
+def test_connector_does_not_read_config_or_make_requests_without_explicit_enablement():
+    def unexpected(_):
+        pytest.fail("Bot factory invoked while disabled")
+
+    dependencies = dict(services=None, sessions=lambda: None, load_session=lambda _: None,
+                        authenticated=False, bot_factory=unexpected)
+    assert configured_telegram_runtime({"MNERYS_TELEGRAM_BOT_TOKEN": TOKEN}, **dependencies) is None
+    with pytest.raises(ValueError, match="browser authentication"):
+        configured_telegram_runtime({"MNERYS_TELEGRAM_ENABLED": "1"}, **dependencies)
+    with pytest.raises(ValueError, match="single Gateway"):
+        configured_telegram_runtime({"MNERYS_TELEGRAM_ENABLED": "1", "WEB_CONCURRENCY": "2"},
+                                    **(dependencies | {"authenticated": True}))
+
+
+@pytest.mark.asyncio
+async def test_runtime_refuses_existing_webhook_without_changing_it_or_polling(database):
+    calls = []
+
+    def post(path, body):
+        method = path.rsplit("/", 1)[-1]
+        calls.append(method)
+        if method == "getMe":
+            return _reply({"id": BOT, "is_bot": True, "username": "mnerys_fixture_bot"})
+        if method == "getWebhookInfo":
+            return _reply({"url": "https://unrelated.example.invalid/private-webhook"})
+        pytest.fail("An existing webhook must not be removed or used")
+
+    api = TelegramBotApi(TOKEN, transport=post)
+    runtime = TelegramRuntime(SimpleNamespace(gateway_turn_records=object()), database, lambda _: None, api)
+    await runtime.run()
+    assert runtime.username is None and calls == ["getMe", "getWebhookInfo"]
+
+
+@pytest.mark.asyncio
+async def test_runtime_becomes_ready_after_identity_check_and_cancels_cleanly(database):
+    calls = []
+
+    def post(path, body):
+        method = path.rsplit("/", 1)[-1]
+        calls.append(method)
+        if method == "getMe":
+            return _reply({"id": BOT, "is_bot": True, "username": "mnerys_fixture_bot"})
+        if method == "getWebhookInfo":
+            return _reply({"url": ""})
+        if method == "getUpdates":
+            return _reply([])
+        pytest.fail("No sends without a verified target")
+
+    api = TelegramBotApi(TOKEN, transport=post)
+    runtime = TelegramRuntime(SimpleNamespace(gateway_turn_records=object()), database, lambda _: None, api)
+    task = asyncio.create_task(runtime.run())
+    try:
+        for _ in range(100):
+            if "getUpdates" in calls:
+                break
+            await asyncio.sleep(0.01)
+        assert runtime.username == "mnerys_fixture_bot"
+        assert calls[:3] == ["getMe", "getWebhookInfo", "getUpdates"]
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert runtime.username is None
+
+
+def test_enrollment_http_roundtrip_is_browser_owned_same_origin_and_no_store(database, monkeypatch):
+    app = FastAPI()
+    app.include_router(gateway_api.router)
+    app.state.session_manager = SimpleNamespace(
+        get_session=lambda _: SimpleNamespace(id="chat", owner="alice", incarnation_id="test-epoch"),
+    )
+    app.state.gateway_turn_records = object()
+    api = TelegramBotApi(TOKEN, transport=lambda *_: pytest.fail("HTTP enrollment never calls Telegram"))
+    runtime = TelegramRuntime(app.state, database, app.state.session_manager.get_session, api)
+
+    def identity(request):
+        actor = request.headers.get("x-fixture-actor", "alice")
+        if actor == "bearer":
+            return Principal("alice", "bearer", frozenset({"chat"}))
+        return Principal(actor, "browser")
+
+    monkeypatch.setattr(gateway_api, "principal_for_chat_request", identity)
+    app.state.telegram_runtime = runtime
+    pairing = "/api/v1/telegram/pairing"
+    with TestClient(app) as client:
+        assert client.post(pairing + "/start", headers=BROWSER, json={"session_id": "chat"}).status_code == 503
+        runtime.username = "mnerys_fixture_bot"  # Verified by the separate lifecycle test.
+        assert client.post(pairing + "/start", headers=BROWSER | {"x-fixture-actor": "bearer"},
+                           json={"session_id": "chat"}).status_code == 403
+        assert client.post(pairing + "/start", headers={"Origin": "http://outside.invalid"},
+                           json={"session_id": "chat"}).status_code == 403
+        assert client.post(pairing + "/start", headers=BROWSER | {"x-fixture-actor": "bob"},
+                           json={"session_id": "chat"}).status_code == 404
+        offer = client.post(pairing + "/start", headers=BROWSER, json={"session_id": "chat"})
+        assert offer.status_code == 201 and offer.headers["cache-control"] == "no-store"
+        assert offer.headers["referrer-policy"] == "no-referrer"
+        url = offer.json()["start_url"]
+        assert url.startswith("https://t.me/mnerys_fixture_bot?start=")
+        code = url.split("start=")[1]
+        update = {"update_id": 29, "message": {
+            "message_id": 5, "date": 10, "text": "/start " + code, "chat": {"id": 7, "type": "private"},
+            "from": {"id": 7, "is_bot": False},
+        }}
+        claim = read_telegram_pairing_claim(
+            update, bot_id=BOT, presented_secret="synthetic", configured_secret="synthetic",
+        )
+        verifier = runtime.enrollment.claim(claim).verification_code
+        body = {"session_id": "chat", "pairing_id": offer.json()["pairing_id"], "verification_code": verifier}
+        assert client.post(pairing + "/confirm", headers=BROWSER, json=body).json()["linked"] is True
+        assert client.post(pairing + "/confirm", headers=BROWSER, json=body).status_code == 409
+        links = client.get("/api/v1/telegram/links", params={"session_id": "chat"})
+        assert links.headers["cache-control"] == "no-store"
+        link, = links.json()["links"]
+        assert link["chat_id"] == 7 and link["active"]
+        revoke = {"session_id": "chat", "linked_session_id": link["session_id"], "chat_id": link["chat_id"],
+                  "incarnation_id": link["incarnation_id"], "link_id": link["link_id"]}
+        assert client.post("/api/v1/telegram/link/revoke", headers=BROWSER, json=revoke).json() == {"revoked": True}
+        assert not client.get("/api/v1/telegram/links", params={"session_id": "chat"}).json()["links"]
+    with database() as db:
+        assert db.query(TelegramEnrollment).count() == db.query(TelegramSessionLink).count() == 0

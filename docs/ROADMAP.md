@@ -909,8 +909,10 @@ the handled prefix as a SQL cursor and does not acknowledge a message
 that is still blocked by a busy session. It does not remove configured
 webhooks. A separate bounded delivery pass recovers completed replies
 from SQLite after restart and does not export running or pending-approval
-contents. Startup/lifecycle wiring, progress edits, approvals, group
-links, browser onboarding and live acceptance remain open. Keep turn and reply receipts at least as long as the
+contents. The [opt-in connector](architecture/TELEGRAM_CLIENT.md) runs
+these loops only after schema, bot identity and transport checks; owner
+HTTP endpoints support same-origin enrollment and revocation. Progress
+edits, approvals, group links, browser UI and live acceptance remain open. Keep turn and reply receipts at least as long as the
 24-hour Telegram update window. The active-turn
 guard is in-process; a multi-worker deployment needs a shared session
 writer fence before enabling this connector.

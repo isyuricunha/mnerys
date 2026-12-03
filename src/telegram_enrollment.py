@@ -24,6 +24,7 @@ from src.telegram_ingress import (
 
 
 _PAIRING_TTL = 300
+_MAX_ACTIVE_OFFERS_PER_OWNER = 8
 _ID_FORMAT = re.compile(r"[a-f0-9]{32}")
 _CONFIRM_FORMAT = re.compile(r"[A-Za-z0-9_-]{12}")
 
@@ -77,11 +78,12 @@ class SqlTelegramEnrollment:
         receipt = secrets.token_hex(16)
         with self._sessions.begin() as db:
             session = self._owner_session(db, owner_proof)
-            db.query(TelegramEnrollment).filter(
-                TelegramEnrollment.bot_id == self._bot,
-                TelegramEnrollment.owner == session.owner,
-                TelegramEnrollment.expires_at <= now,
-            ).delete(synchronize_session=False)
+            offers = db.query(TelegramEnrollment).filter(
+                TelegramEnrollment.bot_id == self._bot, TelegramEnrollment.owner == session.owner,
+            )
+            offers.filter(TelegramEnrollment.expires_at <= now).delete(synchronize_session=False)
+            if offers.count() >= _MAX_ACTIVE_OFFERS_PER_OWNER:
+                raise TelegramEnrollmentDenied("Too many active Telegram pairing requests")
             db.add(TelegramEnrollment(
                 id=receipt, bot_id=self._bot, owner=session.owner,
                 session_id=session.id, incarnation_id=session.incarnation_id,
@@ -176,6 +178,18 @@ class SqlTelegramEnrollment:
             if row is None or not self._current_link(db, row):
                 return None
             return TelegramBinding(row.owner, row.session_id, row.incarnation_id, row.linked_at, row.link_id)
+
+    def list_links(self, owner_proof: AdmittedSession) -> list[dict]:
+        with self._sessions() as db:
+            session = self._owner_session(db, owner_proof)
+            rows = db.query(TelegramSessionLink).filter(
+                TelegramSessionLink.bot_id == self._bot, TelegramSessionLink.owner == session.owner,
+                TelegramSessionLink.thread_key == 0, TelegramSessionLink.sender_id == TelegramSessionLink.chat_id,
+            ).order_by(TelegramSessionLink.chat_id).all()
+            return [{
+                "chat_id": row.chat_id, "session_id": row.session_id, "incarnation_id": row.incarnation_id,
+                "link_id": row.link_id, "active": self._current_link(db, row),
+            } for row in rows]
 
     def revoke(
         self, owner_proof: AdmittedSession, sender: int, *,

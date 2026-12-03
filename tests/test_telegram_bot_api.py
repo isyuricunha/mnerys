@@ -29,11 +29,11 @@ def test_send_and_edit_verify_exact_receipts_plain_text_and_scoped_reply():
     def post(path, payload):
         calls.append((path, json.loads(payload)))
         if path.endswith("/getMe"):
-            return _body({"ok": True, "result": {"id": 42, "is_bot": True}})
+            return _body({"ok": True, "result": {"id": 42, "is_bot": True, "username": "fixture_bot"}})
         return _message(thread=2)
 
     api = TelegramBotApi(TOKEN, transport=post)
-    api.verify_identity()
+    assert api.verify_identity() == "fixture_bot"
     receipt = api.send_text(CHAT, "<b>literal</b>", thread_id=2, reply_to=88)
     assert receipt == TelegramMessageReceipt(42, CHAT, 7, 2)
     assert api.edit_text(receipt, "Final text") == receipt

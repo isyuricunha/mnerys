@@ -35,11 +35,15 @@ class TelegramDeliveryUnknown(TelegramDeliveryError):
 class TelegramDeliveryRejected(TelegramDeliveryError):
     """Telegram explicitly rejected the requested operation."""
 
+    def __init__(self, message: str, *, status_code: int):
+        self.status_code = status_code
+        super().__init__(message)
+
 
 class TelegramRateLimited(TelegramDeliveryRejected):
     def __init__(self, retry_after: int):
         self.retry_after = retry_after
-        super().__init__("Telegram temporarily rate limited the request")
+        super().__init__("Telegram temporarily rate limited the request", status_code=429)
 
 
 @dataclass(frozen=True)
@@ -124,13 +128,25 @@ class TelegramBotApi:
             after = params.get("retry_after") if isinstance(params, dict) else None
             if status == 429 and type(after) is int and 1 <= after <= 86400:
                 raise TelegramRateLimited(after)
-            raise TelegramDeliveryRejected(f"Telegram rejected the request (HTTP {status})")
+            raise TelegramDeliveryRejected(f"Telegram rejected the request (HTTP {status})", status_code=status)
         raise TelegramDeliveryUnknown("Telegram did not confirm the operation")
 
-    def verify_identity(self) -> None:
+    def verify_identity(self) -> str:
         bot = self._request("getMe", {})
-        if type(bot.get("id")) is not int or bot["id"] != self.bot_id or bot.get("is_bot") is not True:
+        name = bot.get("username")
+        if (
+            type(bot.get("id")) is not int or bot["id"] != self.bot_id or bot.get("is_bot") is not True
+            or not isinstance(name, str) or re.fullmatch(r"[A-Za-z0-9_]{5,32}", name) is None
+        ):
             raise TelegramDeliveryUnknown("Telegram did not confirm the configured bot identity")
+        return name
+
+    def verify_polling_available(self) -> None:
+        webhook = self._request("getWebhookInfo", {}).get("url")
+        if not isinstance(webhook, str):
+            raise TelegramDeliveryUnknown("Telegram did not confirm the bot transport mode")
+        if webhook:
+            raise TelegramDeliveryRejected("Telegram polling requires a bot without a webhook", status_code=409)
 
     def get_updates(
         self, *, next_offset: int | None, limit: int = 4, wait_seconds: int = 15,

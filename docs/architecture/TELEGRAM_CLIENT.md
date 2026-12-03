@@ -1,0 +1,48 @@
+# Private Telegram client
+
+The connector is off by default. It supports one privately paired Telegram
+chat per route and uses the same Mnerys conversation as Web and CLI. It
+does not create a public webhook or open an inbound port. It is not a
+general bot for groups or unauthenticated callers.
+
+## Operator setup for dedicated staging
+
+- Use a [dedicated test bot](https://core.telegram.org/bots/features#testing-your-bot),
+  not a bot already used by another service. Supply
+  `MNERYS_TELEGRAM_BOT_TOKEN` as a deployment secret, never in Git or an
+  enrollment request.
+- Enable `MNERYS_TELEGRAM_ENABLED=1` only in an authenticated Mnerys
+  installation with a single Gateway process (`WEB_CONCURRENCY=1`).
+  Multi-process orchestration is not supported. Use the application's
+  normal database schema initialization. The connector checks its tables
+  and then verifies the actual bot identity before enabling enrollment.
+- The connector uses the [Telegram Bot API long polling](https://core.telegram.org/bots/api#getupdates).
+  It refuses a bot configured for webhooks and does not modify or remove
+  them. It stops receiving if Telegram reports a conflicting runner. Do
+  not activate this connector against an operational bot to test it.
+
+## Pairing and revocation
+
+Starting a pair requires an authenticated, same-origin Web request tied to
+a persisted conversation. Open the issued Telegram deep link privately,
+copy back the independent verification code, and confirm in the same
+Mnerys account and conversation within five minutes. A claimed but
+unconfirmed code does not create a link.
+
+The owner-only HTTP operations are under `/api/v1/telegram`:
+`POST /pairing/start`, `POST /pairing/confirm`, `GET /links`, and
+`POST /link/revoke`. They return no-store responses. A link includes a
+generation identifier, and revocation must specify the reviewed
+generation; it never takes over someone else's route.
+
+Linked messages become turns in the selected conversation. Only final
+assistant text goes back to Telegram; private profile configuration,
+automatic tool approval and intermediate tool/approval outputs are not
+sent. A saved reply and certain historical context may be visible to any
+client the owner has deliberately linked to the same conversation.
+Revoking the route stops future acceptance; it does not erase messages
+already sent or shared conversation records. A send with an ambiguous
+acknowledgement is not repeated automatically.
+
+The connector has isolated local HTTP/SQLite and synthetic Bot API
+coverage. PostgreSQL and the real bot round-trip remain acceptance steps.
