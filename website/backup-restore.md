@@ -81,6 +81,9 @@ time.
 Checks the compressed archive and its member paths without extracting them.
 This is not a restore rehearsal. Test restoration and application reads in
 an isolated directory before relying on the backup.
+The native SQLite acceptance test restores into a separate directory, starts
+Mnerys there, and verifies that the same account and CLI can read saved
+onboarding state. It does not validate optional external stores.
 
 ### `restore PATH --yes --writer-stopped`
 

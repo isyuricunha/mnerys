@@ -411,3 +411,161 @@ def test_live_installed_cli_opens_the_same_saved_turn_on_web(live_env):
     assert _cli(live_env, "turns", "status", turn, "--json").stdout == summary
     assert httpx.get(link, headers={"Cookie": "odysseus_session=other-cookie"}).status_code == 404
     assert httpx.get(link, headers={"Authorization": "Bearer test-token"}).status_code == 401
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Fixture uses POSIX process-group cleanup")
+def test_installed_cli_serves_fresh_native_app_and_reconnects_after_restart(live_env, tmp_path):
+    from contextlib import contextmanager, suppress
+    import json
+
+    import httpx
+
+    data = tmp_path / "data"
+    home = tmp_path / "home"
+    home.mkdir()
+    sandbox = tmp_path / "loopback-only"
+    sandbox.mkdir()
+    (sandbox / "sitecustomize.py").write_text("""
+import ipaddress
+import socket
+
+def allowed(host):
+    if host in (None, 'localhost'):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except (TypeError, ValueError):
+        return False
+
+def guard_address(fn):
+    def checked(self, address):
+        if not isinstance(address, tuple) or not allowed(address[0]):
+            raise OSError('Native acceptance allows only loopback network connections')
+        return fn(self, address)
+    return checked
+
+socket.socket.connect = guard_address(socket.socket.connect)
+socket.socket.connect_ex = guard_address(socket.socket.connect_ex)
+resolve = socket.getaddrinfo
+
+def checked_resolve(host, *args, **kwargs):
+    if not allowed(host):
+        raise OSError('Native acceptance disables external DNS')
+    return resolve(host, *args, **kwargs)
+
+socket.getaddrinfo = checked_resolve
+""", encoding="utf-8")
+    port = _free_port()
+    endpoint = f"http://127.0.0.1:{port}"
+    env = {
+        "PATH": os.environ.get("PATH", os.defpath), **_profile_env(tmp_path),
+        "AUTH_ENABLED": "true", "LOCALHOST_BYPASS": "false", "SECURE_COOKIES": "false",
+        "MNERYS_APP_DIR": str(REPO), "MNERYS_APP_PYTHON": sys.executable,
+        "PYTHONPATH": os.pathsep.join((str(sandbox), str(REPO))),
+        "DATABASE_URL": f"sqlite:///{data / 'app.db'}",
+        "ODYSSEUS_DATA_DIR": str(data), "ODYSSEUS_INPROCESS_TASKS": "0",
+        "ODYSSEUS_DISABLE_MCP": "1", "ODYSSEUS_STARTUP_WARMUPS": "0",
+        "PYTHON_DOTENV_DISABLED": "1", "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
+        "CHROMADB_HOST": "127.0.0.1", "CHROMADB_PORT": "9", "CHROMADB_CONNECT_TIMEOUT": "0.01",
+    }
+
+    @contextmanager
+    def server(data_root=data):
+        log = tmp_path / (data_root.name + "-server.log")
+        runtime = {**env, "ODYSSEUS_DATA_DIR": str(data_root),
+                   "DATABASE_URL": f"sqlite:///{data_root / 'app.db'}"}
+        with log.open("w", encoding="utf-8") as output:
+            process = subprocess.Popen(
+                [live_env["entry"], "serve", "--host", "127.0.0.1", "--port", str(port)],
+                cwd=tmp_path, env=runtime, stdout=output, stderr=subprocess.STDOUT, start_new_session=True,
+            )
+        try:
+            deadline = time.monotonic() + 35
+            while process.poll() is None and time.monotonic() < deadline:
+                try:
+                    with httpx.Client(trust_env=False, timeout=1) as probe:
+                        if probe.get(endpoint + "/api/health").status_code == 200:
+                            break
+                except httpx.TransportError:
+                    pass
+                time.sleep(0.2)
+            else:
+                pytest.fail("Native app did not become healthy in the isolated fixture")
+            yield
+        finally:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGTERM)
+            try:
+                process.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=4)
+            # The installed CLI is the parent of uvicorn. Wait for the actual
+            # listener to release the port, not just for the CLI to exit,
+            # before reusing the same saved Gateway URL for the restart.
+            shutdown = time.monotonic() + 10
+            while time.monotonic() < shutdown:
+                with socket.socket() as check:
+                    check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    try:
+                        check.bind(("127.0.0.1", port))
+                        break
+                    except OSError:
+                        time.sleep(0.1)
+            else:
+                pytest.fail("The isolated native listener did not shut down")
+
+    def cli(*args, secret=None):
+        result = subprocess.run(
+            [live_env["entry"], *args], cwd=tmp_path, env=env,
+            input=secret + "\n" if secret else None, capture_output=True, text=True, timeout=15,
+        )
+        if secret and secret in result.stdout + result.stderr:
+            pytest.fail("The installed CLI exposed the fixture credential")
+        assert result.returncode == 0, f"The installed CLI rejected {args[0]}"
+        return result.stdout
+
+    account = {"username": "native-owner-fixture", "password": "Fixture-Password-17!"}
+    browser_headers = {"Origin": endpoint, "Sec-Fetch-Site": "same-origin"}
+    checklist = "/api/v1/onboarding"
+    with server():
+        with httpx.Client(base_url=endpoint, headers=browser_headers, trust_env=False, timeout=8) as browser:
+            assert browser.get(checklist).status_code == 401
+            assert browser.post("/api/auth/setup", json=account).status_code == 200
+            assert browser.post("/api/auth/login", json=account).status_code == 200
+            credentials = browser.post("/api/tokens", data={"name": "native acceptance", "profile": "chat"})
+            assert credentials.status_code == 200
+            scope_names = credentials.json()["scopes"]
+            assert scope_names == ["chat"]
+            token = credentials.json()["token"]
+            assert "verified" in cli("connect", "--endpoint", endpoint, "--token-stdin", "--verify", secret=token)
+            assert json.loads(cli("models", "list", "--json")) == []  # No provider is configured.
+            progress = json.loads(cli("onboarding", "resume", "--json"))
+            assert progress["status"] == "in_progress" and browser.get(checklist).json() == progress
+
+    with server():
+        with httpx.Client(base_url=endpoint, headers=browser_headers, trust_env=False, timeout=8) as browser:
+            assert browser.post("/api/auth/login", json=account).status_code == 200
+            loaded = json.loads(cli("onboarding", "--json"))
+            assert loaded == browser.get(checklist).json() == progress
+
+    archive = tmp_path / "native-backup.tar.gz"
+    restored = tmp_path / "restored-data"
+    backup_entry = REPO / "scripts" / "odysseus-backup"
+    for target, arguments in (
+        (data, ("snapshot", "--out", str(archive))),
+        (restored, ("restore", str(archive), "--yes", "--writer-stopped")),
+    ):
+        result = subprocess.run(
+            [sys.executable, str(backup_entry), *arguments], cwd=tmp_path,
+            env={**env, "ODYSSEUS_DATA_DIR": str(target), "DATABASE_URL": f"sqlite:///{target / 'app.db'}"},
+            capture_output=True, text=True, timeout=15,
+        )
+        assert result.returncode == 0, f"Native fixture {arguments[0]} failed"
+    assert archive.is_file() and (data / "app.db").exists() and (restored / "app.db").exists()
+
+    with server(restored):
+        with httpx.Client(base_url=endpoint, headers=browser_headers, trust_env=False, timeout=8) as browser:
+            assert browser.post("/api/auth/login", json=account).status_code == 200
+            assert json.loads(cli("onboarding", "--json")) == browser.get(checklist).json() == progress
