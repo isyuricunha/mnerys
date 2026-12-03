@@ -254,3 +254,131 @@ def test_backup_binary_moves_between_custom_data_directories(tmp_path):
     invoke(target, "restore", str(archive), "--yes", "--writer-stopped")
     assert (target / "settings.json").read_text() == '{"mode": "fixture"}'
     assert (source / "settings.json").read_text() == '{"mode": "fixture"}'
+
+
+def test_snapshot_round_trips_committed_wal_without_copying_sidecars(tmp_path):
+    import sqlite3
+
+    source = tmp_path / "source-data"
+    target = tmp_path / "restored-data"
+    source.mkdir()
+    archive = tmp_path / "snapshot.tgz"
+    script = Path(__file__).resolve().parents[1] / "scripts" / "odysseus-backup"
+
+    def invoke(data, *args):
+        result = subprocess.run([sys.executable, str(script), *args], cwd=tmp_path,
+                                env={**os.environ, "ODYSSEUS_DATA_DIR": str(data)},
+                                capture_output=True, text=True, timeout=20)
+        assert result.returncode == 0, result.stderr
+
+    live = sqlite3.connect(source / "app.db")
+    try:
+        live.execute("PRAGMA journal_mode=WAL")
+        live.execute("CREATE TABLE fixture (value TEXT)")
+        live.execute("INSERT INTO fixture VALUES ('committed')")
+        live.commit()
+        live.execute("BEGIN IMMEDIATE")
+        live.execute("INSERT INTO fixture VALUES ('in flight')")
+        assert (source / "app.db-wal").is_file()
+        invoke(source, "snapshot", "--out", str(archive))
+        with tarfile.open(archive, "r:gz") as tar:
+            assert tar.getnames() == ["data/app.db"]
+        invoke(target, "restore", str(archive), "--yes", "--writer-stopped")
+        with sqlite3.connect(target / "app.db") as restored:
+            assert restored.execute("PRAGMA quick_check").fetchone() == ("ok",)
+            assert restored.execute("SELECT value FROM fixture").fetchall() == [("committed",)]
+        assert live.execute("SELECT value FROM fixture").fetchall() == [("committed",), ("in flight",)]
+    finally:
+        live.close()
+
+
+def test_corrupt_native_database_does_not_replace_last_good_snapshot(tmp_path):
+    source = tmp_path / "source-data"
+    source.mkdir()
+    (source / "app.db").write_bytes(b"Unusable database fixture.")
+    archive = tmp_path / "snapshot.tgz"
+    archive.write_bytes(b"previous verified archive fixture")
+    script = Path(__file__).resolve().parents[1] / "scripts" / "odysseus-backup"
+    result = subprocess.run([sys.executable, str(script), "snapshot", "--out", str(archive)], cwd=tmp_path,
+                            env={**os.environ, "ODYSSEUS_DATA_DIR": str(source)},
+                            capture_output=True, text=True, timeout=20)
+    assert result.returncode != 0
+    assert archive.read_bytes() == b"previous verified archive fixture"
+    assert not list(tmp_path.glob(".snapshot.tgz.*.partial"))
+
+
+def test_verify_checks_gzip_trailer_and_failed_restore_keeps_old_database(tmp_path, monkeypatch):
+    backup = _load_backup_cli()
+    repo = tmp_path / "repo"
+    data = repo / "data"
+    data.mkdir(parents=True)
+    (data / "existing.txt").write_text("keep")
+    _patch_repo(backup, monkeypatch, repo)
+    archive = tmp_path / "fixture.tgz"
+    with tarfile.open(archive, "w:gz") as tar:
+        content = b"Valid member contents"
+        member = tarfile.TarInfo("data/document.txt")
+        member.size = len(content)
+        tar.addfile(member, io.BytesIO(content))
+    original = archive.read_bytes()
+    archive.write_bytes(original[:-8] + bytes([original[-8] ^ 1]) + original[-7:])
+    with pytest.raises(SystemExit):
+        backup.cmd_verify(_verify_args(archive))
+    with pytest.raises(SystemExit):
+        backup.cmd_restore(_restore_args(archive))
+    assert (data / "existing.txt").read_text() == "keep"
+    assert not (data / "document.txt").exists()
+
+
+def test_real_snapshot_uses_private_file_and_round_trips_hardlinked_content(tmp_path):
+    import stat
+
+    source = tmp_path / "source-data"
+    target = tmp_path / "restored-data"
+    source.mkdir()
+    (source / "plain.db").write_text("This upload is not SQLite.")
+    try:
+        os.link(source / "plain.db", source / "copy.db")
+    except OSError:
+        pytest.skip("Hard links are unavailable on this test filesystem")
+    archive = tmp_path / "snapshot.tgz"
+    script = Path(__file__).resolve().parents[1] / "scripts" / "odysseus-backup"
+
+    def invoke(data, *args):
+        result = subprocess.run([sys.executable, str(script), *args], cwd=tmp_path,
+                                env={**os.environ, "ODYSSEUS_DATA_DIR": str(data)},
+                                capture_output=True, text=True, timeout=20)
+        assert result.returncode == 0, result.stderr
+
+    invoke(source, "snapshot", "--out", str(archive))
+    if os.name == "posix":
+        assert stat.S_IMODE(archive.stat().st_mode) == 0o600
+    invoke(target, "verify", str(archive))
+    invoke(target, "restore", str(archive), "--yes", "--writer-stopped")
+    assert (target / "plain.db").read_text() == (target / "copy.db").read_text() == "This upload is not SQLite."
+
+
+def test_partial_archive_write_does_not_replace_previous_archive(tmp_path, monkeypatch):
+    backup = _load_backup_cli()
+    repo = tmp_path / "repo"
+    data = repo / "data"
+    data.mkdir(parents=True)
+    (data / "first.txt").write_text("first")
+    (data / "second.txt").write_text("second")
+    _patch_repo(backup, monkeypatch, repo)
+    archive = tmp_path / "stable.tgz"
+    archive.write_bytes(b"previous archive")
+    add = backup.tarfile.TarFile.addfile
+
+    def fail_writing_second(tar, item, contents=None):
+        if item.name == "data/second.txt":
+            raise OSError("isolated archive write failure")
+        return add(tar, item, contents)
+
+    monkeypatch.setattr(backup.tarfile.TarFile, "addfile", fail_writing_second)
+    with pytest.raises(SystemExit):
+        backup.cmd_snapshot(SimpleNamespace(
+            out=str(archive), include_research=False, include_attachments=False, pretty=False,
+        ))
+    assert archive.read_bytes() == b"previous archive"
+    assert not list(tmp_path.glob(".stable.tgz.*.partial"))

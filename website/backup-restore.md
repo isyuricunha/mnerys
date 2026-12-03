@@ -46,7 +46,12 @@ Every command prints a JSON result. Add `--pretty` for indented output.
 
 ### `snapshot`
 
-Writes a `tar.gz` of `data/` to `backups/<timestamp>.tar.gz`.
+Writes a private `tar.gz` of the configured application data directory
+to `backups/<timestamp>.tar.gz`. A failed snapshot leaves the previous
+archive untouched. SQLite databases are copied with SQLite's backup API
+and checked for integrity; active journal files are not included in those
+copies. Ordinary files and different stores are not captured at one instant.
+Stop all writers first if you need a coordinated snapshot across them.
 
 | Flag | Effect |
 | --- | --- |
@@ -73,9 +78,9 @@ time.
 
 ### `verify PATH`
 
-Opens the tarball read-only and walks every member to confirm it is intact and
-safe to restore. Nothing is extracted. Use this before relying on an old backup
-or after copying one across machines.
+Checks the compressed archive and its member paths without extracting them.
+This is not a restore rehearsal. Test restoration and application reads in
+an isolated directory before relying on the backup.
 
 ### `restore PATH --yes --writer-stopped`
 
@@ -89,7 +94,8 @@ not restore an external PostgreSQL database.
 > for a directory at a time.
 
 Files are extracted into a private staging directory beside the target
-before the old data is moved. If extraction fails, the current directory
+before the old data is moved. Restored SQLite files undergo an integrity
+check in staging. If extraction or validation fails, the current directory
 is unchanged. On success, the command reports the previous data directory
 it retained. If the replacement rename fails, it attempts to put the
 previous directory back. Keep the retained path until application-level

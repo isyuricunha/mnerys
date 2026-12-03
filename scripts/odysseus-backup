@@ -5,7 +5,8 @@ Backs up everything the app keeps under `data/`: the SQLite DB, the
 Fernet key, JSON state files, RAG indexes, personal docs, attachments,
 WhatsApp session, etc. Output is a gzip tarball — composable with cron
 + scp + s3cmd. The backup uses `sqlite3 .backup` for the DB so the
-app can keep running during the snapshot.
+app can keep writing each individual SQLite database during its native
+snapshot. Stop writers if you need one coordinated point across stores.
 
     odysseus-backup snapshot                       # → backups/YYYY-MM-DD-HHMMSS.tar.gz
     odysseus-backup snapshot --out /mnt/nas/x.tgz
@@ -25,10 +26,15 @@ from cli import quiet_logs, emit, fail, run, REPO_ROOT as _REPO_ROOT
 quiet_logs()
 
 import argparse
+from contextlib import closing, contextmanager
+import gzip
 import shutil
 import sqlite3
+import stat
 import tarfile
 import tempfile
+import time
+import zlib
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
@@ -37,29 +43,54 @@ from src.constants import DATA_DIR
 _DATA_DIR = Path(DATA_DIR).expanduser()
 _BACKUP_DIR = _REPO_ROOT / "backups"
 
-# Stuff inside data/ that we explicitly skip — anything we can re-derive
-# from the SQLite DB + JSON state. Keeps the tarball small.
-_SKIP_PATTERNS = {
-    "mail-attachments",     # cached IMAP attachment extractions
-    "deep_research",        # research runs are large; back up explicitly via --include-research
-    "personal_uploads",     # uploaded files; usually wanted, included by default actually
+_SQLITE_SUFFIXES = {".db", ".sqlite", ".sqlite3"}
+_NATIVE_SQLITE = {
+    Path("app.db"), Path("scheduled_emails.db"), Path("email_cache.db"),
+    Path("chroma/chroma.sqlite3"),
 }
+_SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
+
+
+def _is_sqlite_file(path: Path, relative: Path) -> bool:
+    if relative in _NATIVE_SQLITE:
+        return True
+    if path.suffix.lower() not in _SQLITE_SUFFIXES:
+        return False
+    # Uploads and ordinary assets can have a .db suffix but a different
+    # format. Only known native databases or SQLite headers select backup.
+    with path.open("rb") as source:
+        return source.read(16) == b"SQLite format 3\0"
+
+
+def _sqlite_read_only(path: Path):
+    return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+
+
+def _check_sqlite(connection) -> None:
+    if connection.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+        raise sqlite3.DatabaseError("SQLite integrity check failed")
 
 
 def _sqlite_safe_copy(src: Path, dst: Path) -> None:
-    """Use SQLite's `.backup` API instead of a file copy so a write
-    in-flight doesn't corrupt the snapshot. Falls back to plain copy
-    if the file isn't a SQLite DB."""
-    try:
-        src_conn = sqlite3.connect(str(src))
-        dst_conn = sqlite3.connect(str(dst))
-        with dst_conn:
-            src_conn.backup(dst_conn)
-        src_conn.close()
-        dst_conn.close()
-    except Exception:
-        # Not a SQLite DB or backup unsupported — fall back.
-        dst.write_bytes(src.read_bytes())
+    """Capture a committed, self-contained SQLite snapshot or fail closed."""
+    busy_since = None
+
+    def guard(status, _left, _total):
+        nonlocal busy_since
+        if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            now = time.monotonic()
+            if busy_since is None:
+                busy_since = now
+            elif now - busy_since >= 5:
+                raise sqlite3.OperationalError("SQLite database stayed busy during snapshot")
+        else:
+            busy_since = None
+
+    with closing(_sqlite_read_only(src)) as source, closing(sqlite3.connect(dst)) as target:
+        source.backup(target, pages=256, progress=guard, sleep=0.05)
+        if target.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
+            raise sqlite3.DatabaseError("SQLite snapshot could not be made self-contained")
+        _check_sqlite(target)
 
 
 def _checked_data_path() -> Path:
@@ -83,12 +114,19 @@ def _reject_output_inside_data(out_path: Path) -> None:
     fail("backup output path must be outside data/")
 
 
-def cmd_snapshot(args):
-    """Write a tar.gz of the entire data/ directory.
+def _open_regular_snapshot_source(path, flags):
+    fd = os.open(path, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("snapshot source is no longer a regular file")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
 
-    SQLite databases are dumped via .backup() into a temp file before
-    being added to the tar, so a running web app can't corrupt the
-    snapshot. Everything else is copied as-is."""
+
+def cmd_snapshot(args):
+    """Publish a private archive only after all database and file copies succeed."""
     data = _checked_data_path()
     if not data.is_dir():
         fail(f"no data dir at {data}")
@@ -97,40 +135,53 @@ def cmd_snapshot(args):
     )
     _reject_output_inside_data(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    total_bytes = files_added = 0
+    try:
+        selected = {}
+        for file in sorted(data.rglob("*")):
+            if file.is_symlink() or not file.is_file():
+                continue
+            relative = file.relative_to(data)
+            if not args.include_research and "deep_research" in relative.parts:
+                continue
+            if not args.include_attachments and "mail-attachments" in relative.parts:
+                continue
+            selected[relative] = file
 
-    sqlite_dbs = [p for p in data.rglob("*.db") if p.is_file() and not p.is_symlink()]
-    files_added = 0
-    total_bytes = 0
+        databases = {rel for rel, file in selected.items() if _is_sqlite_file(file, rel)}
+        sidecars = {rel.with_name(rel.name + suffix) for rel in databases for suffix in _SQLITE_SIDECARS}
+        with tempfile.TemporaryDirectory(prefix="mnerys-snapshot-") as stage:
+            staged = Path(stage)
+            for relative in sorted(databases):
+                dest = staged / relative
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                _sqlite_safe_copy(selected[relative], dest)
 
-    with tempfile.TemporaryDirectory() as tmp_str:
-        tmp = Path(tmp_str)
-        # Snapshot SQLite DBs to the temp dir first.
-        db_map: dict[Path, Path] = {}
-        for db in sqlite_dbs:
-            rel = db.relative_to(data)
-            staged = tmp / rel
-            staged.parent.mkdir(parents=True, exist_ok=True)
-            _sqlite_safe_copy(db, staged)
-            db_map[db] = staged
-
-        with tarfile.open(out_path, "w:gz") as tar:
-            for p in sorted(data.rglob("*")):
-                if not p.is_file() or p.is_symlink():
-                    continue
-                rel = Path("data") / p.relative_to(data)
-                # Skip user-asked-to-skip categories
-                if not args.include_research and "deep_research" in rel.parts:
-                    continue
-                if not args.include_attachments and "mail-attachments" in rel.parts:
-                    continue
-                # Substitute SQLite snapshots for the live files
-                source = db_map.get(p, p)
-                tar.add(source, arcname=str(rel))
-                files_added += 1
-                try:
-                    total_bytes += source.stat().st_size
-                except Exception:
-                    pass
+            with tempfile.NamedTemporaryFile(
+                prefix=f".{out_path.name}.", suffix=".partial", dir=out_path.parent, delete=False,
+            ) as partial:
+                temporary = Path(partial.name)
+            with tarfile.open(temporary, "w:gz", dereference=True) as tar:
+                for relative, file in selected.items():
+                    if relative in sidecars:
+                        continue
+                    source = staged / relative if relative in databases else file
+                    with open(source, "rb", opener=_open_regular_snapshot_source) as contents:
+                        item = tar.gettarinfo(fileobj=contents, arcname=(Path("data") / relative).as_posix())
+                        tar.addfile(item, contents)
+                    total_bytes += item.size
+                    files_added += 1
+            if not files_added:
+                fail("there are no application files to back up")
+            with temporary.open("rb+") as saved:
+                os.fsync(saved.fileno())
+            os.replace(temporary, out_path)
+    except (OSError, sqlite3.Error, tarfile.TarError) as exc:
+        fail(f"snapshot failed; previous archive unchanged: {exc}")
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
     emit({
         "ok": True,
@@ -176,6 +227,16 @@ def _backup_entry(p):
     }
 
 
+@contextmanager
+def _read_complete_archive(path: Path):
+    """Read tar members and force gzip checksum/trailer verification."""
+    with gzip.open(path, "rb") as compressed:
+        with tarfile.open(fileobj=compressed, mode="r:") as tar:
+            yield tar
+        while compressed.read(1024 * 1024):
+            pass
+
+
 def cmd_verify(args):
     """Open the tarball read-only and walk its members — confirms
     integrity without extracting anything."""
@@ -183,10 +244,10 @@ def cmd_verify(args):
     if not path.exists():
         fail(f"no file at {path}")
     try:
-        with tarfile.open(path, "r:gz") as tar:
+        with _read_complete_archive(path) as tar:
             members = tar.getmembers()
             _validate_restore_members(members)
-    except (tarfile.TarError, OSError) as e:
+    except (tarfile.TarError, OSError, EOFError, zlib.error) as e:
         fail(f"tarball is corrupt: {e}")
     emit({
         "ok": True,
@@ -249,11 +310,15 @@ def cmd_restore(args):
         staged_data = staged_root / "data"
         staged_data.mkdir(mode=0o700)
         try:
-            with tarfile.open(path, "r:gz") as tar:
+            with _read_complete_archive(path) as tar:
                 members = tar.getmembers()
                 _validate_restore_members(members)
                 _extract_restore_members(tar, members, staged_root)
-        except (tarfile.TarError, OSError) as exc:
+            for file in staged_data.rglob("*"):
+                if file.is_file() and _is_sqlite_file(file, file.relative_to(staged_data)):
+                    with closing(_sqlite_read_only(file)) as connection:
+                        _check_sqlite(connection)
+        except (tarfile.TarError, OSError, sqlite3.Error, EOFError, zlib.error) as exc:
             fail(f"could not stage restore; current data is unchanged: {exc}")
 
         # Stage and live data share a filesystem. Keep the old state until
