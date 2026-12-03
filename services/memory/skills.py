@@ -849,13 +849,10 @@ class SkillsManager:
         out = []
         for s in self.load(owner=owner):
             status = s.get("status")
-            # Published + None (pre-status legacy) always included.
-            # Drafts only if the teacher wrote them.
+            # Pre-status records retain legacy handling; no draft enters
+            # the model-facing index solely because a teacher authored it.
             if status not in ("published", None):
-                if status == "draft" and s.get("source") == "teacher-escalation":
-                    pass  # let it through
-                else:
-                    continue
+                continue
             # A stale published record must not remain injectable after an
             # audit has recorded a failure. Inconclusive is not a failure.
             audit_verdict = str(s.get("audit_verdict") or "").lower()

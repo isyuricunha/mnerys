@@ -788,7 +788,7 @@ inventory but remain excluded from offered schemas. Prior projections stay
 detached and stale tool bindings cannot execute against the changed catalog.
 Skills now preserve origin, tie audit
 results to the tested revision, and support owner-only Markdown history and
-draft restore through the local API and Web panel. These checks do not
+draft restore through the local API and Web panel. When the owner turns off\nautomatic skill approval, model-authored revisions remain drafts until the\nowner publishes them in Web Skills. Tool and delegated requests cannot\nsubstitute for that review, and teacher drafts stay outside the prompt\nindex. These checks do not
 establish hosted rollout, cross-client learning acceptance, or provider-side
 prompt-cache behavior. See [tool and skill contracts](architecture/M5_2_TOOL_REGISTRY.md).
 
