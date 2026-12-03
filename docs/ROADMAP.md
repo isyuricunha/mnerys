@@ -977,6 +977,10 @@ settings remain stable across restart and backend changes.
 
 #### M5.9 — Workflows, integrations and autonomy
 
+The existing scheduler preserves the absolute instant of one-time
+schedules with explicit offsets on creation and edit. Legacy timestamps
+without an offset still mean UTC; this does not migrate old task rows.
+
 - Deliver shared workflow definitions, scheduled/conditional jobs,
   long-running resumable tasks, notifications, MCP-powered integrations
   and slash commands using the existing Gateway auth, admission and

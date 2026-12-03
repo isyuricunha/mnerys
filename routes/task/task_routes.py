@@ -20,10 +20,19 @@ from src.task_action_policy import (
     is_admin_only_task_action,
     owner_has_admin_task_privileges,
 )
-from src.task_scheduler import compute_next_run, HOUSEKEEPING_DEFAULTS
+from src.task_scheduler import compute_next_run, task_utc_instant, HOUSEKEEPING_DEFAULTS
 from routes.prefs_routes import _load_for_user, _save_for_user
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_scheduled_instant(value: str) -> datetime:
+    """Preserve explicit offsets and the existing naive-UTC API contract."""
+    raw = value[:-1] + "+00:00" if value.endswith("Z") else value
+    try:
+        return task_utc_instant(datetime.fromisoformat(raw))
+    except (ValueError, OverflowError):
+        raise HTTPException(400, "Invalid scheduled_date format") from None
 
 
 def _seal_request_task_authority(request, prompt, task_type, action, owner):
@@ -501,10 +510,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         sched_date = None
         if req.trigger_type == "schedule":
             if req.schedule == "once" and req.scheduled_date:
-                try:
-                    sched_date = datetime.fromisoformat(req.scheduled_date.replace("Z", "+00:00")).replace(tzinfo=None)
-                except ValueError:
-                    raise HTTPException(400, "Invalid scheduled_date format")
+                sched_date = _parse_scheduled_instant(req.scheduled_date)
             next_run = compute_next_run(
                 req.schedule, req.scheduled_time,
                 req.scheduled_day, sched_date,
@@ -807,12 +813,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 task.scheduled_day = req.scheduled_day
                 schedule_changed = True
             if req.scheduled_date is not None:
-                try:
-                    task.scheduled_date = datetime.fromisoformat(
-                        req.scheduled_date.replace("Z", "+00:00")
-                    ).replace(tzinfo=None)
-                except ValueError:
-                    raise HTTPException(400, "Invalid scheduled_date format")
+                task.scheduled_date = _parse_scheduled_instant(req.scheduled_date)
                 schedule_changed = True
 
             if req.cron_expression is not None:

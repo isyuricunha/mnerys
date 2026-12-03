@@ -123,6 +123,11 @@ async def _cached(key: Tuple, ttl: float, fetch: Callable[[], Awaitable[Any]]) -
             _shared_cache_pending.pop(key, None)
 
 
+def task_utc_instant(value: datetime) -> datetime:
+    """Convert an offset-aware timestamp; naive values retain legacy UTC."""
+    return value if value.utcoffset() is None else value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
 def compute_next_run(schedule: str, scheduled_time: str,
                      scheduled_day: int = None,
                      scheduled_date: datetime = None,
@@ -149,21 +154,13 @@ def compute_next_run(schedule: str, scheduled_time: str,
         except Exception:
             tz = None
 
-    # "now" used for comparisons. When tz is set we work entirely in local tz
-    # and convert to UTC at the end. Otherwise we use naive UTC (legacy).
-    if tz is not None:
-        now_utc = after or _utcnow()
-        if now_utc.tzinfo is None:
-            now_utc = now_utc.replace(tzinfo=timezone.utc)
-        now = now_utc.astimezone(tz)
-    else:
-        now = after or _utcnow()
+    instant = task_utc_instant(after or _utcnow())
+    if schedule == "once":
+        due = task_utc_instant(scheduled_date) if scheduled_date is not None else None
+        return due if due is not None and due > instant else None
 
-    def _to_utc_naive(dt: datetime) -> datetime:
-        """Convert a tz-aware datetime to naive UTC for DB storage."""
-        if dt.tzinfo is None:
-            return dt
-        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    # Recurrence is expressed in wall time when an IANA zone was provided.
+    now = instant.replace(tzinfo=timezone.utc).astimezone(tz) if tz is not None else instant
 
     if schedule == "cron" and cron_expression:
         try:
@@ -172,15 +169,10 @@ def compute_next_run(schedule: str, scheduled_time: str,
             nxt = cron.get_next(datetime)
             if tz is not None and nxt.tzinfo is None:
                 nxt = nxt.replace(tzinfo=tz)
-            return _to_utc_naive(nxt) if tz is not None else nxt
+            return task_utc_instant(nxt)
         except Exception as e:
             logger.warning(f"Invalid cron expression '{cron_expression}': {e}")
             return None
-
-    if schedule == "once":
-        if scheduled_date and scheduled_date > (_to_utc_naive(now) if tz is not None else now):
-            return scheduled_date
-        return None
 
     if not scheduled_time:
         return None
@@ -202,7 +194,7 @@ def compute_next_run(schedule: str, scheduled_time: str,
         candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
         if candidate <= now:
             candidate += timedelta(days=1)
-        return _to_utc_naive(candidate) if tz is not None else candidate
+        return task_utc_instant(candidate)
 
     if schedule == "weekly":
         day = scheduled_day if scheduled_day is not None else 0  # 0=Monday
@@ -211,7 +203,7 @@ def compute_next_run(schedule: str, scheduled_time: str,
         if days_ahead < 0 or (days_ahead == 0 and candidate <= now):
             days_ahead += 7
         candidate += timedelta(days=days_ahead)
-        return _to_utc_naive(candidate) if tz is not None else candidate
+        return task_utc_instant(candidate)
 
     if schedule == "monthly":
         day = scheduled_day if scheduled_day is not None else 1
@@ -238,7 +230,7 @@ def compute_next_run(schedule: str, scheduled_time: str,
                 else:
                     last = next_month.replace(month=next_month.month + 1, day=1) - timedelta(days=1)
                 candidate = last.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        return _to_utc_naive(candidate) if tz is not None else candidate
+        return task_utc_instant(candidate)
 
     return None
 
