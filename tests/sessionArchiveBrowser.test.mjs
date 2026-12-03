@@ -50,19 +50,28 @@ test('restoring archived chats reports rejected items and uses the actual route 
     const card = page.locator('#lib-grid .memory-item').filter({
       hasText: 'Fallback archive fixture',
     });
-    const restore = page.locator('.session-dropdown-menu.archive-dd').getByText('Restore', { exact: true });
+    const menu = page.getByRole('group', { name: 'Conversation actions' });
+    const restore = menu.getByRole('button', { name: 'Restore' });
+    const actions = card.getByRole('button', { name: 'Actions' });
     const fallbackPath = base + '/api/session/' + ids['Fallback archive fixture'] + '/unarchive';
     await page.route(fallbackPath, route => route.fulfill({ json: { status: 'archived' } }), { times: 1 });
-    await card.locator('.archive-menu-btn').click();
-    await restore.click();
+    await actions.press('Enter');
+    await restore.waitFor();
+    assert.equal(await restore.evaluate(el => el === document.activeElement), true);
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'detached' });
+    assert.equal(await actions.evaluate(el => el === document.activeElement), true);
+    await actions.press('Enter');
+    await page.keyboard.press('Enter');
     await page.locator('#toast').getByText('0 restored; 1 not confirmed', { exact: false }).waitFor();
     await card.waitFor();
     const [receipt] = await Promise.all([
       page.waitForResponse(response => response.url() === fallbackPath
         && response.request().method() === 'POST'),
       (async () => {
-        await card.locator('.archive-menu-btn').click();
-        await restore.click();
+        await actions.press('Enter');
+        await restore.waitFor();
+        await page.keyboard.press('Enter');
       })(),
     ]);
     assert.equal((await receipt.json()).status, 'unarchived');

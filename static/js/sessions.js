@@ -11,7 +11,7 @@ import { initModelPicker, updateModelPicker } from './modelPicker.js?v=20260909r
 import themeModule from './theme.js?v=20260911organsrain1';
 import spinnerModule from './spinner.js';
 import { actionMenuRank, orderActionMenuItems, SELECT_MENU_ICON } from './actionMenuOrder.js';
-import { registerEscapeLayer, bindMenuDismiss } from './escMenuStack.js';
+import { registerEscapeLayer, bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
 
 const API_BASE = window.location.origin;
 
@@ -3307,14 +3307,21 @@ function _initDropdownDismiss() {
  */
 function _showDropdown(anchorEl, items) {
   // Close any open archive dropdown
-  document.querySelectorAll('.session-dropdown-menu.archive-dd').forEach(d => d.remove());
+  const open = [...document.querySelectorAll('.session-dropdown-menu.archive-dd')];
+  const toggledClosed = open.some(menu => menu._archiveAnchor === anchorEl);
+  open.forEach(dismissOrRemove);
+  if (toggledClosed) return () => {};
 
   const dd = document.createElement('div');
   dd.className = 'dropdown session-dropdown-menu archive-dd';
+  dd._archiveAnchor = anchorEl;
+  dd.setAttribute('role', 'group');
+  dd.setAttribute('aria-label', 'Conversation actions');
   for (const item of items) {
-    const row = document.createElement('div');
+    const row = document.createElement('button');
+    row.type = 'button';
     row.className = 'dropdown-item-compact' + (item.danger ? ' dropdown-item-danger' : '');
-    row.innerHTML = '<span>' + item.label + '</span>';
+    row.textContent = item.label;
     row.addEventListener('click', (e) => {
       e.stopPropagation();
       close();
@@ -3337,12 +3344,14 @@ function _showDropdown(anchorEl, items) {
     dd.style.top = (rect.bottom + 4) + 'px';
   }
 
-  const close = () => {
-    unregister();
-    unregister = () => {};
+  anchorEl.setAttribute('aria-expanded', 'true');
+  const close = bindMenuDismiss(dd, () => {
+    const hasMenuFocus = dd.contains(document.activeElement);
     dd.remove();
-  };
-  let unregister = bindMenuDismiss(dd, close, e => dd.contains(e.target) || e.target === anchorEl);
+    anchorEl.setAttribute('aria-expanded', 'false');
+    if (hasMenuFocus && anchorEl.isConnected) anchorEl.focus();
+  }, e => !dd.contains(e.target) && !anchorEl.contains(e.target));
+  dd.querySelector('button')?.focus();
   return close;
 }
 
@@ -3579,7 +3588,7 @@ function _arcRenderCard(s) {
       </div>
     </div>
     <div class="memory-item-actions">
-      <button class="memory-item-btn archive-menu-btn" title="Actions"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button>
+      <button class="memory-item-btn archive-menu-btn" title="Actions" aria-expanded="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button>
     </div>
   `;
 
@@ -4001,7 +4010,7 @@ function _buildLibCard(id, title, count, meta, time, isActive, isDoc) {
       <div class="memory-item-meta" style="font-size:10px;opacity:0.4;margin-top:2px;">${metaParts.join(' \u00b7 ')}</div>
     </div>
     <div class="memory-item-actions">
-      <button class="memory-item-btn archive-menu-btn" title="Actions"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button>
+      <button class="memory-item-btn archive-menu-btn" title="Actions" aria-expanded="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button>
     </div>
   `;
   const cb = card.querySelector('.memory-select-cb');
