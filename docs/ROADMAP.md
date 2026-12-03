@@ -790,6 +790,15 @@ disable, re-enable and remove a configuration. Changing the catalog does
 not reconnect the live transport. Disabled tools stay visible in the admin
 inventory but remain excluded from offered schemas. Prior projections stay
 detached and stale tool bindings cannot execute against the changed catalog.
+A separate native-app test signs in through Web authentication, keeps an
+installed CLI attached to the same conversation, and updates a loopback
+MCP catalog on the existing connection. The admin routes expose no tools
+during the refresh, retain the disabled choice afterward, and preserve
+the exact conversation and its revision-checked Web edit through disable,
+re-enable and removal. The CLI reads that same persisted conversation
+but its chat token cannot read the admin catalog. The fixture advertises
+inert metadata only; it does not establish provider cache or live tool
+execution behavior.
 Skills now preserve origin, tie audit
 results to the tested revision, and support owner-only Markdown history and
 draft restore through the local API and Web panel. When the owner turns off\nautomatic skill approval, model-authored revisions remain drafts until the\nowner publishes them in Web Skills. Tool and delegated requests cannot\nsubstitute for that review, and teacher drafts stay outside the prompt\nindex. These checks do not
