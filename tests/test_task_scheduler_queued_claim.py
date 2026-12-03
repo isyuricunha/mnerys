@@ -115,3 +115,119 @@ async def test_no_scheduler_callback_when_queue_persistence_fails(store, monkeyp
     assert not scheduler._executing and not scheduler._task_handles
     with store() as db:
         assert db.query(database.TaskRun).count() == 0
+
+
+@pytest.mark.asyncio
+async def test_independent_pollers_admit_one_run_for_the_same_scheduled_occurrence(store, monkeypatch):
+    """Exercise real enqueue and admission, but dispatch only a passive fixture."""
+    from datetime import datetime, timedelta
+
+    now = datetime(2090, 12, 3, 12, 0)
+    with store.begin() as db:
+        task = db.get(database.ScheduledTask, "selected")
+        task.trigger_type = "schedule"
+        task.schedule = "daily"
+        task.scheduled_time = "11:59"
+        task.next_run = now - timedelta(minutes=1)
+
+    async def quiet(_reason):
+        return None
+
+    monkeypatch.setattr("src.task_scheduler._utcnow", lambda: now)
+    monkeypatch.setattr("src.interactive_gate.has_foreground_activity", lambda: False)
+    monkeypatch.setattr("src.interactive_gate.wait_for_interactive_quiet", quiet)
+
+    admitted = []
+    tracked = {}
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def passive_probe(task, run_id):
+        admitted.append((task.id, run_id))
+        if len(admitted) == 1:
+            entered.set()
+            await release.wait()
+        raise TaskNoop("No provider, network or external effect from fixture")
+
+    def observe(scheduler):
+        execute = scheduler._execute_task
+
+        async def track(*args, **kwargs):
+            tracked[scheduler] = asyncio.current_task()
+            return await execute(*args, **kwargs)
+
+        monkeypatch.setattr(scheduler, "_execute_task", track)
+        monkeypatch.setattr(scheduler, "_execute_action", passive_probe)
+
+    first, second = TaskScheduler(None), TaskScheduler(None)
+    for scheduler in (first, second):
+        observe(scheduler)
+    await first._check_due_tasks()
+    try:
+        # Keep the original due instant visible while the first receipt is
+        # running. The other poller must not admit a second actual callback.
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        await second._check_due_tasks()
+        await asyncio.sleep(0)
+        if other := tracked.get(second):
+            await asyncio.wait_for(other, timeout=5)
+    finally:
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*tracked.values()), timeout=5)
+
+    assert len(admitted) == 1
+    only_task, only_receipt = admitted[0]
+    assert only_task == "selected"
+    with store() as db:
+        receipts = db.query(database.TaskRun).all()
+        assert [(row.id, row.task_id, row.status) for row in receipts] == [(only_receipt, "selected", "skipped")]
+        assert db.get(database.ScheduledTask, "selected").next_run > now
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("move_while_queued", [False, True])
+async def test_scheduler_does_not_fire_a_rescheduled_occurrence(store, monkeypatch, move_while_queued):
+    from datetime import datetime, timedelta
+
+    now = datetime(2090, 12, 3, 12, 0)
+    earlier = now - timedelta(minutes=1)
+    later = now + timedelta(hours=2)
+
+    def move(instant):
+        with store.begin() as db:
+            task = db.get(database.ScheduledTask, "selected")
+            task.trigger_type = "schedule"
+            task.schedule = "daily"
+            task.scheduled_time = "11:59"
+            task.next_run = instant
+
+    move(earlier if move_while_queued else later)
+
+    async def quiet_gate(_reason):
+        move(later)
+
+    async def never_dispatch(*args, **kwargs):
+        pytest.fail("A superseded schedule was executed")
+
+    monkeypatch.setattr("src.task_scheduler._utcnow", lambda: now)
+    monkeypatch.setattr("src.interactive_gate.wait_for_interactive_quiet", quiet_gate)
+    scheduler = TaskScheduler(None)
+    monkeypatch.setattr(scheduler, "_execute_action", never_dispatch)
+    await scheduler._execute_task("selected", scheduled_for=earlier)
+
+    with store() as db:
+        assert db.get(database.ScheduledTask, "selected").next_run == later
+        assert [row.status for row in db.query(database.TaskRun).all()] == (
+            ["skipped"] if move_while_queued else []
+        )
+
+
+def test_scheduled_occurrence_id_uses_the_exact_utc_instant():
+    from datetime import datetime, timedelta, timezone
+    from src.task_scheduler import _scheduled_receipt_id
+
+    utc = datetime(2090, 12, 3, 14)
+    local = datetime(2090, 12, 3, 11, tzinfo=timezone(-timedelta(hours=3)))
+    assert _scheduled_receipt_id("task", local) == _scheduled_receipt_id("task", utc)
+    assert _scheduled_receipt_id("different-task", utc) != _scheduled_receipt_id("task", utc)
+    assert _scheduled_receipt_id("task", utc + timedelta(microseconds=1)) != _scheduled_receipt_id("task", utc)

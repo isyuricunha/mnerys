@@ -1059,9 +1059,13 @@ the current owner after waiting and before dispatch. A retired owner
 cannot start a queued workflow, and a changed task is not the same
 authorized dispatch. The scheduler also claims the exact persisted
 queued receipt before launch: missing, cancelled or foreign-task receipts
-cannot start, and two waiters cannot claim the same receipt. This does
-not deduplicate different receipts for the same task across independent
-schedulers or undo effects that already started. Skipped runs remain
+cannot start, and two waiters cannot claim the same receipt. Automatic
+pollers use the same durable receipt for a given task and exact saved UTC
+due instant. SQLite and PostgreSQL 17 tests hold the first run open while
+another poller tries to launch it, and verify that a rescheduled occurrence
+cannot start from an obsolete queue entry. Explicit manual executions are
+still distinct. This does not fence independent worker startups, resume
+arbitrary effects, or undo work that already began. Skipped runs remain
 visible in the workflow history.
 
 - Deliver shared workflow definitions, scheduled/conditional jobs,

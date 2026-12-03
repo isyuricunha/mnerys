@@ -128,6 +128,12 @@ def task_utc_instant(value: datetime) -> datetime:
     return value if value.utcoffset() is None else value.astimezone(timezone.utc).replace(tzinfo=None)
 
 
+def _scheduled_receipt_id(task_id: str, due_at: datetime) -> str:
+    """One durable receipt per scheduled task and exact UTC due instant."""
+    instant = task_utc_instant(due_at).isoformat(timespec="microseconds")
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"mnerys:scheduled-occurrence:{task_id}:{instant}Z"))
+
+
 def compute_next_run(schedule: str, scheduled_time: str,
                      scheduled_day: int = None,
                      scheduled_date: datetime = None,
@@ -883,15 +889,18 @@ class TaskScheduler:
                         task.next_run = now + timedelta(minutes=15)
                         continue
                     self._executing.add(task.id)
-                    to_dispatch.append(task.id)
+                    to_dispatch.append((task.id, task.next_run))
                 if foreground_active and due:
                     db.commit()
-            for task_id in to_dispatch:
-                asyncio.create_task(self._execute_task(task_id))
+            for task_id, scheduled_for in to_dispatch:
+                asyncio.create_task(self._execute_task(task_id, scheduled_for=scheduled_for))
         finally:
             db.close()
 
-    async def _execute_task(self, task_id: str, *, bypass_model_slot: bool = False, release_executing: bool = True):
+    async def _execute_task(
+        self, task_id: str, *, bypass_model_slot: bool = False, release_executing: bool = True,
+        scheduled_for: datetime | None = None,
+    ):
         reminders = getattr(self, "_gateway_reminders", None)
         if reminders is not None:
             try:
@@ -909,26 +918,43 @@ class TaskScheduler:
         # semaphore so the UI can show that a manually-triggered task is in
         # line behind another. Once we acquire the slot, flip to "running"
         # and hand off to _execute_task_locked.
-        from core.database import SessionLocal, TaskRun
+        from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+        from core.database import SessionLocal, ScheduledTask, TaskRun
+
         current = asyncio.current_task()
         if current:
             self._task_handles[task_id] = current
-        run_id = str(uuid.uuid4())
+        # Manual and explicit event invocations retain independent random IDs.
+        # The periodic pollers share the primary key for a due occurrence, so
+        # database uniqueness (not a process-local lock) admits just one.
+        run_id = (
+            _scheduled_receipt_id(task_id, scheduled_for)
+            if scheduled_for is not None else str(uuid.uuid4())
+        )
         _q_db = SessionLocal()
         queued = False
         try:
-            run = TaskRun(
-                id=run_id,
-                task_id=task_id,
-                started_at=_utcnow(),
-                status="queued",
-                result="Queued — waiting for a free slot…",
-            )
-            _q_db.add(run)
-            _q_db.commit()
-            queued = True
+            still_due = scheduled_for is None or _q_db.query(ScheduledTask.id).filter(
+                ScheduledTask.id == task_id, ScheduledTask.status == "active",
+                ScheduledTask.next_run == scheduled_for, _background_owner_filter(ScheduledTask.owner),
+            ).first() is not None
+            if still_due:
+                _q_db.add(TaskRun(
+                    id=run_id, task_id=task_id, started_at=_utcnow(), status="queued",
+                    result="Queued — waiting for a free slot…",
+                ))
+                _q_db.commit()
+                queued = True
+        except IntegrityError:
+            _q_db.rollback()
+            try:
+                existing = _q_db.get(TaskRun, run_id) if scheduled_for is not None else None
+            except SQLAlchemyError:
+                existing = None
+            if existing is None or existing.task_id != task_id:
+                logger.exception("Failed to persist queued run for task %s", task_id)
         except Exception:
-            logger.exception(f"Failed to create queued run row for task {task_id}")
+            logger.exception("Failed to create queued run row for task %s", task_id)
         finally:
             _q_db.close()
         if not queued:
@@ -946,6 +972,7 @@ class TaskScheduler:
                     run_id,
                     release_executing=release_executing,
                     gate_foreground=not bypass_model_slot,
+                    scheduled_for=scheduled_for,
                 )
                 return
 
@@ -955,6 +982,7 @@ class TaskScheduler:
                     run_id,
                     release_executing=release_executing,
                     gate_foreground=True,
+                    scheduled_for=scheduled_for,
                 )
         except asyncio.CancelledError:
             # If cancellation happens while queued behind the semaphore,
@@ -1001,6 +1029,7 @@ class TaskScheduler:
         *,
         release_executing: bool = True,
         gate_foreground: bool = True,
+        scheduled_for: datetime | None = None,
     ):
         from core.database import SessionLocal, ScheduledTask, TaskRun
 
@@ -1023,6 +1052,10 @@ class TaskScheduler:
             task = db.get(ScheduledTask, task_id)
             if not task or task.status != "active":
                 stop_queued("Task no longer active")
+                db.commit()
+                return
+            if scheduled_for is not None and task.next_run != scheduled_for:
+                stop_queued("Scheduled occurrence changed while queued")
                 db.commit()
                 return
 
@@ -1052,6 +1085,8 @@ class TaskScheduler:
                 ScheduledTask.owner == queued_scope[0], ScheduledTask.task_type == queued_scope[1],
                 ScheduledTask.action == queued_scope[2],
             )
+            if scheduled_for is not None:
+                task_fence += (ScheduledTask.next_run == scheduled_for,)
             if gate_foreground:
                 waiting = queued_run().update(
                     {TaskRun.result: "Queued — waiting for Odysseus to be idle…"},
