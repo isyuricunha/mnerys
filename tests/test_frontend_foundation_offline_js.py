@@ -25,14 +25,21 @@ def test_precached_helper_imports_offline_in_a_fresh_page_and_panels_stay_lazy()
         const page = await context.newPage();
         await page.goto(`${origin}/static/js/panels.js`);
         const installed = await page.evaluate(async () => {
+          const sibling = await caches.open('another-app-fixture');
+          await sibling.put('/static/js/unrelated-cache-fixture.js', new Response('not a Mnerys module'));
+          await caches.open('mnerys-v0-fixture');
           await navigator.serviceWorker.register('/static/sw.js?v=20260916autoscroll1');
           const registration = await navigator.serviceWorker.ready;
           if (!navigator.serviceWorker.controller) await new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }));
           const response = await caches.match('/static/js/actionMenuOrder.js');
-          return { scope: registration.scope, cached: !!response && response.ok };
+          return { scope: registration.scope, cached: !!response && response.ok,
+            obsoleteRemoved: !await caches.has('mnerys-v0-fixture'),
+            siblingPreserved: await caches.has('another-app-fixture') };
         });
         assert.equal(installed.scope, `${origin}/static/`);
         assert.equal(installed.cached, true);
+        assert.equal(installed.obsoleteRemoved, true);
+        assert.equal(installed.siblingPreserved, true);
         // New page gives a fresh ES-module map. No helper import occurred online.
         await context.setOffline(true);
         const offline = await context.newPage();
@@ -45,12 +52,15 @@ def test_precached_helper_imports_offline_in_a_fresh_page_and_panels_stay_lazy()
           const panels = await import('/static/js/panels.js?v=20260909movepicklayer1');
           return {
             sameModule: helper === again,
+            unrelatedAssetRejected: await fetch('/static/js/unrelated-cache-fixture.js')
+              .then(() => false, () => true),
             exports: Object.keys(helper).sort(),
             order: helper.orderActionMenuItems([{ label: 'Delete' }, { label: 'Rename' }]).map(i => i.label),
             panels: panels.panelNames(),
           };
         });
         assert.equal(result.sameModule, true);
+        assert.equal(result.unrelatedAssetRejected, true);
         assert.deepEqual(result.order, ['Rename', 'Delete']);
         assert.ok(result.panels.includes('editor'));
         assert.equal(requests.some(url => url.includes('/galleryEditor.js')), false);

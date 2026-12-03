@@ -86,6 +86,7 @@ def test_internal_storage_and_api_identifiers_are_unchanged() -> None:
     storage_js = (STATIC / "js/storage.js").read_text()
     assert "odysseus-theme" in theme_js
     assert "odysseus-theme" in storage_js
-    assert "mnerys-v4-eclipse-default" in (STATIC / "sw.js").read_text()
+    # The release tag moves; only the versioned app cache namespace is stable.
+    assert re.search(r"const CACHE_NAME = 'mnerys-v[0-9]+-[a-z0-9-]+';", (STATIC / "sw.js").read_text())
     # Run ID HTTP header is intentionally unchanged until API migration.
     assert "X-Odysseus-Run-Id" in (STATIC / "js/chat.js").read_text()

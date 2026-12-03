@@ -7,7 +7,8 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'mnerys-v14-saved-turn-link';
+const CACHE_NAME = 'mnerys-v15-app-cache-isolation';
+const OWNED_CACHE = /^mnerys-v[0-9]+-[a-z0-9-]+$/;
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -316,7 +317,8 @@ self.addEventListener('install', (e) => {
 self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches.keys().then(keys =>
-      Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k)))
+      // CacheStorage is origin-wide, not scoped to this service worker.
+      Promise.all(keys.filter(k => k !== CACHE_NAME && OWNED_CACHE.test(k)).map(k => caches.delete(k)))
     ).then(() => self.clients.claim())
   );
 });
@@ -324,8 +326,8 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
 
-  // Never touch API calls or non-GET.
-  if (url.pathname.startsWith('/api/') || e.request.method !== 'GET') return;
+  // Never touch other origins, API calls or non-GET.
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/') || e.request.method !== 'GET') return;
 
   // HTML navigation: network-first app shell — but ONLY for the SPA root.
   // Other navigations (e.g. a deep-linked /static/*.html page) must go to the
@@ -354,7 +356,7 @@ self.addEventListener('fetch', (e) => {
           caches.open(CACHE_NAME).then(cache => cache.put(e.request, copy));
         }
         return res;
-      }).catch(() => caches.match(e.request))
+      }).catch(async () => (await caches.match(e.request, { cacheName: CACHE_NAME })) || Response.error())
     );
     return;
   }
