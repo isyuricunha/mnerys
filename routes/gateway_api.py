@@ -389,6 +389,20 @@ async def session_detail(
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
+@router.get("/sessions/{session_id}/settings")
+async def conversation_settings(session_id: str, request: Request, response: Response) -> dict:
+    from src.gateway_session_store import SessionStoreError, read_session_settings
+
+    admission, session = _admit(request, session_id)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return read_session_settings(
+            session_id, owner=admission.principal.owner_id, incarnation=getattr(session, "incarnation_id", None),
+        )
+    except SessionStoreError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
 @router.get("/sessions/{session_id}/limits")
 async def session_model_limits(session_id: str, request: Request) -> dict:
     """Same owner-scoped provider limits consumed by Web, CLI and TUI."""
@@ -403,7 +417,7 @@ async def session_model_limits(session_id: str, request: Request) -> dict:
 
 
 @router.get("/sessions/{session_id}/approvals")
-async def session_approvals(session_id: str, request: Request) -> dict:
+async def session_approvals(session_id: str, request: Request, response: Response) -> dict:
     """Owner-scoped durable approval projections for one session."""
     _admission, _session = _admit(request, session_id)
     records = _records_for(request)
@@ -415,12 +429,13 @@ async def session_approvals(session_id: str, request: Request) -> dict:
         )
     except TurnRecordError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    response.headers["Cache-Control"] = "no-store"
     return {"approvals": items}
 
 
 @router.get("/approvals/{approval_id}")
 async def approval_preview(
-    approval_id: str, request: Request,
+    approval_id: str, request: Request, response: Response, summary: bool = False,
 ) -> dict:
     """One owner-checked pending approval display card (never consumed)."""
     session_id = request.query_params.get("session_id")
@@ -447,6 +462,15 @@ async def approval_preview(
     payload = public_payload()
     if not isinstance(payload, dict):
         raise HTTPException(status_code=503, detail="Approval display unavailable")
+    response.headers["Cache-Control"] = "no-store"
+    if summary:
+        action = payload.get("action")
+        if not isinstance(action, dict):
+            raise HTTPException(status_code=503, detail="Approval display unavailable")
+        return {
+            "approval_id": approval_id, "session_id": session_id,
+            "action": {"tool": action.get("tool"), "effects": action.get("effects", [])},
+        }
     return payload
 
 

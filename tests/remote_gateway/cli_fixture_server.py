@@ -86,18 +86,19 @@ class FixtureManager:
     def create_session(self, *, session_id: str, name: str, endpoint_url: str,
                        model: str, owner: str, endpoint_id=None, **_kwargs):
         now = datetime.now(timezone.utc)
+        incarnation = uuid.uuid4().hex
         with self.factory() as db:
             db.add(DbSession(
                 id=session_id, name=name, endpoint_url=endpoint_url,
                 model=model, owner=owner, endpoint_id=endpoint_id,
-                revision=0, incarnation_id=uuid.uuid4().hex,
+                revision=0, incarnation_id=incarnation,
                 created_at=now, updated_at=now,
             ))
             db.commit()
         session = SimpleNamespace(
             id=session_id, name=name, endpoint_url=endpoint_url, model=model,
             owner=owner, endpoint_id=endpoint_id, headers={},
-            incarnation_id=uuid.uuid4().hex, incognito=False,
+            incarnation_id=incarnation, revision=0, incognito=False,
             thinking_mode="off",
         )
         self.sessions[session_id] = session
@@ -181,7 +182,7 @@ with factory() as db:
     db.flush()
     if os.environ.get("FIXTURE_SEED_SESSION", "1") != "0":
         db.add(DbSession(id="session-1", name="Acceptance", owner="alice", model="m1",
-                         endpoint_url="http://127.0.0.1:9/v1", incarnation_id="epoch-a"))
+                         endpoint_url="http://127.0.0.1:9/v1", incarnation_id="epoch-a", revision=0))
         db.flush()
         db.add(DbChatMessage(id="saved-message", session_id="session-1", role="user",
                              content="Saved conversation text.", meta_data='{"internal": "fixture"}'))

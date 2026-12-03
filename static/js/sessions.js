@@ -707,11 +707,7 @@ function createSessionItem(s) {
       const commit = async () => {
         const newName = input.value.trim();
         if (newName && newName !== s.name) {
-          const fd = new FormData();
-          fd.append('name', newName);
-          await fetch(`${API_BASE}/api/session/${s.id}`, { method: 'PATCH', body: fd });
-          s.name = newName;
-          uiModule.showToast('Renamed');
+          await saveSessionName(s, newName);
         }
         _forceSidebarOpen();
         renderSessionList();
@@ -1059,11 +1055,7 @@ function createSessionItem(s) {
     const commit = async () => {
       const newName = input.value.trim();
       if (newName && newName !== s.name) {
-        const fd = new FormData();
-        fd.append('name', newName);
-        await fetch(`${API_BASE}/api/session/${s.id}`, { method: 'PATCH', body: fd });
-        s.name = newName;
-        uiModule.showToast('Renamed');
+        await saveSessionName(s, newName);
       }
       _forceSidebarOpen();
       renderSessionList();
@@ -1694,6 +1686,33 @@ function _forceSidebarOpen() {
 // sidebar (backdrop tap, soft-keyboard viewport resize, dropdown dismiss). Watch
 // the sidebar directly and re-open it if anything hides it — bulletproof against
 // whichever path fires. Returns a stopper to call once the rename is committed.
+async function saveSessionName(session, name) {
+  const body = new FormData();
+  body.append('name', name);
+  if (Number.isInteger(session.revision)) body.append('expected_revision', String(session.revision));
+  try {
+    const response = await fetch(`${API_BASE}/api/session/${encodeURIComponent(session.id)}`, { method: 'PATCH', body });
+    if (!response.ok) {
+      if (response.status === 409) {
+        uiModule.showToast('Conversation changed in another client. Reload before renaming.');
+        return;
+      }
+      uiModule.showToast('Could not rename this conversation.');
+      return;
+    }
+    const saved = await response.json();
+    if (saved.id !== session.id || saved.name !== name) {
+      uiModule.showToast('Rename was not confirmed.');
+      return;
+    }
+    session.name = saved.name;
+    if (Number.isInteger(saved.revision)) session.revision = saved.revision;
+    uiModule.showToast('Renamed');
+  } catch {
+    uiModule.showToast('Could not confirm the rename. Reload before retrying.');
+  }
+}
+
 function _guardSidebarDuringRename() {
   if (window.innerWidth > 768 || !window.MutationObserver) return () => {};
   const sb = document.getElementById('sidebar');

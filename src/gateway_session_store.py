@@ -89,6 +89,28 @@ def list_owner_sessions(owner: str) -> list[dict]:
         db.close()
 
 
+def _read_session_metadata(db, session_id: str, owner: str, incarnation: str | None) -> dict:
+    parent = db.query(
+        DbSession.id, DbSession.name, DbSession.model, DbSession.mode, DbSession.cwd,
+        DbSession.yolo_enabled, DbSession.reasoning_effort, DbSession.revision,
+    ).filter(
+        DbSession.id == session_id, DbSession.owner == owner, DbSession.incarnation_id == incarnation,
+    ).first()
+    if parent is None:
+        raise SessionStoreError("Session no longer exists", status_code=404)
+    return {
+        "id": parent.id, "name": parent.name, "model": parent.model,
+        "mode": parent.mode or "chat", "cwd": parent.cwd,
+        "yolo_enabled": bool(parent.yolo_enabled), "reasoning_effort": parent.reasoning_effort,
+        "revision": parent.revision,
+    }
+
+
+def read_session_settings(session_id: str, *, owner: str, incarnation: str | None) -> dict:
+    with _db() as db:
+        return _read_session_metadata(db, session_id, owner, incarnation)
+
+
 def session_history_page(
     session_id: str, *, owner: str, incarnation: str | None, limit: int, offset: int,
 ) -> dict:
@@ -98,15 +120,7 @@ def session_history_page(
 
     db = _db()
     try:
-        parent = db.query(
-            DbSession.id, DbSession.name, DbSession.model, DbSession.mode, DbSession.cwd,
-            DbSession.yolo_enabled, DbSession.reasoning_effort, DbSession.revision,
-        ).filter(
-            DbSession.id == session_id, DbSession.owner == owner,
-            DbSession.incarnation_id == incarnation,
-        ).first()
-        if parent is None:
-            raise SessionStoreError("Session no longer exists", status_code=404)
+        settings = _read_session_metadata(db, session_id, owner, incarnation)
         from sqlalchemy import exists
         current_parent = exists().where(
             DbSession.id == DbChatMessage.session_id, DbSession.owner == owner,
@@ -138,12 +152,7 @@ def session_history_page(
                 "metadata": meta,
             })
         return {
-            "session": {
-                "id": parent.id, "name": parent.name, "model": parent.model,
-                "mode": parent.mode or "chat", "cwd": parent.cwd,
-                "yolo_enabled": bool(parent.yolo_enabled), "reasoning_effort": parent.reasoning_effort,
-                "revision": parent.revision,
-            },
+            "session": settings,
             "history": history,
             "total": total,
             "offset": page_offset,
@@ -322,7 +331,7 @@ def update_owner_session(
     from src.session_cwd import clearable_session_cwd
 
     changes: dict[str, Any] = {}
-    if name:
+    if name is not None:
         changes["name"] = name
     if cwd is not None:
         clean_cwd, reason = clearable_session_cwd(cwd)
@@ -345,12 +354,13 @@ def update_owner_session(
     try:
         snapshot = db.query(
             DbSession.incarnation_id, DbSession.revision, DbSession.updated_at, DbSession.thinking_mode,
+            DbSession.endpoint_id,
         ).filter(DbSession.id == session_id, DbSession.owner == owner).first()
     finally:
         db.close()
     if snapshot is None:
         raise SessionStoreError("Session no longer exists", status_code=404)
-    incarnation, revision, updated_at, thinking_mode = snapshot
+    incarnation, revision, updated_at, thinking_mode, current_endpoint_id = snapshot
     def changed() -> SessionStoreError:
         return SessionStoreError("Session changed since it was loaded; reload and retry", status_code=409)
     if getattr(session, "incarnation_id", None) != incarnation:
@@ -359,7 +369,7 @@ def update_owner_session(
         raise changed()
 
     if model_hint or endpoint_id:
-        endpoint_row = resolve_endpoint_row(owner, endpoint_id)
+        endpoint_row = resolve_endpoint_row(owner, endpoint_id or current_endpoint_id)
         url = build_chat_url(normalize_base(endpoint_row.base_url or ""))
         model = validated_session_model(endpoint_row, owner, model_hint)
         changes.update(

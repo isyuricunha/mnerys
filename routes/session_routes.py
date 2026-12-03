@@ -492,7 +492,7 @@ def setup_session_routes(
                     "folder": s.folder,
                     "cwd": s.cwd,
                     "yolo_enabled": bool(s.yolo_enabled),
-                    "revision": s.revision or 0,
+                    "revision": s.revision,
                     "total_tokens": (s.total_input_tokens or 0) + (s.total_output_tokens or 0),
                     "total_cost_usd": s.total_cost_usd or 0.0,
                     "is_important": s.is_important or False,
@@ -688,7 +688,7 @@ def setup_session_routes(
         endpoint_id: str = Form(None),
         cwd: str = Form(None),
         yolo: str = Form(None), yolo_confirm: str = Form(None),
-        reasoning_effort: str = Form(None),
+        reasoning_effort: str = Form(None), expected_revision: int = Form(None),
     ):
         user = effective_user(request)
         _verify_session_owner(request, sid)
@@ -697,6 +697,27 @@ def setup_session_routes(
         except KeyError:
             raise HTTPException(404, f"Session {sid} not found")
         result = {"id": sid}
+        account_settings = {"name": name, "cwd": cwd, "reasoning_effort": reasoning_effort}
+        if (
+            user and getattr(session, "owner", None) == user
+            and any(isinstance(value, str) for value in account_settings.values())
+            and all(value is None for value in (folder, model, endpoint_url, endpoint_id, yolo, yolo_confirm))
+        ):
+            from src.gateway_session_store import SessionStoreError, update_owner_session
+
+            try:
+                saved = update_owner_session(
+                    session_manager, session, user,
+                    name=name, cwd=cwd.strip() if cwd is not None else None,
+                    reasoning_effort=reasoning_effort,
+                    expected_revision=expected_revision if type(expected_revision) is int else None,
+                )
+            except SessionStoreError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+            return {
+                **result, "revision": getattr(saved, "revision", None),
+                **{key: getattr(saved, key, None) for key, value in account_settings.items() if value is not None},
+            }
         if name is not None:
             session_manager.update_session_name(sid, name)
             result["name"] = name

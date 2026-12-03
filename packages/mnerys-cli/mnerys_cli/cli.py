@@ -88,9 +88,19 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--idempotency-key", default=None)
     chat.add_argument("--json", action="store_true", help="structured output")
 
-    sessions = _common_parser(subparsers, "sessions", "list or read saved conversations")
-    sessions.add_argument("view", nargs="?", default="list", choices=("list", "show"))
-    sessions.add_argument("session_id", nargs="?", help="conversation ID for the show view")
+    sessions = _common_parser(subparsers, "sessions", "view or edit saved conversations")
+    sessions.add_argument("view", nargs="?", default="list", choices=("list", "show", "settings", "edit"))
+    sessions.add_argument("session_id", nargs="?", help="conversation ID, except for list")
+    sessions.add_argument("--name", help="new conversation name")
+    sessions.add_argument("--model", help="registered model ID")
+    sessions.add_argument("--endpoint-id", help="registered provider endpoint ID")
+    directory = sessions.add_mutually_exclusive_group()
+    directory.add_argument("--cwd", help="working directory on the Gateway host")
+    directory.add_argument("--clear-cwd", action="store_true")
+    reasoning_edit = sessions.add_mutually_exclusive_group()
+    reasoning_edit.add_argument("--reasoning", help="session reasoning setting")
+    reasoning_edit.add_argument("--clear-reasoning", action="store_true")
+    sessions.add_argument("--expected-revision", type=int, help="only edit the last reviewed revision")
     sessions.add_argument("--limit", type=int, help="history page size, 1–500")
     sessions.add_argument("--offset", type=int, help="history page offset")
     sessions.add_argument("--json", action="store_true", help="structured output")
@@ -118,6 +128,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="omit to inspect; supply a level to save it for this account",
     )
     reasoning.add_argument("--json", action="store_true")
+
+    approvals = _common_parser(subparsers, "approvals", "inspect saved approval status without deciding")
+    approvals.add_argument("view", nargs="?", default="list", choices=("list", "show"))
+    approvals.add_argument("approval_id", nargs="?", help="approval ID for the show view")
+    approvals.add_argument("--session", required=True, help="authorized conversation ID")
+    approvals.add_argument("--json", action="store_true", help="structured output")
 
     onboarding = _common_parser(
         subparsers, "onboarding", "view or update the shared account setup checklist",
@@ -226,6 +242,8 @@ def main(argv: list[str] | None = None) -> int:
             return commands._discover(args, "models")
         if args.command == "reasoning":
             return commands.cmd_reasoning(args)
+        if args.command == "approvals":
+            return commands.cmd_approvals(args)
         if args.command == "onboarding":
             return commands.cmd_onboarding(args)
         if args.command == "workflows":

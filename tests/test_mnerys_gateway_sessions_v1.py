@@ -145,6 +145,7 @@ class FakePendingApproval:
             "approval_id": self.approval_id,
             "session_id": self.session_id,
             "question": "Allow this task to continue?",
+            "action": {"tool": "manage_notes", "effects": ["write"], "content": "fixture content"},
             "options": [{"label": "Allow", "value": "approve"}],
         }
 
@@ -447,6 +448,14 @@ def test_approval_preview_is_owner_checked_and_never_consumes(client, v1_app):
     )
     assert preview.status_code == 200, preview.text
     assert preview.json()["approval_id"] == approval_id
+    summary = client.get(f"/api/v1/approvals/{approval_id}",
+                         params={"session_id": session_id, "summary": "true"})
+    assert summary.status_code == 200
+    assert summary.json() == {
+        "approval_id": approval_id, "session_id": session_id,
+        "action": {"tool": preview.json()["action"].get("tool"),
+                   "effects": preview.json()["action"].get("effects", [])},
+    }
     foreign_owner = FakePendingApproval(approval_id, OTHER, session_id)
     store.pending[approval_id] = foreign_owner
     assert client.get(

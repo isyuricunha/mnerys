@@ -336,3 +336,23 @@ def test_live_installed_cli_lists_and_reads_existing_saved_conversation(live_env
     assert page["limit"] == 5
     assert page["history"] == [{"role": "user", "content": "Saved conversation text."}]
     assert "owner" not in page["session"]
+
+
+
+def test_live_installed_cli_settings_edit_is_revision_guarded(live_env):
+    import json
+
+    initial = json.loads(_cli(live_env, "sessions", "settings", "session-1", "--json").stdout)
+    assert initial["revision"] == 0 and initial["name"] == "Acceptance"
+    saved = _cli(live_env, "sessions", "edit", "session-1", "--name", "CLI edit",
+                 "--reasoning", "high", "--json")
+    assert json.loads(saved.stdout)["revision"] == 1
+    again = json.loads(_cli(live_env, "sessions", "settings", "session-1", "--json").stdout)
+    assert (again["name"], again["reasoning_effort"], again["revision"]) == ("CLI edit", "high", 1)
+    conflict = _cli(live_env, "sessions", "edit", "session-1", "--name", "stale attempt",
+                    "--expected-revision", "0", check=False)
+    assert conflict.returncode == 1 and "changed since" in conflict.stderr
+    ignored = _cli(live_env, "sessions", "edit", "session-1", "--name", "must not stick",
+                   "--reasoning", "bad", check=False)
+    assert ignored.returncode == 1
+    assert json.loads(_cli(live_env, "sessions", "settings", "session-1", "--json").stdout) == again

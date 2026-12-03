@@ -155,6 +155,28 @@ The list and history use the same account's persisted conversations.
 `--json` for the page metadata and avoid forwarding output that contains
 private conversation text.
 
+Inspect or edit session metadata without fetching any conversation text:
+
+```bash
+mnerys sessions settings SESSION_ID
+mnerys sessions edit SESSION_ID --name 'New title' --reasoning high
+```
+
+When switching models, use a registered model and endpoint. `--cwd`
+refers to the Gateway host, not the terminal's computer. On a revisioned
+session, `edit` checks the revision before saving; use
+`--expected-revision` to apply an edit to the exact state you previously
+reviewed. A conflict leaves the session unchanged.
+
+```bash
+mnerys approvals list --session SESSION_ID
+mnerys approvals show APPROVAL_ID --session SESSION_ID
+```
+
+The noninteractive CLI shows approval status and effects only. It does
+not print the raw action or allow a delegated token to approve it.
+Review the full action and decide in the signed-in Web conversation.
+
 ## Workflow history
 
 ```bash

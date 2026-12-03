@@ -162,6 +162,28 @@ class GatewayClient:
             **{key: payload[key] for key in ("offset", "limit", "total", "has_more_before", "has_more_after")},
         }
 
+    def session_settings(self, session_id: str) -> dict:
+        path = "/api/v1/sessions/" + quote(session_id, safe="") + "/settings"
+        return self._require_session_settings(self._request("GET", path), session_id)
+
+    def edit_session(self, session_id: str, **patch) -> dict:
+        path = "/api/v1/sessions/" + quote(session_id, safe="")
+        return self._require_session_settings(self._request("PATCH", path, json_body=patch), session_id)
+
+    @staticmethod
+    def _require_session_settings(response: httpx.Response, session_id: str) -> dict:
+        try:
+            body = response.json()
+            if response.status_code != 200 or not isinstance(body, dict) or body.get("id") != session_id:
+                raise ValueError
+            revision = body.get("revision")
+            if revision is not None and (type(revision) is not int or revision < 0):
+                raise ValueError
+        except ValueError:
+            raise MnerysCliError("Gateway returned invalid conversation settings") from None
+        keys = ("id", "name", "model", "mode", "cwd", "reasoning_effort", "revision", "yolo_enabled")
+        return {key: body[key] for key in keys if key in body}
+
     def create_session(
         self, *, name: str = "", endpoint_id: str | None = None,
         model: str | None = None,
@@ -180,6 +202,41 @@ class GatewayClient:
         return self._request(
             "GET", f"/api/v1/sessions/{session_id}/limits",
         ).json()
+
+    def session_approvals(self, session_id: str) -> list[dict]:
+        path = "/api/v1/sessions/" + quote(session_id, safe="") + "/approvals"
+        response = self._request("GET", path)
+        try:
+            payload = response.json()
+            rows = payload.get("approvals") if isinstance(payload, dict) else None
+            if response.status_code != 200 or not isinstance(rows, list):
+                raise ValueError
+        except ValueError:
+            raise MnerysCliError("Gateway returned invalid approval history") from None
+        fields = ("approval_id", "turn_id", "tool_name", "status", "decision", "created_at", "expires_at", "consumed_at")
+        return [{name: row.get(name) for name in fields}
+                for row in rows if isinstance(row, dict) and isinstance(row.get("approval_id"), str)]
+
+    def approval_preview(self, session_id: str, approval_id: str) -> dict:
+        path = "/api/v1/approvals/" + quote(approval_id, safe="")
+        response = self._request("GET", path, params={"session_id": session_id, "summary": "true"})
+        try:
+            body = response.json()
+            if (response.status_code != 200 or not isinstance(body, dict)
+                    or body.get("approval_id") != approval_id or body.get("session_id") != session_id):
+                raise ValueError
+            action = body.get("action")
+            if not isinstance(action, dict):
+                raise ValueError
+        except ValueError:
+            raise MnerysCliError("Gateway returned an invalid approval preview") from None
+        effects = action.get("effects")
+        return {
+            "approval_id": approval_id, "session_id": session_id, "status": "pending",
+            "tool_name": action.get("tool") if isinstance(action.get("tool"), str) else None,
+            "effects": [effect for effect in effects if isinstance(effect, str)] if isinstance(effects, list) else [],
+            "decision_channel": "interactive_owner",
+        }
 
     def onboarding(self) -> dict:
         return self._onboarding_response(self._request("GET", "/api/v1/onboarding"))

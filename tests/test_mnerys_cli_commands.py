@@ -289,3 +289,31 @@ def test_cli_session_history_pages_and_keeps_internal_metadata_out(monkeypatch, 
     assert page["history"] == [{"role": "user", "content": "Plain chat text"}]
     assert "cwd" not in page["session"] and page["has_more_after"] is True
     assert requests[-1].method == "GET" and dict(requests[-1].url.params) == {"limit": "10", "offset": "4"}
+
+
+def test_cli_approvals_display_without_exposing_or_sending_actions(monkeypatch, capsys, tmp_path):
+    from mnerys_cli.cli import main
+
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        if request.url.path == "/api/v1/sessions/chat-1/approvals":
+            return _ok_json({"approvals": [{"approval_id": "review-1", "status": "pending", "tool_name": "note"}]})
+        return _ok_json({"approval_id": "review-1", "session_id": "chat-1", "action": {
+            "tool": "note", "effects": ["write"], "content": "private body", "workspace": "internal path",
+        }})
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token, **kwargs: GatewayClient(
+        endpoint, token, transport=_transport(respond), **kwargs,
+    ))
+    assert main(["approvals", "--session", "chat-1", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["approvals"][0]["status"] == "pending"
+    assert main(["approvals", "show", "review-1", "--session", "chat-1", "--json"]) == 0
+    visible = capsys.readouterr().out
+    assert "private body" not in visible and "internal path" not in visible
+    assert json.loads(visible)["decision_channel"] == "interactive_owner"
+    assert dict(requests[-1].url.params) == {"session_id": "chat-1", "summary": "true"}
+    assert all(request.method == "GET" for request in requests)

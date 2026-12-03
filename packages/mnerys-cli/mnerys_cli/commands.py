@@ -177,18 +177,36 @@ def _terminal_text(value: str, *, multiline: bool = False) -> str:
 
 
 def cmd_sessions(args: argparse.Namespace) -> int:
-    if (args.view == "show") != (args.session_id is not None):
-        raise UsageError("Only 'mnerys sessions show' takes a conversation ID")
+    if (args.view != "list") != (args.session_id is not None):
+        raise UsageError("Show, settings and edit require one conversation ID")
     if args.session_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.session_id):
         raise UsageError("Invalid conversation ID")
-    if args.view == "list" and (args.limit is not None or args.offset is not None):
+    if args.view != "show" and (args.limit is not None or args.offset is not None):
         raise UsageError("History pagination is only for 'sessions show'")
     limit, offset = 50 if args.limit is None else args.limit, 0 if args.offset is None else args.offset
     if not 1 <= limit <= 500 or offset < 0:
         raise UsageError("History requires a limit from 1–500 and a nonnegative offset")
+    patch = {key: value for key, value in {
+        "name": args.name, "model": args.model, "endpoint_id": args.endpoint_id,
+        "cwd": "" if args.clear_cwd else args.cwd,
+        "reasoning_effort": "" if args.clear_reasoning else args.reasoning,
+    }.items() if value is not None}
+    if args.view != "edit" and (patch or args.expected_revision is not None):
+        raise UsageError("Changes are only supported by 'mnerys sessions edit'")
+    if args.view == "edit" and (not patch or args.expected_revision is not None and args.expected_revision < 0):
+        raise UsageError("Provide at least one setting to edit and a valid revision if specified")
     _require_profile(args)
     with _client_for(args) as client:
-        if args.view == "show":
+        if args.view == "settings":
+            result = client.session_settings(args.session_id)
+        elif args.view == "edit":
+            revision = args.expected_revision
+            if revision is None:
+                revision = client.session_settings(args.session_id).get("revision")
+            if revision is not None:
+                patch["expected_revision"] = revision
+            result = client.edit_session(args.session_id, **patch)
+        elif args.view == "show":
             result = client.session_history(args.session_id, limit=limit, offset=offset)
         else:
             sessions = client.sessions()
@@ -201,7 +219,10 @@ def cmd_sessions(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(result, ensure_ascii=True, indent=2))
         return 0
-    if args.view == "show":
+    if args.view in {"settings", "edit"}:
+        for key, value in result.items():
+            print(_terminal_text(f"{key}: {value if value is not None else 'not set'}"))
+    elif args.view == "show":
         entry = result["session"]
         print(_terminal_text(str(entry.get("name") or entry.get("id"))))
         for row in result["history"]:
@@ -215,6 +236,30 @@ def cmd_sessions(args: argparse.Namespace) -> int:
             print(_terminal_text(f"{row['id']}  {row.get('name') or ''}  {row.get('model') or ''}").rstrip())
         if not result["sessions"]:
             print("No saved conversations.")
+    return 0
+
+
+def cmd_approvals(args: argparse.Namespace) -> int:
+    if (args.view == "show") != (args.approval_id is not None):
+        raise UsageError("Only 'mnerys approvals show' takes an approval ID")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.session) or (
+        args.approval_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.approval_id)
+    ):
+        raise UsageError("Invalid conversation or approval ID")
+    _require_profile(args)
+    with _client_for(args) as client:
+        result = (client.approval_preview(args.session, args.approval_id) if args.view == "show"
+                  else {"approvals": client.session_approvals(args.session)})
+    if args.json:
+        print(json.dumps(result, ensure_ascii=True, indent=2))
+        return 0
+    for row in result.get("approvals", [result]):
+        print(_terminal_text(f"{row['approval_id']}  {row.get('status')}  {row.get('tool_name') or 'tool'}"))
+        if args.view == "show" and row.get("effects"):
+            print(_terminal_text("Effects: " + ", ".join(row["effects"])))
+    if result.get("approvals") == []:
+        print("No saved approvals.")
+    print("Read-only. Review the full action and decide as the interactive owner in Web.")
     return 0
 
 

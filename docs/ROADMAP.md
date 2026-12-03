@@ -1063,8 +1063,8 @@ to make the two clients look the same.
 | --- | --- |
 | Setup checklist | Shared progress, skip/resume, a stale revision check, and restart verified. Full configuration and provider testing are still separate. |
 | Private Web reminders | Shared create/list/cancel and the same committed receipt. Web renders the notice; CLI can inspect its receipt metadata. Telegram delivery is not part of this proof. |
-| Saved conversations | CLI list/history use owner-scoped persisted Gateway data. Sharing a read path is not evidence of parity for editing, attachments, or recovery. |
-| Models, agent profiles, permissions and approvals | Discovery alone is not parity. Still verify selection, configuration and allowed/denied decisions through each applicable client. |
+| Saved conversations | CLI list/history read persisted Gateway data. Signed-in Web name and reasoning edits and noninteractive CLI edits share revision-checked storage; authenticated application and installed CLI tests cover rejection without partial changes. Other model-picker paths, attachments and recovery remain separate. |
+| Models, agent profiles, permissions and approvals | CLI can inspect approval history and a pending-action summary. A regular bearer token does not gain decision authority. Continue validating setup, configuration and the interactive review path. |
 | General workflows and resume | Existing Web scheduler functionality and CLI summaries are not the same lifecycle. The one-time reminder is the proven subset. |
 
 - Align Web, CLI, TUI and Telegram authentication, permissions, agent

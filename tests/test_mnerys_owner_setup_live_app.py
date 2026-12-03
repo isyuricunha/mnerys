@@ -24,6 +24,7 @@ _SCENARIO = textwrap.dedent("""
     socket.create_connection = refuse_network
 
     from app import app
+    from core.database import Session, SessionLocal
 
     phase = sys.argv[1]
     http = TestClient(app, base_url="http://local-test")
@@ -45,6 +46,23 @@ _SCENARIO = textwrap.dedent("""
     assert loaded.status_code == 200, loaded.status_code
     if phase == "fresh":
         assert loaded.json()["status"] == "not_started"
+        with SessionLocal.begin() as db:
+            db.add(Session(id="settings-fixture", owner=creds["username"], name="Original settings",
+                           endpoint_url="http://127.0.0.1:9/v1", model="fixture",
+                           incarnation_id="settings-epoch", revision=0))
+        shared = "/api/v1/sessions/settings-fixture"
+        web = "/api/session/settings-fixture"
+        invalid_edit = http.patch(web, headers=headers,
+                                  data={"name": "must not stick", "reasoning_effort": "invalid"})
+        assert invalid_edit.status_code == 400, invalid_edit.status_code
+        assert http.get(shared + "/settings").json()["name"] == "Original settings"
+        settings = http.patch(web, headers=headers, data={"name": "From browser", "expected_revision": "0"})
+        assert settings.status_code == 200, settings.status_code
+        assert settings.json()["revision"] == 1
+        assert http.get(shared + "/settings").json()["name"] == "From browser"
+        stale = http.patch(web, headers=headers, data={"name": "Stale rename", "expected_revision": "0"})
+        assert stale.status_code == 409
+        assert http.get(shared + "/settings").json()["revision"] == 1
         progress = http.patch(checklist, headers=headers, json={"action": "resume", "revision": 0})
         assert progress.status_code == 200, progress.status_code
         review = http.patch(checklist, headers=headers,
@@ -69,6 +87,8 @@ _SCENARIO = textwrap.dedent("""
     else:
         assert loaded.json()["status"] == "in_progress"
         assert loaded.json()["reviewed"] == ["identity"]
+        settings = http.get("/api/v1/sessions/settings-fixture/settings").json()
+        assert (settings["name"], settings["revision"]) == ("From browser", 1)
         saved = http.get(reminders)
         assert saved.status_code == 200, saved.status_code
         records = saved.json()["reminders"]
