@@ -7,9 +7,10 @@ hints are validated server-side against the registered endpoints: raw
 endpoint URLs and API keys are never accepted on this surface.
 """
 
-import json
 from collections.abc import Iterable
 from typing import Any
+
+from src.saved_history_visibility import displayable_history_metadata
 
 from core import database as core_database
 from core.database import (
@@ -142,13 +143,8 @@ def session_history_page(
         )
         history = []
         for row in rows:
-            meta: dict = {}
-            if row.meta_data:
-                try:
-                    meta = json.loads(row.meta_data)
-                except (ValueError, TypeError, RecursionError):
-                    continue
-            if not isinstance(meta, dict) or meta.get("hidden"):
+            meta = displayable_history_metadata(row.meta_data)
+            if meta is None:
                 continue
             history.append({
                 "role": row.role,

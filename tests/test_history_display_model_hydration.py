@@ -562,3 +562,34 @@ async def test_model_send_routes_hydrate_before_context_build(monkeypatch, path)
     assert contexts_built[0] is contexts_built[1]
     assert first_loads == 1
     assert manager.full_loads == 1
+
+
+def test_web_history_omits_corrupt_visibility_and_rechecks_durable_owner(monkeypatch):
+    engine, db_factory = _database()
+    _seed_session(db_factory, message_count=3)
+    with db_factory.begin() as db:
+        db.get(DbChatMessage, "message-1").meta_data = '["legacy", "not-an-object"]'
+        db.get(DbChatMessage, "message-2").meta_data = '{"hidden":'
+
+    class DisplayOnlyManager:
+        def get_session(self, _session_id):
+            pytest.fail("a saved history download must not enter runtime hydration")
+
+    admission = GatewayAdmission().admit(
+        Principal("alice", "browser"), "session-1", lambda _: SessionOwnership(owner_id="alice"),
+    )
+    monkeypatch.setattr(history_routes, "SessionLocal", db_factory)
+    monkeypatch.setattr(history_routes, "_verify_session_owner", lambda *_args: admission)
+    app = FastAPI()
+    app.include_router(history_routes.setup_history_routes(DisplayOnlyManager()))
+    try:
+        with TestClient(app) as client:
+            for path in ("/api/history/session-1", "/api/history/session-1?limit=10"):
+                response = client.get(path)
+                assert response.status_code == 200
+                assert [item["content"] for item in response.json()["history"]] == ["content-0"]
+            with db_factory.begin() as db:
+                db.get(DbSession, "session-1").owner = "other-owner"
+            assert client.get("/api/history/session-1?limit=10").status_code == 404
+    finally:
+        engine.dispose()

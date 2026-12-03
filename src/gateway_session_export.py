@@ -8,21 +8,12 @@ from sqlalchemy import and_
 from core import database
 from core.database import ChatMessage, Session
 from src.gateway_session_store import SessionStoreError, is_hidden_session_name
+from src.saved_history_visibility import displayable_history_metadata
 
 _EXPORT_ROLES = ("user", "assistant")
 _BLOCK_TYPES = {"text", "image_url", "input_image", "audio", "input_audio"}
 _MAX_EXPORT_BYTES = 16 * 1024 * 1024
 _MAX_SOURCE_CHARS = 8 * 1024 * 1024
-
-
-def _public_metadata(meta) -> bool:
-    if not meta:
-        return True
-    try:
-        attributes = json.loads(meta)
-    except (TypeError, ValueError, RecursionError):
-        return False
-    return isinstance(attributes, dict) and not attributes.get("hidden")
 
 
 def _visible_content(raw) -> str | None:
@@ -85,7 +76,7 @@ def read_session_export(session_id: str, *, owner: str | None, local_single_user
                 budget = len(json.dumps(export, ensure_ascii=True))
                 if budget > _MAX_EXPORT_BYTES:
                     raise SessionStoreError("The saved conversation is too large to export", status_code=413)
-            if row.role is None or not _public_metadata(row.meta_data):
+            if row.role is None or displayable_history_metadata(row.meta_data) is None:
                 continue
             if row.content_length is not None and row.content_length > _MAX_SOURCE_CHARS:
                 raise SessionStoreError("The saved conversation is too large to export", status_code=413)

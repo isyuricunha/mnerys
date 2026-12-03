@@ -8,11 +8,13 @@ import re
 from typing import Dict, Any, Optional
 
 from fastapi import APIRouter, Request, HTTPException, Depends
+from sqlalchemy import exists
 
 from core.models import ChatMessage
 from core.database import SessionLocal, ChatMessage as DbChatMessage, Session as DbSession
 from src.auth_helpers import effective_user, require_chat_api_token_scope
 from src.private_profile_lineage import has_private_profile_lineage
+from src.saved_history_visibility import displayable_history_metadata
 from src.topic_analyzer import analyze_topics
 from src.upload_handler import reserve_message_upload_references
 from src.tool_approval_scopes import CHAT_SESSION_APPROVAL_SIGNATURE_FIELD, sanitize_client_message_metadata
@@ -310,20 +312,18 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                 f"Referenced upload is no longer available: {missing_id}",
             )
 
-    def _db_history_entry(m: DbChatMessage) -> Dict[str, Any]:
-        entry = {"role": m.role, "content": strip_tui_local_context(_history_display_content(m.content))}
-        meta = {}
-        if m.meta_data:
-            try:
-                meta = json.loads(m.meta_data) or {}
-            except (json.JSONDecodeError, ValueError):
-                meta = {}
+    def _db_history_entry(m: DbChatMessage) -> Dict[str, Any] | None:
+        meta = displayable_history_metadata(m.meta_data)
+        if meta is None:
+            return None
         meta["_db_id"] = m.id
         if m.timestamp and "timestamp" not in meta:
             meta["timestamp"] = m.timestamp.isoformat() + "Z"
-        if meta:
-            entry["metadata"] = meta
-        return entry
+        return {
+            "role": m.role,
+            "content": strip_tui_local_context(_history_display_content(m.content)),
+            "metadata": meta,
+        }
 
     @router.get("/api/history/{session_id}")
     async def get_session_history(
@@ -333,101 +333,68 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
         offset: Optional[int] = None,
     ) -> Dict[str, Any]:
         admission = _verify_session_owner(request, session_id)
-        if limit is not None:
-            page_limit = max(1, min(int(limit), 100))
-            db = SessionLocal()
-            try:
-                db_session = db.query(DbSession).filter(DbSession.id == session_id).first()
-                if db_session is None:
+        owner = getattr(getattr(admission, "principal", None), "owner_id", None)
+        with SessionLocal() as db:
+            saved = db.query(
+                DbSession.owner, DbSession.incarnation_id, DbSession.model,
+                DbSession.endpoint_url, DbSession.endpoint_id, DbSession.name,
+            ).filter(DbSession.id == session_id).first()
+            if saved is not None:
+                if owner is not None and saved.owner != owner:
                     raise HTTPException(404, f"Session '{session_id}' not found")
-
-                total = (
-                    db.query(DbChatMessage)
-                    .filter(DbChatMessage.session_id == session_id)
-                    .count()
+                current_parent = exists().where(
+                    DbSession.id == DbChatMessage.session_id, DbSession.owner == saved.owner,
+                    DbSession.incarnation_id == saved.incarnation_id,
                 )
-                page_offset = int(offset) if offset is not None else max(total - page_limit, 0)
-                page_offset = max(0, min(page_offset, total))
-                # Keep display pagination page-scoped. ``get_session`` is the
-                # full model-context hydration seam and must not be entered here.
-                rows = (
-                    db.query(DbChatMessage)
-                    .filter(DbChatMessage.session_id == session_id)
-                    .order_by(DbChatMessage.timestamp)
-                    .offset(page_offset)
-                    .limit(page_limit)
-                    .all()
-                )
-                history_dict = [
-                    entry for entry in (_db_history_entry(m) for m in rows)
-                    if not (entry.get("metadata") or {}).get("hidden")
-                ]
+                messages = db.query(DbChatMessage).filter(DbChatMessage.session_id == session_id, current_parent)
+                paging = {}
+                if limit is not None:
+                    page_limit = max(1, min(int(limit), 100))
+                    total = messages.count()
+                    page_offset = int(offset) if offset is not None else max(total - page_limit, 0)
+                    page_offset = max(0, min(page_offset, total))
+                    paging = {"offset": page_offset, "limit": page_limit, "total": total}
+                ordered = messages.order_by(DbChatMessage.timestamp, DbChatMessage.id)
+                if paging:
+                    ordered = ordered.offset(page_offset).limit(page_limit)
+                rows = ordered.all()
+                if paging:
+                    paging["has_more_before"] = page_offset > 0
+                    paging["has_more_after"] = page_offset + len(rows) < total
+                entries = [entry for row in rows if (entry := _db_history_entry(row)) is not None]
                 return {
-                    "history": _project_history_approvals(history_dict, admission, session_id),
-                    "model": db_session.model,
-                    "endpoint_url": db_session.endpoint_url,
-                    "endpoint_id": getattr(db_session, "endpoint_id", None),
-                    "name": db_session.name,
-                    "offset": page_offset,
-                    "limit": page_limit,
-                    "total": total,
-                    "has_more_before": page_offset > 0,
-                    "has_more_after": page_offset + len(rows) < total,
+                    "history": _project_history_approvals(entries, admission, session_id),
+                    "model": saved.model,
+                    "endpoint_url": saved.endpoint_url,
+                    "endpoint_id": saved.endpoint_id,
+                    "name": saved.name,
+                    **paging,
                 }
-            finally:
-                db.close()
 
+        if limit is not None or owner is not None:
+            raise HTTPException(404, f"Session '{session_id}' not found")
+        # Preserve the inherited single-user display of process-only chats.
+        # Persisted sessions never enter this model-context hydration seam.
         try:
             session = session_manager.get_session(session_id)
         except KeyError:
-            raise HTTPException(404, f"Session '{session_id}' not found")
-
-        history_dict = []
+            raise HTTPException(404, f"Session '{session_id}' not found") from None
+        entries = []
         for msg in session.history:
             if isinstance(msg, ChatMessage):
-                # Skip hidden messages (e.g. compaction summaries for AI context)
-                if msg.metadata and msg.metadata.get("hidden"):
-                    continue
-                entry = {"role": msg.role, "content": strip_tui_local_context(_history_display_content(msg.content))}
-                if msg.metadata:
-                    entry["metadata"] = msg.metadata
-                history_dict.append(entry)
+                role, content, meta = msg.role, msg.content, msg.metadata or {}
             elif isinstance(msg, dict):
-                if msg.get("metadata", {}).get("hidden"):
-                    continue
-                entry = {
-                    "role": msg.get("role", ""),
-                    "content": strip_tui_local_context(_history_display_content(msg.get("content", ""))),
-                }
-                if msg.get("metadata"):
-                    entry["metadata"] = msg["metadata"]
-                history_dict.append(entry)
-
-        # Fallback: load from DB if in-memory renders empty. Display only —
-        # get_session above is the hydration seam, so nothing here writes back
-        # into session.history — rebuilding it from raw rows would overwrite
-        # parsed multimodal content and the _db_id edit/delete keys it just set.
-        if not history_dict:
-            db = SessionLocal()
-            try:
-                db_messages = (
-                    db.query(DbChatMessage)
-                    .filter(DbChatMessage.session_id == session_id)
-                    .order_by(DbChatMessage.timestamp)
-                    .all()
-                )
-                # Response excludes hidden messages, matching the in-memory path.
-                history_dict = [
-                    entry for entry in (_db_history_entry(m) for m in db_messages)
-                    if not (entry.get("metadata") or {}).get("hidden")
-                ]
-            except Exception as e:
-                logger.error(f"DB fallback failed for {session_id}: {e}")
-            finally:
-                db.close()
-
+                role, content, meta = msg.get("role", ""), msg.get("content", ""), msg.get("metadata") or {}
+            else:
+                continue
+            if not isinstance(meta, dict) or meta.get("hidden"):
+                continue
+            entry = {"role": role, "content": strip_tui_local_context(_history_display_content(content))}
+            if meta:
+                entry["metadata"] = meta
+            entries.append(entry)
         return {
-            "history": _project_history_approvals(history_dict, admission, session_id),
+            "history": _project_history_approvals(entries, admission, session_id),
             "model": session.model,
             "endpoint_url": session.endpoint_url,
             "endpoint_id": getattr(session, "endpoint_id", None),

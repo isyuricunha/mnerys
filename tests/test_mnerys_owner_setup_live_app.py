@@ -197,6 +197,10 @@ _SCENARIO = textwrap.dedent("""
         read_after_restart = http.get("/api/v1/sessions/export-fixture")
         assert read_after_restart.status_code == 200
         assert "Unmarked corrupt metadata." not in read_after_restart.text
+        for path in ("/api/history/export-fixture", "/api/history/export-fixture?limit=20"):
+            display = http.get(path)
+            assert display.status_code == 200 and "Visible prompt." in display.text
+            assert "Unmarked corrupt metadata." not in display.text and "Hidden draft." not in display.text
         saved = http.get(reminders)
         assert saved.status_code == 200, saved.status_code
         records = saved.json()["reminders"]
