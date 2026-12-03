@@ -278,10 +278,13 @@ def test_stop_before_response_headers_waits_for_exact_run_identity():
         "const streamRunId = res.headers.get('X-Odysseus-Run-Id')",
         "// Mark the chat log busy",
     )
+    saved_turn_module = (_REPO / "static/js/savedTurnLink.mjs").as_uri()
     script = f"""
+      import {{ makeSavedTurnLink }} from {json.dumps(saved_turn_module)};
       const calls = [];
       function _setForegroundChatBusy() {{}}
-      const window = {{}};
+      const window = globalThis.window = {{ location: {{ href: 'http://fixture.invalid/' }} }};
+      const API_BASE = '';
       const sessionModule = {{ getCurrentSessionId() {{ return 'session-1'; }} }};
       const fetch = async (url, options) => {{ calls.push({{ url, options }}); return {{ ok: true }}; }};
       {state_and_stop}
@@ -381,10 +384,13 @@ def test_resend_preserves_queued_stop_until_old_run_identity_arrives():
         "const streamRunId = res.headers.get('X-Odysseus-Run-Id')",
         "// Mark the chat log busy",
     )
+    saved_turn_module = (_REPO / "static/js/savedTurnLink.mjs").as_uri()
     script = f"""
+      import {{ makeSavedTurnLink }} from {json.dumps(saved_turn_module)};
       const calls = [];
       function _setForegroundChatBusy() {{}}
-      const window = {{}};
+      const window = globalThis.window = {{ location: {{ href: 'http://fixture.invalid/' }} }};
+      const API_BASE = '';
       const sessionModule = {{ getCurrentSessionId() {{ return 'session-1'; }} }};
       const fetch = async (url, options) => {{ calls.push({{ url, options }}); return {{ ok: true }}; }};
       {state_and_stop}
