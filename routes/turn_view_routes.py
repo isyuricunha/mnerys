@@ -7,8 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from core.middleware import with_asgi_root_path
-from routes.auth_routes import SESSION_COOKIE
-from src.auth_helpers import is_delegated_credential
+from routes.saved_view_helpers import saved_view_browser_owner, saved_view_headers
 from src.gateway_turn_records import TurnRecordError
 
 router = APIRouter(tags=["turn view"])
@@ -43,29 +42,10 @@ def read_saved_turn(
     return result
 
 
-def _browser_owner(request: Request) -> str:
-    auth = getattr(request.app.state, "auth_manager", None)
-    lookup = getattr(auth, "get_username_for_token", None)
-    owner = None
-    if callable(lookup) and not is_delegated_credential(request):
-        owner = lookup(request.cookies.get(SESSION_COOKIE))
-    if not owner:
-        raise HTTPException(401, "Sign in to view this turn")
-    return owner
-
-
-def _private_headers() -> dict[str, str]:
-    return {
-        "Cache-Control": "private, no-store",
-        "Referrer-Policy": "no-referrer",
-        "X-Robots-Tag": "noindex, nofollow",
-    }
-
-
 @router.get("/turns/{turn_id}", response_class=HTMLResponse)
 def turn_view(request: Request, turn_id: str) -> HTMLResponse:
     """Read the exact saved result; never start, resume, or approve work."""
-    owner = _browser_owner(request)
+    owner = saved_view_browser_owner(request, resource="turn")
     view = read_saved_turn(request, turn_id, owner)
     status = _STATUS.get(view["status"], "Unavailable")
     text = view["text"]
@@ -102,7 +82,7 @@ def turn_view(request: Request, turn_id: str) -> HTMLResponse:
 <p id="saved-turn-watch-detail" class="hint" role="status"></p>
 <p class="hint">Reload to check the saved status. Viewing this page does not run the model.</p>
 </main>{f'<script src="{script}" defer></script>' if can_watch else ''}</body></html>""",
-        headers=_private_headers(),
+        headers=saved_view_headers(),
     )
 
 
@@ -118,7 +98,7 @@ _APPROVAL_STATUS = {
 @router.get("/turns/{turn_id}/approvals", response_class=HTMLResponse)
 def turn_approval_history(request: Request, turn_id: str) -> HTMLResponse:
     """Browser counterpart of the CLI's read-only approval list."""
-    owner = _browser_owner(request)
+    owner = saved_view_browser_owner(request, resource="turn")
     if not _TURN_ID.fullmatch(turn_id):
         raise HTTPException(404, "Turn not found")
     records = getattr(request.app.state, "gateway_turn_records", None)
@@ -161,14 +141,14 @@ def turn_approval_history(request: Request, turn_id: str) -> HTMLResponse:
 <p class="hint">Up to 50 recent approvals in this conversation.</p>
 {results}
 </main></body></html>""",
-        headers=_private_headers(),
+        headers=saved_view_headers(),
     )
 
 
 @router.get("/turns/{turn_id}/conversation", response_class=HTMLResponse)
 def turn_conversation(request: Request, turn_id: str) -> HTMLResponse:
     """Show only recent exact IDs and statuses, never conversation text."""
-    owner = _browser_owner(request)
+    owner = saved_view_browser_owner(request, resource="turn")
     if not _TURN_ID.fullmatch(turn_id):
         raise HTTPException(404, "Turn not found")
     records = getattr(request.app.state, "gateway_turn_records", None)
@@ -213,5 +193,5 @@ def turn_conversation(request: Request, turn_id: str) -> HTMLResponse:
 <h1>Recent turns</h1>
 <p>Saved status only. Viewing this list does not run a model.</p>
 {cli}{result}</main></body></html>""",
-        headers=_private_headers(),
+        headers=saved_view_headers(),
     )

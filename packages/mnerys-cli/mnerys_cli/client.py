@@ -597,6 +597,8 @@ class GatewayClient:
                 raise ValueError
             if type(payload.get("has_more")) is not bool:
                 raise ValueError
+            if key == "runs" and "workflow_id" in payload and payload["workflow_id"] != workflow_id:
+                raise ValueError
         except ValueError:
             raise MnerysCliError("Gateway returned an invalid workflow view") from None
         columns = {
@@ -604,8 +606,11 @@ class GatewayClient:
             "runs": ("id", "status", "started_at", "finished_at"),
             "notifications": ("id", "workflow_id", "name", "status", "timestamp"),
         }[key]
-        return {key: [{name: row.get(name) for name in columns} for row in rows],
-                "has_more": payload["has_more"]}
+        result = {key: [{name: row.get(name) for name in columns} for row in rows],
+                  "has_more": payload["has_more"]}
+        if key == "runs" and "workflow_id" in payload:
+            result["workflow_id"] = payload["workflow_id"]
+        return result
 
     def list_reminders(self) -> dict:
         response = self._request("GET", "/api/v1/workflows/reminders", params={"include_paused": "true"})

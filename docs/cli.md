@@ -375,12 +375,17 @@ terminal state. Removed sessions cannot be opened through it.
 ```bash
 mnerys workflows list
 mnerys workflows runs WORKFLOW_ID --limit 20
+mnerys workflows link WORKFLOW_ID
 mnerys workflows notifications --json
 ```
 
 These commands show recent status and receipt metadata from the same
 scheduler used by Web. They do not execute a workflow, consume
 notifications, or expose prompts, output bodies or provider credentials.
+Open the link in a browser signed in to the same account to read the exact
+workflow's saved runs. A missing or unconfirmed workflow does not open a
+different one. The URL does not contain a token. The link requires a Gateway
+that confirms the workflow ID; older Gateways may still support `runs`.
 
 ## Private Web reminders
 

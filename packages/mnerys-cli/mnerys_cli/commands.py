@@ -507,15 +507,26 @@ def cmd_onboarding(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 def cmd_workflows(args: argparse.Namespace) -> int:
-    if (args.view == "runs") != (args.workflow_id is not None):
-        raise UsageError("Only 'mnerys workflows runs' takes a workflow ID")
-    if args.workflow_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.workflow_id):
+    if (args.view in {"runs", "link"}) != (args.workflow_id is not None):
+        raise UsageError("Only workflow runs and link take a workflow ID")
+    pattern = r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}" if args.view == "link" else r"[A-Za-z0-9_-]{1,128}"
+    if args.workflow_id is not None and not re.fullmatch(pattern, args.workflow_id):
         raise UsageError("Invalid workflow ID")
-    if not 1 <= args.limit <= 100:
+    if args.view == "link" and args.limit is not None:
+        raise UsageError("Workflow link does not accept a history limit")
+    limit = 50 if args.limit is None else args.limit
+    if not 1 <= limit <= 100:
         raise UsageError("Workflow limit must be between 1 and 100")
     _require_profile(args)
     with _client_for(args) as client:
-        result = client.workflow_view(args.view, workflow_id=args.workflow_id, limit=args.limit)
+        if args.view == "link":
+            url = _normalized_gateway_base(client.endpoint) + f"/workflows/{args.workflow_id}/runs"
+            result = client.workflow_view("runs", workflow_id=args.workflow_id, limit=1)
+            if result.get("workflow_id") != args.workflow_id:
+                raise MnerysCliError("Gateway did not confirm that workflow's Web history")
+            print(json.dumps({"url": url}) if args.json else url)
+            return 0
+        result = client.workflow_view(args.view, workflow_id=args.workflow_id, limit=limit)
     if args.json:
         print(json.dumps(result, ensure_ascii=True, indent=2))
         return 0

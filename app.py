@@ -835,6 +835,8 @@ app.state.gateway_turn_records = SqlTurnRecords(
 app.include_router(gateway_api_router)
 from routes.turn_view_routes import router as turn_view_router
 app.include_router(turn_view_router)
+from routes.workflow_view_routes import router as workflow_view_router
+app.include_router(workflow_view_router)
 
 # GitHub Copilot device-flow login
 from routes.copilot_routes import setup_copilot_routes

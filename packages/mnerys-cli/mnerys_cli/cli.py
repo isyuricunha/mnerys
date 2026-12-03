@@ -165,9 +165,9 @@ def build_parser() -> argparse.ArgumentParser:
     onboarding.add_argument("--json", action="store_true", help="structured output")
 
     workflows = _common_parser(subparsers, "workflows", "inspect saved workflow status and receipts")
-    workflows.add_argument("view", nargs="?", default="list", choices=("list", "runs", "notifications"))
-    workflows.add_argument("workflow_id", nargs="?", help="workflow ID for the runs view")
-    workflows.add_argument("--limit", default=50, type=int, help="number of recent entries, 1–100")
+    workflows.add_argument("view", nargs="?", default="list", choices=("list", "runs", "notifications", "link"))
+    workflows.add_argument("workflow_id", nargs="?", help="workflow ID for runs or link")
+    workflows.add_argument("--limit", type=int, help="number of recent entries, 1–100 (default 50)")
     workflows.add_argument("--json", action="store_true", help="structured output")
 
     reminders = _common_parser(subparsers, "reminders", "schedule private one-time Web reminders")
