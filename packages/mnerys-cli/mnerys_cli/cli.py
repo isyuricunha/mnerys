@@ -92,8 +92,8 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--json", action="store_true", help="structured output")
 
     sessions = _common_parser(subparsers, "sessions", "create, view or edit saved conversations")
-    sessions.add_argument("view", nargs="?", default="list", choices=("list", "new", "show", "settings", "edit", "export"))
-    sessions.add_argument("session_id", nargs="?", help="conversation ID for show, settings, edit or export")
+    sessions.add_argument("view", nargs="?", default="list", choices=("list", "new", "show", "settings", "edit", "export", "link"))
+    sessions.add_argument("session_id", nargs="?", help="conversation ID for show, settings, edit, export or link")
     sessions.add_argument("--name", help="conversation name for new or edit")
     sessions.add_argument("--model", help="registered model ID")
     sessions.add_argument("--endpoint-id", help="registered provider endpoint ID")

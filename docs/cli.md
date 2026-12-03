@@ -167,6 +167,7 @@ links and does not run inference.
 mnerys sessions list
 mnerys sessions new --name "Release planning" --model MODEL_ID --endpoint-id ENDPOINT_ID
 mnerys sessions show SESSION_ID --limit 50 --offset 0
+mnerys sessions link SESSION_ID
 mnerys chat --session SESSION_ID 'Continue this conversation.'
 ```
 
@@ -186,6 +187,9 @@ When more than one saved conversation is listed, `chat` requires
 `--session ID` (or an explicit `MNERYS_SESSION_ID`) before sending a
 message or uploading an attachment. Existing single-conversation and
 empty-account shortcuts still work.
+`link` prints a URL for the same active conversation in the signed-in Web app.
+It doesn't include the CLI credential or send a message. If the linked
+conversation isn't available, Web stops instead of opening another chat.
 `show` reads a page of message text without calling a model. Use
 `--json` for the page metadata and avoid forwarding output that contains
 private conversation text.

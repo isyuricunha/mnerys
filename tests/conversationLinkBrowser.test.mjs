@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { chromium } from 'playwright';
+
+test('installed CLI link selects exactly one Web conversation and a stale handoff cannot send', async () => {
+  const link = new URL(process.env.MNERYS_CONVERSATION_LINK_FIXTURE);
+  assert.equal(link.protocol, 'http:');
+  assert.equal(link.hostname, '127.0.0.1');
+  const sessionId = new URLSearchParams(link.hash.slice(1)).get('conversation');
+  assert.match(sessionId, /^[a-z0-9-]+$/);
+  assert.equal(link.search, '');
+  assert.ok(process.env.MNERYS_CONVERSATION_LINK_COOKIE);
+  const browser = await chromium.launch({
+    headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
+  });
+  try {
+    const context = await browser.newContext({ viewport: { width: 390, height: 720 }, serviceWorkers: 'block' });
+    await context.addCookies([{
+      url: link.origin, name: 'odysseus_session', value: process.env.MNERYS_CONVERSATION_LINK_COOKIE,
+    }]);
+    const writes = [];
+    await context.route('**/*', async route => {
+      const url = new URL(route.request().url());
+      if (url.origin !== link.origin) return await route.abort();
+      if (route.request().method() === 'POST' && ['/api/chat_stream', '/api/session'].includes(url.pathname)) {
+        writes.push(url.pathname);
+        return await route.abort();
+      }
+      return await route.continue();
+    });
+
+    const matching = await context.newPage();
+    const diagnostics = [];
+    matching.on('pageerror', error => diagnostics.push(String(error.stack || error.message).split('\n').slice(0, 4).join(' ')));
+    matching.on('response', response => {
+      const url = new URL(response.url());
+      if (url.origin === link.origin && response.status() >= 400) diagnostics.push(url.pathname + ': ' + response.status());
+    });
+    assert.equal((await matching.goto(link.href))?.status(), 200);
+    try {
+      await matching.waitForFunction(id =>
+        window.sessionModule?.getCurrentSessionId() === id &&
+        window.__odysseusSessionReadyId === id &&
+        window.sessionModule.savedConversationSubmitBlocked() === false, sessionId, { timeout: 12000 });
+    } catch (error) {
+      const metadata = await matching.evaluate(() => ({
+        path: location.pathname, title: document.title, header: document.getElementById('current-meta')?.textContent,
+        active: window.sessionModule?.getCurrentSessionId(), ready: window.__odysseusSessionReadyId,
+      }));
+      throw new Error(JSON.stringify({ metadata, diagnostics: diagnostics.slice(-12) }), { cause: error });
+    }
+    assert.equal(await matching.locator('#current-meta').textContent(), 'Created in installed CLI');
+    assert.equal(new URL(matching.url()).hash, link.hash);
+    const geometry = await matching.evaluate(async () => {
+      const input = document.getElementById('message');
+      const { autoResize } = await import('/static/js/ui.js?v=20260916largetoolscroll1');
+      input.value = 'Single synthetic line';
+      autoResize(input);
+      const before = parseFloat(input.style.height);
+      input.value = Array.from({length: 5}, () => 'Synthetic line').join('\n');
+      autoResize(input);
+      return {
+        before, after: parseFloat(input.style.height), ids: document.querySelectorAll('#message').length,
+        hidden: input._resizeClone.getAttribute('aria-hidden'),
+        cloneDisabled: input._resizeClone.disabled,
+      };
+    });
+    assert.equal(geometry.ids, 1);
+    assert.equal(geometry.hidden, 'true');
+    assert.equal(geometry.cloneDisabled, true);
+    assert.ok(geometry.after > geometry.before, JSON.stringify(geometry));
+
+    let missingHistory = [];
+    const missing = await context.newPage();
+    missing.on('request', request => {
+      if (new URL(request.url()).pathname.startsWith('/api/history/')) missingHistory.push(request.url());
+    });
+    await missing.goto(link.origin + '/#conversation=unknown-fixture-id');
+    await missing.waitForFunction(() =>
+      document.getElementById('current-meta')?.textContent === 'Conversation unavailable' &&
+      window.sessionModule?.getCurrentSessionId() === null &&
+      window.sessionModule.savedConversationSubmitBlocked() === true);
+    assert.deepEqual(missingHistory, []);
+    assert.equal(await missing.locator('#message').isDisabled(), true);
+    await missing.evaluate(async () => {
+      document.getElementById('message').value = 'Must not be sent';
+      await window.chatModule.handleChatSubmit(new Event('submit', { cancelable: true }));
+    });
+    await missing.evaluate(() => document.getElementById('sidebar-new-chat-btn').click());
+    await missing.waitForFunction(() =>
+      location.hash === '' && !window.sessionModule.savedConversationSubmitBlocked()
+      && !document.getElementById('message').disabled);
+    assert.deepEqual(writes, [], 'choosing New Chat should only reset the composer');
+
+    const disappeared = await context.newPage();
+    await disappeared.route(url => url.pathname === '/api/history/' + sessionId,
+      route => route.fulfill({ status: 404, json: { detail: 'missing' } }));
+    await disappeared.goto(link.href);
+    await disappeared.waitForFunction(id =>
+      window.sessionModule?.getCurrentSessionId() === id &&
+      window.__odysseusSessionRenderPendingId === '' &&
+      window.__odysseusSessionReadyId !== id &&
+      window.sessionModule.savedConversationSubmitBlocked() === true, sessionId);
+    assert.equal(await disappeared.locator('#message').isDisabled(), true);
+    assert.equal(new URL(disappeared.url()).hash, link.hash);
+    await disappeared.evaluate(async () => {
+      document.getElementById('message').value = 'Must not be sent after a 404';
+      await window.chatModule.handleChatSubmit(new Event('submit', { cancelable: true }));
+    });
+    assert.deepEqual(writes, []);
+  } finally {
+    await browser.close();
+  }
+});

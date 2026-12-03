@@ -644,7 +644,8 @@ export function isAutoScrolling() {
  * Auto-resize textarea based on content
  */
 export function autoResize(textarea) {
-  const lineHeight = parseInt(getComputedStyle(textarea).lineHeight);
+  const metrics = getComputedStyle(textarea);
+  const lineHeight = parseFloat(metrics.lineHeight);
   const isMobile = window.innerWidth <= 768;
   const maxHeight = isMobile ? 150 : lineHeight * 8;
 
@@ -652,7 +653,13 @@ export function autoResize(textarea) {
   let clone = textarea._resizeClone;
   if (!clone) {
     clone = textarea.cloneNode(false);
-    clone.style.cssText = getComputedStyle(textarea).cssText;
+    // This is a measuring surface, not a second form field or focus target.
+    for (const attr of ['id', 'name', 'autofocus', 'required', 'aria-label', 'aria-labelledby']) {
+      clone.removeAttribute(attr);
+    }
+    clone.disabled = true;
+    clone.tabIndex = -1;
+    clone.setAttribute('aria-hidden', 'true');
     clone.style.position = 'absolute';
     clone.style.visibility = 'hidden';
     clone.style.height = '0';
@@ -663,6 +670,18 @@ export function autoResize(textarea) {
     textarea.parentNode.appendChild(clone);
     textarea._resizeClone = clone;
   }
+  // Preserve wrapping and line metrics even when styles target the real ID.
+  for (const property of [
+    'font-family', 'font-size', 'font-weight', 'font-style', 'font-variant',
+    'line-height', 'letter-spacing', 'word-spacing', 'white-space', 'overflow-wrap',
+    'word-break', 'tab-size', 'text-indent', 'padding-top', 'padding-right',
+    'padding-bottom', 'padding-left', 'border-top-width', 'border-right-width',
+    'border-bottom-width', 'border-left-width', 'border-top-style',
+    'border-right-style', 'border-bottom-style', 'border-left-style',
+  ]) {
+    clone.style.setProperty(property, metrics.getPropertyValue(property));
+  }
+  clone.style.boxSizing = 'border-box';
   clone.style.width = textarea.offsetWidth + 'px';
   clone.value = textarea.value;
   clone.style.height = '0';

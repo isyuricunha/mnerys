@@ -711,7 +711,21 @@ socket.getaddrinfo = checked_resolve
             assert web_export.json()["name"] == cli_created["name"] == "Created in installed CLI"
             assert web_export.json()["model"] == cli_created["model"] == "native-text-fixture"
             assert web_export.json()["messages"] == []
-            assert len(provider_calls) == 1  # Creating a session does not generate a reply.
+            link = json.loads(cli("sessions", "link", cli_session_id, "--json"))["url"]
+            assert link == f"{endpoint}/#conversation={cli_session_id}"
+            if (node := shutil.which("node")) and (REPO / "node_modules/playwright").is_dir():
+                cookie = browser.cookies.get("odysseus_session")
+                assert cookie
+                checked = subprocess.run(
+                    [node, "--test", "tests/conversationLinkBrowser.test.mjs"], cwd=REPO,
+                    env={
+                        **os.environ, "MNERYS_CONVERSATION_LINK_FIXTURE": link,
+                        "MNERYS_CONVERSATION_LINK_COOKIE": cookie,
+                    },
+                    capture_output=True, text=True, timeout=45,
+                )
+                assert checked.returncode == 0, checked.stdout + checked.stderr
+            assert len(provider_calls) == 1  # Creating or opening a session does not generate a reply.
             # The normal composer did not explicitly select private context.
             assert private_documents["SOUL.md"] not in json.dumps(provider_calls)
             assert private_entry["text"] not in json.dumps(provider_calls)

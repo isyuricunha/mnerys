@@ -1584,8 +1584,9 @@ import { invalidateSettings } from './appConfig.js';
   export function init(apiBase) {
     API_BASE = apiBase;
     const activeSession = () => sessionModule.getCurrentSessionId?.();
-    initAgentProfiles(apiBase, activeSession, el('overflow-plus-btn'));
-    initTelegramLink(apiBase, activeSession, el('overflow-plus-btn'));
+    const toolsMenu = uiModule.el('overflow-plus-btn');
+    initAgentProfiles(apiBase, activeSession, toolsMenu);
+    initTelegramLink(apiBase, activeSession, toolsMenu);
     initOnboarding(apiBase);
     initWebReminders(apiBase);
     initSlashCommands({ apiBase, isStreaming: () => !!_getForegroundStreamState() });
@@ -2010,6 +2011,11 @@ import { invalidateSettings } from './appConfig.js';
    */
   export async function handleChatSubmit(e) {
     e.preventDefault();
+    if (sessionModule.savedConversationSubmitBlocked?.()) {
+      uiModule.showError('Open a saved conversation successfully or start a new chat before sending.');
+      return;
+    }
+    const linkedConversation = sessionModule.savedConversationLinkTarget?.();
     // Cancel research clarification timeout if active
     if (window._researchTimeoutTimer) {
       clearTimeout(window._researchTimeoutTimer);
@@ -2180,7 +2186,7 @@ import { invalidateSettings } from './appConfig.js';
     const _releaseSendFlag = () => {
       _sendInFlight = false;
       _syncForegroundStreamGlobals();
-      if (_earlyMessageInput) _earlyMessageInput.disabled = false;
+      if (_earlyMessageInput) _earlyMessageInput.disabled = !!sessionModule.savedConversationSubmitBlocked?.();
       if (submitBtn) submitBtn.classList.remove('send-pending');
     };
 
@@ -2231,6 +2237,13 @@ import { invalidateSettings } from './appConfig.js';
 
     if (!isIncognitoForSend) {
       await _adoptOpenedSessionBeforeAutoCreate();
+    }
+    if (linkedConversation && (
+      sessionModule.getCurrentSessionId() !== linkedConversation || sessionModule.savedConversationSubmitBlocked?.()
+    )) {
+      uiModule.showError('Conversation changed while preparing the message. Nothing was sent.');
+      _releaseSendFlag();
+      return;
     }
 
     // Pending chats need their creation-time route snapshot. An existing
@@ -2375,6 +2388,11 @@ import { invalidateSettings } from './appConfig.js';
     // able to name its run, so the Stop fires from its own header arrival
     // (see _rememberStreamRunId) even if this replacement dies before fetch.
     const streamSessionId = sessionModule.getCurrentSessionId();
+    if (linkedConversation && streamSessionId !== linkedConversation) {
+      uiModule.showError('Conversation changed while preparing the message. Nothing was sent.');
+      _releaseSendFlag();
+      return;
+    }
     const streamGeneration = (_streamGenerations.get(streamSessionId) || 0) + 1;
     _streamGenerations.set(streamSessionId, streamGeneration);
     const _sendState = { generation: streamGeneration, abortCtrl: null };
@@ -2598,7 +2616,7 @@ import { invalidateSettings } from './appConfig.js';
       if (!approvalForSend) {
         try {
           _sendPerf.mark('upload_begin');
-          ids = await fileHandlerModule.uploadPending({ sessionId: sessionModule.getCurrentSessionId() });
+          ids = await fileHandlerModule.uploadPending({ sessionId: streamSessionId });
           _sendPerf.mark('upload_done');
         } catch(e) {
           console.error('upload failed', e);

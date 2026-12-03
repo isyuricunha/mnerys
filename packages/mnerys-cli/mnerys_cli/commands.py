@@ -189,7 +189,7 @@ def _terminal_text(value: str, *, multiline: bool = False) -> str:
 
 def cmd_sessions(args: argparse.Namespace) -> int:
     if (args.view not in {"list", "new"}) != (args.session_id is not None):
-        raise UsageError("Only show, settings, edit and export take a conversation ID")
+        raise UsageError("Only show, settings, edit, export and link take a conversation ID")
     if args.session_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.session_id):
         raise UsageError("Invalid conversation ID")
     if args.view != "show" and (args.limit is not None or args.offset is not None):
@@ -221,6 +221,14 @@ def cmd_sessions(args: argparse.Namespace) -> int:
             result = client.create_session(**patch)
         elif args.view == "export":
             result = client.session_export(args.session_id)
+        elif args.view == "link":
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", args.session_id):
+                raise UsageError("Invalid conversation ID for a Web link")
+            url = _web_gateway_base(client.endpoint) + "/#conversation=" + args.session_id
+            confirmed = client.session_settings(args.session_id)
+            if confirmed.get("id") != args.session_id:
+                raise MnerysCliError("Gateway did not confirm the saved conversation")
+            result = {"url": url}
         elif args.view == "settings":
             result = client.session_settings(args.session_id)
         elif args.view == "edit":
@@ -243,7 +251,9 @@ def cmd_sessions(args: argparse.Namespace) -> int:
     if args.json or args.view == "export":
         print(json.dumps(result, ensure_ascii=True, indent=2))
         return 0
-    if args.view == "new":
+    if args.view == "link":
+        print(result["url"])
+    elif args.view == "new":
         print("Created conversation: " + result["id"])
         print("Continue with: mnerys chat --session " + result["id"] + " MESSAGE")
     elif args.view in {"settings", "edit"}:
@@ -266,7 +276,7 @@ def cmd_sessions(args: argparse.Namespace) -> int:
     return 0
 
 
-def _turn_web_link(endpoint: str, turn_id: str) -> str:
+def _web_gateway_base(endpoint: str) -> str:
     try:
         parsed = urlsplit(endpoint)
         _ = parsed.port
@@ -279,7 +289,11 @@ def _turn_web_link(endpoint: str, turn_id: str) -> str:
             raise ValueError
     except ValueError:
         raise UsageError("A Web link requires a Gateway base URL without credentials, query or fragment") from None
-    return endpoint.rstrip("/") + "/turns/" + turn_id
+    return endpoint.rstrip("/")
+
+
+def _turn_web_link(endpoint: str, turn_id: str) -> str:
+    return _web_gateway_base(endpoint) + "/turns/" + turn_id
 
 
 def _watch_saved_turn(client: GatewayClient, turn_id: str, *, seconds: int, live: bool = False) -> dict:

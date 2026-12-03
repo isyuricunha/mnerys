@@ -327,6 +327,31 @@ def test_unconfirmed_conversation_list_is_not_used_to_select_or_create(payload):
         client.sessions()
 
 
+def test_conversation_link_confirms_only_exact_owner_id_without_creating_or_sending(monkeypatch, capsys, tmp_path):
+    from mnerys_cli.cli import main
+
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("MNERYS_TOKEN", "synthetic-credential")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    requests = []
+
+    def respond(request):
+        requests.append((request.method, request.url.path))
+        if request.url.path == "/api/v1/sessions/saved-chat/settings":
+            return _ok_json({"id": "saved-chat", "revision": 2})
+        return _ok_json({"detail": "Session not found"}, 404)
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token, **kwargs: GatewayClient(
+        endpoint, token, transport=_transport(respond), **kwargs,
+    ))
+    assert main(["sessions", "link", "saved-chat", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"url": "https://fixture.invalid/#conversation=saved-chat"}
+    assert main(["sessions", "link", "unknown", "--json"]) == 1
+    assert capsys.readouterr().out == ""
+    assert requests == [("GET", "/api/v1/sessions/saved-chat/settings"),
+                        ("GET", "/api/v1/sessions/unknown/settings")]
+
+
 def test_explicit_conversation_creation_uses_one_gateway_request(monkeypatch, capsys, tmp_path):
     from mnerys_cli.cli import main
 

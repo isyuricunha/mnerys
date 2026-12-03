@@ -16,6 +16,37 @@ const API_BASE = window.location.origin;
 let sessions = [];
 let currentSessionId = null;
 let _sessionNavToken = 0;
+let _verifiedConversationLink = null;
+let _failedSavedSelection = null;
+const CONVERSATION_LINK_PREFIX = '#conversation=';
+
+function _conversationLinkTarget() {
+  const hash = String(window.location.hash || '');
+  if (!hash.startsWith(CONVERSATION_LINK_PREFIX)) return null;
+  const id = hash.slice(CONVERSATION_LINK_PREFIX.length);
+  return /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id) ? id : '';
+}
+
+export function savedConversationLinkTarget() {
+  return _conversationLinkTarget();
+}
+
+export function savedConversationSubmitBlocked() {
+  const target = _conversationLinkTarget();
+  if (target !== null) {
+    return !target || _verifiedConversationLink !== target || currentSessionId !== target;
+  }
+  return !!currentSessionId && _failedSavedSelection === currentSessionId;
+}
+
+function _showConversationLinkUnavailable() {
+  const message = 'This conversation is unavailable. Choose a conversation or start a new chat.';
+  const input = document.getElementById('message');
+  if (input) input.disabled = true;
+  const title = document.getElementById('current-meta');
+  if (title) title.textContent = 'Conversation unavailable';
+  uiModule.showError(message);
+}
 let _skipAutoSelect = false;
 let _suppressNextSessionLoading = false;
 let _rootFreshChatApplied = false;
@@ -1902,8 +1933,8 @@ export async function loadSessions() {
     // Use prefetched data from login page if available (first load only)
     const prefetched = sessionStorage.getItem('ody-prefetch-sessions');
     let fetched;
-    if (prefetched) {
-      sessionStorage.removeItem('ody-prefetch-sessions');
+    if (prefetched) sessionStorage.removeItem('ody-prefetch-sessions');
+    if (prefetched && _conversationLinkTarget() === null) {
       fetched = JSON.parse(prefetched);
     } else {
       let url = `${API_BASE}/api/sessions`;
@@ -1944,6 +1975,17 @@ export async function loadSessions() {
     // most recently appended a message.
     const _isTransient = (s) => !!s && (s.folder === 'Assistant' || s.folder === 'Tasks' || _isUnsavedCompareSession(s));
     const _realSessions = activeSessions.filter(s => !_isTransient(s));
+    const linkTarget = _conversationLinkTarget();
+    if (linkTarget !== null) {
+      // An explicit handoff never falls back to the remembered or newest chat.
+      if (!linkTarget || !_realSessions.some(s => s.id === linkTarget && !s.is_openclaw && s.id !== 'openclaw')) {
+        _verifiedConversationLink = null;
+        _showConversationLinkUnavailable();
+      } else if (_verifiedConversationLink !== linkTarget || currentSessionId !== linkTarget) {
+        await selectSession(linkTarget, { keepSidebar: true, exactLink: true });
+      }
+      return true;
+    }
     let hashId = window.location.hash.replace('#', '');
     if (/^(document|note|image|email|event|task|skill|research)-/.test(hashId) || /^open=notes&note=/.test(hashId)) {
       hashId = '';
@@ -2061,15 +2103,20 @@ export async function loadSessions() {
   }
 }
 
-export async function selectSession(id, { keepSidebar = false, showLoading = true, immediateLoading = false } = {}) {
+export async function selectSession(
+  id, { keepSidebar = false, showLoading = true, immediateLoading = false, exactLink = false } = {},
+) {
   // Exit compare mode cleanly if active
   if (window.compareModule && window.compareModule.isActive()) {
     window.compareModule.deactivate(true);
     return; // deactivate does a page reload
   }
   let navToken = 0;
+  let loadingTimer = null;
+  let selectionReady = false;
   try {
     navToken = ++_sessionNavToken;
+    _verifiedConversationLink = null;
     window.__odysseusSessionRenderPendingId = id;
     const prevSessionId = currentSessionId;
     // Selecting a real persisted chat cancels any deferred "New Chat" model
@@ -2098,7 +2145,7 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
     // real conversation.
     const _meta = sessions.find(s => s.id === id);
     const _isTransientChat = !!_meta && (_meta.folder === 'Assistant' || _meta.folder === 'Tasks');
-    if (!_isTransientChat) {
+    if (!exactLink && !_isTransientChat) {
       Storage.set('lastSessionId', id);
       // Update URL hash without triggering hashchange handler
       if (window.location.hash !== '#' + id) {
@@ -2193,7 +2240,6 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
     const isOC = meta && (meta.is_openclaw || id === 'openclaw');
     let msgHistory = [], modelName = null, pageInfo = null;
     let paintedLoading = false;
-    let loadingTimer = null;
     let loadingPaintReady = Promise.resolve();
     if (!isOC) {
       if (showLoading && chatHistory && prevSessionId !== id) {
@@ -2206,7 +2252,9 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
         }, loadingDelayMs);
       }
       const res = await fetch(_historyUrl(id, { limit: _historyPageLimit() }));
+      if (!res.ok) throw new Error('Conversation history could not be confirmed.');
       const data = await res.json();
+      if (!Array.isArray(data?.history)) throw new Error('Invalid conversation history.');
       if (loadingTimer) {
         clearTimeout(loadingTimer);
         loadingTimer = null;
@@ -2245,6 +2293,7 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
     const isSameSession = (prevSessionId === id);
     const hasExistingBubbles = chatHistory && chatHistory.querySelectorAll('.msg').length > 0;
     const wouldWipe = !isOC && !msgHistory.length && isSameSession && hasExistingBubbles;
+    selectionReady = true;
     if (wouldWipe) {
       // Skip the fade/reload; we're already showing the right content.
       if (chatHistory) chatHistory.classList.remove('no-animate');
@@ -2369,24 +2418,33 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
     }
 
   } catch (error) {
+    selectionReady = false;
+    if (navToken !== _sessionNavToken || currentSessionId !== id) return;
     console.error('Error in selectSession:', error);
     const chatHistory = uiModule.el('chat-history');
-    if (chatHistory?.querySelector('.session-loading-state')) {
+    if (chatHistory) {
       chatHistory.innerHTML = '';
       chatHistory.style.opacity = '1';
       chatHistory.classList.remove('no-animate');
       const msg = document.createElement('div');
       msg.className = 'msg msg-ai';
-      msg.innerHTML = `<div class="body">Failed to load this chat. ${uiModule.esc ? uiModule.esc(error.message || '') : ''}</div>`;
+      msg.textContent = 'Could not load this conversation. Try opening it again or choose another chat.';
       chatHistory.appendChild(msg);
     }
-    uiModule.showError('Failed to load session: ' + error.message);
+    if (exactLink) _showConversationLinkUnavailable();
+    else uiModule.showError('Could not load this conversation.');
   } finally {
+    if (loadingTimer !== null) clearTimeout(loadingTimer);
     if (navToken === _sessionNavToken && currentSessionId === id) {
+      _failedSavedSelection = selectionReady ? null : id;
+      if (exactLink && selectionReady && _conversationLinkTarget() === id) {
+        _verifiedConversationLink = id;
+        Storage.set('lastSessionId', id);
+      }
       const msgInput = document.getElementById('message');
-      if (msgInput) msgInput.disabled = false;
+      if (msgInput) msgInput.disabled = savedConversationSubmitBlocked();
       window.__odysseusSessionRenderPendingId = '';
-      window.__odysseusSessionReadyId = id;
+      window.__odysseusSessionReadyId = selectionReady ? id : '';
     }
     // Memory warmup must not block chat switching. The memories panel can load
     // on demand; this is only a delayed cache refresh when the foreground chat
@@ -2655,6 +2713,7 @@ export function getCurrentEndpointUrl() {
 }
 
 export function setCurrentSessionId(id) {
+  const wasBlocked = savedConversationSubmitBlocked();
   _sessionNavToken++;
   currentSessionId = id;
   window.dispatchEvent(new CustomEvent('odysseus:session-changed', {
@@ -2665,6 +2724,10 @@ export function setCurrentSessionId(id) {
     _suppressNextSessionLoading = true;
     Storage.remove('lastSessionId');
     history.replaceState(null, '', window.location.pathname);
+    _verifiedConversationLink = null;
+    _failedSavedSelection = null;
+    const input = document.getElementById('message');
+    if (wasBlocked && input) input.disabled = false;
     document.querySelectorAll('.list-item.active-session, .session-item.active').forEach(el => {
       el.classList.remove('active-session', 'active');
     });
@@ -2832,6 +2895,10 @@ export function initDragSort() {
 // by their own click handlers in chatRenderer.js and must not trigger
 // session navigation (which would reset the active chat).
 window.addEventListener('hashchange', () => {
+  if (_conversationLinkTarget() !== null) {
+    void loadSessions();
+    return;
+  }
   const hashId = window.location.hash.replace('#', '');
   if (/^(document|note|image|email|event|task|skill|research)-/.test(hashId) || /^open=notes&note=/.test(hashId)) return;
   if (hashId && hashId !== currentSessionId) {
@@ -4081,6 +4148,8 @@ const sessionModule = {
   selectSession,
   createDirectChat,
   materializePendingSession,
+  savedConversationSubmitBlocked,
+  savedConversationLinkTarget,
   preMaterializePendingSession,
   hasPendingChat,
   getPendingChat,
