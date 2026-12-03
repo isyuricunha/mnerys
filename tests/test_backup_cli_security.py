@@ -382,3 +382,93 @@ def test_partial_archive_write_does_not_replace_previous_archive(tmp_path, monke
         ))
     assert archive.read_bytes() == b"previous archive"
     assert not list(tmp_path.glob(".stable.tgz.*.partial"))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Directory descriptor durability is a POSIX check")
+def test_snapshot_and_restore_sync_publication_directories(tmp_path, monkeypatch):
+    import stat
+
+    backup = _load_backup_cli()
+    repo = tmp_path / "repo"
+    data = repo / "data"
+    (data / "sub").mkdir(parents=True)
+    (data / "sub" / "saved.txt").write_text("Saved fixture")
+    _patch_repo(backup, monkeypatch, repo)
+    archive = tmp_path / "restore.tgz"
+    original_sync = os.fsync
+    synchronized = []
+
+    def track_sync(fd):
+        synchronized.append("directory" if stat.S_ISDIR(os.fstat(fd).st_mode) else "file")
+        original_sync(fd)
+
+    monkeypatch.setattr(backup.os, "fsync", track_sync)
+    backup.cmd_snapshot(SimpleNamespace(out=str(archive), include_research=False,
+                                        include_attachments=False, pretty=False))
+    assert archive.is_file()
+    assert synchronized[-2:] == ["file", "directory"]
+    synchronized.clear()
+    (data / "sub" / "saved.txt").write_text("Newer fixture")
+    backup.cmd_restore(_restore_args(archive))
+    assert (data / "sub" / "saved.txt").read_text() == "Saved fixture"
+    assert ["file", "directory"] == synchronized[:2]
+    assert synchronized[-1] == "directory"
+    assert (next(repo.glob("data.before-restore-*")) / "data/sub/saved.txt").read_text() == "Newer fixture"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Directory descriptor durability is a POSIX check")
+def test_restore_reports_uncertain_activation_without_discarding_prior_data(tmp_path, monkeypatch, capsys):
+    backup = _load_backup_cli()
+    repo = tmp_path / "repo"
+    data = repo / "data"
+    data.mkdir(parents=True)
+    (data / "existing.txt").write_text("Current fixture")
+    _patch_repo(backup, monkeypatch, repo)
+    archive = tmp_path / "restore.tgz"
+    with tarfile.open(archive, "w:gz") as tar:
+        payload = b"Archived fixture"
+        member = tarfile.TarInfo("data/archived.txt")
+        member.size = len(payload)
+        tar.addfile(member, io.BytesIO(payload))
+
+    original_sync = backup._sync_directory
+
+    def sync(path):
+        if path == repo and (data / "archived.txt").is_file():
+            raise OSError("isolated directory sync failure")
+        original_sync(path)
+
+    monkeypatch.setattr(backup, "_sync_directory", sync)
+    with pytest.raises(SystemExit):
+        backup.cmd_restore(_restore_args(archive))
+    output = capsys.readouterr()
+    assert "restore activated but directory sync was not confirmed" in output.err.lower()
+    assert "current data is unchanged" not in output.err.lower()
+    assert (data / "archived.txt").read_text() == "Archived fixture"
+    assert (next(repo.glob("data.before-restore-*")) / "data/existing.txt").read_text() == "Current fixture"
+    assert not list(repo.glob(".mnerys-restore-*"))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Directory descriptor durability is a POSIX check")
+def test_snapshot_reports_uncertain_publication_after_directory_sync_error(tmp_path, monkeypatch, capsys):
+    backup = _load_backup_cli()
+    repo = tmp_path / "repo"
+    data = repo / "data"
+    data.mkdir(parents=True)
+    (data / "existing.txt").write_text("Current fixture")
+    _patch_repo(backup, monkeypatch, repo)
+    archive = tmp_path / "stable.tgz"
+    archive.write_bytes(b"Previous fixture")
+
+    def sync(_path):
+        raise OSError("isolated directory sync failure")
+
+    monkeypatch.setattr(backup, "_sync_directory", sync)
+    with pytest.raises(SystemExit):
+        backup.cmd_snapshot(SimpleNamespace(out=str(archive), include_research=False,
+                                            include_attachments=False, pretty=False))
+    output = capsys.readouterr()
+    assert "snapshot published but directory sync was not confirmed" in output.err
+    assert "previous archive unchanged" not in output.err
+    backup.cmd_verify(_verify_args(archive))
+    assert not list(tmp_path.glob(".stable.tgz.*.partial"))

@@ -92,7 +92,11 @@ installed CLI. To rehearse rollback, stop the candidate, restore the
 pre-upgrade snapshot into another directory, and point the previous release
 at that directory. Do not start old code on a database it has not been
 verified to support. Keep the candidate directory for investigation and
-recovery of changes made after the snapshot. The local release-source
+recovery of changes made after the snapshot. On POSIX, the backup tool
+syncs the published archive directory, and restore syncs staged files and
+the directories involved in activation. Restore still uses separate renames:
+if interrupted, keep writers stopped and verify both the active data path
+and the retained previous state before restarting. The local release-source
 rehearsal is in `tests/test_mnerys_native_server_rollback.py`; it is not a secure
 production rollback plan or a Docker/ARM certification.
 

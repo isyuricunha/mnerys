@@ -125,6 +125,17 @@ def _open_regular_snapshot_source(path, flags):
     return fd
 
 
+def _sync_directory(path: Path) -> None:
+    """Persist POSIX directory entries separately from file contents."""
+    if os.name != "posix":
+        return
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def cmd_snapshot(args):
     """Publish a private archive only after all database and file copies succeed."""
     data = _checked_data_path()
@@ -136,6 +147,7 @@ def cmd_snapshot(args):
     _reject_output_inside_data(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
+    published = False
     total_bytes = files_added = 0
     try:
         selected = {}
@@ -177,7 +189,14 @@ def cmd_snapshot(args):
             with temporary.open("rb+") as saved:
                 os.fsync(saved.fileno())
             os.replace(temporary, out_path)
+            published = True
+            try:
+                _sync_directory(out_path.parent)
+            except OSError as exc:
+                fail(f"snapshot published but directory sync was not confirmed: {exc}")
     except (OSError, sqlite3.Error, tarfile.TarError) as exc:
+        if published:
+            fail(f"snapshot published but staging cleanup failed: {exc}")
         fail(f"snapshot failed; previous archive unchanged: {exc}")
     finally:
         if temporary is not None:
@@ -278,7 +297,7 @@ def _validate_restore_members(members):
             fail(f"refusing tarball with special file entry: {m.name!r}")
 
 
-def _extract_restore_members(tar, members, root: Path) -> None:
+def _extract_restore_members(tar, members, root: Path, *, sync_files: bool = False) -> None:
     """Extract only regular files/directories after validation."""
     for m in members:
         target = root.joinpath(*PurePosixPath(m.name).parts)
@@ -291,6 +310,9 @@ def _extract_restore_members(tar, members, root: Path) -> None:
             fail(f"extract failed: could not read {m.name!r}")
         with src, open(target, "wb") as dst:
             shutil.copyfileobj(src, dst)
+            if sync_files:
+                dst.flush()
+                os.fsync(dst.fileno())
 
 
 def cmd_restore(args):
@@ -317,12 +339,15 @@ def cmd_restore(args):
             with _read_complete_archive(path) as tar:
                 members = tar.getmembers()
                 _validate_restore_members(members)
-                _extract_restore_members(tar, members, staged_root)
+                _extract_restore_members(tar, members, staged_root, sync_files=not check_only)
             for file in staged_data.rglob("*"):
                 if file.is_file() and _is_sqlite_file(file, file.relative_to(staged_data)):
                     with closing(_sqlite_read_only(file)) as connection:
                         _check_sqlite(connection)
                     sqlite_databases_checked += 1
+            if not check_only:
+                for folder, _dirs, _files in os.walk(staged_root, topdown=False):
+                    _sync_directory(Path(folder))
         except (tarfile.TarError, OSError, sqlite3.Error, EOFError, zlib.error) as exc:
             fail(f"could not stage restore; current data is unchanged: {exc}")
 
@@ -338,13 +363,22 @@ def cmd_restore(args):
         # Stage and live data share a filesystem. Keep the old state until
         # validation/extraction succeeds, and roll back a failed activation.
         slot = None
+        activated = False
         try:
             if live.exists():
                 slot = Path(tempfile.mkdtemp(prefix=f"{live.name}.before-restore-", dir=live.parent))
                 stash = slot / live.name
                 os.rename(live, stash)
+                _sync_directory(slot)
+                _sync_directory(live.parent)
             os.rename(staged_data, live)
+            activated = True
+            _sync_directory(staged_root)
+            _sync_directory(live.parent)
         except (OSError, KeyboardInterrupt) as exc:
+            if activated or (not staged_data.exists() and live.is_dir()):
+                retained = f"; previous data remains at {stash}" if stash is not None else ""
+                fail(f"restore activated but directory sync was not confirmed{retained}; keep writers stopped: {exc}")
             if stash is not None and stash.exists():
                 if live.exists() or live.is_symlink():
                     fail(f"could not activate restore; previous data remains at {stash}")
@@ -352,6 +386,11 @@ def cmd_restore(args):
                     os.rename(stash, live)
                 except OSError:
                     fail(f"could not activate restore or roll back; previous data remains at {stash}")
+                try:
+                    _sync_directory(slot)
+                    _sync_directory(live.parent)
+                except OSError:
+                    fail("previous data moved back but directory sync was not confirmed; keep writers stopped")
             if slot is not None:
                 slot.rmdir()
             fail(f"could not activate restore; current data is unchanged: {exc}")
