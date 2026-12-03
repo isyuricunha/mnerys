@@ -159,6 +159,7 @@ _SCENARIO = textwrap.dedent("""
         saved_view = http.get("/turns/saved-turn")
         assert saved_view.status_code == 200, saved_view.text
         assert "&lt;em&gt;literal reply&lt;/em&gt;" in saved_view.text
+        assert "mnerys turns watch saved-turn --live" in saved_view.text
         assert "<em>literal reply</em>" not in saved_view.text
         assert saved_view.headers["Cache-Control"] == "private, no-store"
         watched = http.get("/api/v1/turns/saved-turn/saved-view")
@@ -189,6 +190,7 @@ _SCENARIO = textwrap.dedent("""
         })
         assert originated.status_code == 200, (originated.status_code, originated.text)
         originated_id = originated.headers["x-odysseus-run-id"]
+        assert originated.headers["x-mnerys-saved-turn"] == originated_id
         assert len(calls) == 1 and "Four, from the local Web fixture." in originated.text, originated.text
         issued = http.post("/api/tokens", headers=headers, data={"name": "Local strict parity", "profile": "chat"})
         assert issued.status_code == 200, (issued.status_code, issued.text)
@@ -209,6 +211,7 @@ _SCENARIO = textwrap.dedent("""
         })
         assert ordinary_web.status_code == 200, (ordinary_web.status_code, ordinary_web.text)
         normal_id = ordinary_web.headers["x-odysseus-run-id"]
+        assert ordinary_web.headers["x-mnerys-saved-turn"] == normal_id
         assert normal_id != originated_id and len(calls) == 2
         observed = http.get(f"/api/v1/turns/{normal_id}/saved-view?after_text=0")
         assert observed.json() == {

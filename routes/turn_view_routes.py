@@ -76,6 +76,7 @@ def turn_view(request: Request, turn_id: str) -> HTMLResponse:
 <h1>Saved turn</h1>
 <p><strong id="saved-turn-status" aria-live="polite">{status}</strong> · <span>Read only</span></p>
 <p class="turn-id"><span>Turn ID:</span> <code>{turn_id}</code></p>
+<p class="turn-id"><span>Follow from CLI:</span> <code>mnerys turns watch {turn_id} --live</code></p>
 {result}
 <section id="saved-turn-preview" aria-labelledby="preview" hidden>
 <h2 id="preview">Live preview (incomplete)</h2><pre dir="auto"></pre></section>

@@ -620,6 +620,7 @@ socket.getaddrinfo = checked_resolve
         }) as origin:
             assert origin.status_code == 200
             shared_id = origin.headers["x-odysseus-run-id"]
+            assert origin.headers["x-mnerys-saved-turn"] == shared_id
             try:
                 assert first_chunk.wait(timeout=8), "The simulated provider did not send its first chunk"
                 # The native completion gate intentionally holds raw model
@@ -736,7 +737,7 @@ def test_live_watch_is_read_only_and_reports_final_saved_response(live_env):
     assert forbidden.status_code == 404 and "literal" not in forbidden.text
 
 
-@pytest.mark.parametrize("script", ["turnWatchBrowser.test.mjs", "imageCatalogBrowser.test.mjs"])
+@pytest.mark.parametrize("script", ["turnWatchBrowser.test.mjs", "imageCatalogBrowser.test.mjs", "savedTurnLinkBrowser.test.mjs"])
 def test_real_browser_checks_web_cli_parity(live_env, script):
     node = shutil.which("node")
     if not node or not (REPO / "node_modules/playwright").is_dir():

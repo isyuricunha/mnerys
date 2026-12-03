@@ -245,8 +245,10 @@ finished; check `status`. Cancellation applies to the exact active
 turn and does not undo effects that might already have happened.
 
 `turns link` prints a Web URL locally without reading the saved token or
-contacting the server. Sign in to the same Mnerys account in a browser
-before following that URL. The page shows committed status and, when
+contacting the server. For a turn with a saved view, the Web composer
+offers **Open saved turn** on the streamed reply. The page also gives
+you the exact CLI watch command. Sign in to the same Mnerys account in a
+browser before following that URL. The page shows committed status and, when
 available, the saved completed reply as plain text. The URL does not grant
 access. Opening or reloading it does not start inference or accept a tool
 approval. Choose **Watch status** on the active Web page, or use

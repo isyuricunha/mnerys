@@ -97,6 +97,7 @@ def start_strict_text_web_response(
             profile_scoped=profile_context is not None,
         )
 
+    shared_records = records if owner and getattr(session, "incarnation_id", None) else None
     try:
         delivery = gateway.open_composed_detached_text_events(
             admission, session,
@@ -125,7 +126,7 @@ def start_strict_text_web_response(
                 ),
             ),
             web_strict_text=True,
-            records=records if owner and getattr(session, "incarnation_id", None) else None,
+            records=shared_records,
         )
     except AdmissionDenied as exc:
         raise HTTPException(exc.status_code, exc.detail) from exc
@@ -143,10 +144,10 @@ def start_strict_text_web_response(
         ):
             yield item
 
-    return StreamingResponse(
-        frames(), media_type="text/event-stream",
-        headers=_headers(delivery.run_id),
-    )
+    headers = _headers(delivery.run_id)
+    if shared_records is not None and not admission.principal.delegated:
+        headers["X-Mnerys-Saved-Turn"] = delivery.run_id
+    return StreamingResponse(frames(), media_type="text/event-stream", headers=headers)
 
 
 def resume_strict_text_web_response(

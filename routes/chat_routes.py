@@ -5272,6 +5272,8 @@ def setup_chat_routes(
         }
         if _delivery.run_id is not None:
             _stream_headers["X-Odysseus-Run-Id"] = _delivery.run_id
+            if _delivery.has_saved_view and not _admitted_session.principal.delegated:
+                _stream_headers["X-Mnerys-Saved-Turn"] = _delivery.run_id
         return StreamingResponse(
             _delivery.events,
             media_type="text/event-stream",

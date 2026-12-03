@@ -41,6 +41,7 @@ import {
   inheritModelRouteState,
 } from './chatModelProvenance.js';
 import { createTerminalStreamError, isRecoverableStreamError } from './chatStreamErrors.js';
+import { makeSavedTurnLink } from './savedTurnLink.mjs';
 import { toolEventCallId, toolNodeForEvent } from './toolEventIdentity.mjs';
 import { toolReceiptStatus, toolOutputHeading } from './toolReceiptPresentation.mjs';
 import { projectToolRoundText } from './toolRoundPresentation.mjs';
@@ -3067,6 +3068,8 @@ import { invalidateSettings } from './appConfig.js';
       const streamRunId = res.headers.get('X-Odysseus-Run-Id') || '';
       const streamGatewayProfile = res.headers.get('X-Mnerys-Gateway-Profile') || '';
       if (streamRunId) _rememberStreamRunId(streamSessionId, streamRunId, streamGeneration);
+      const savedTurnLink = makeSavedTurnLink(res.headers, API_BASE);
+      if (savedTurnLink) holder.appendChild(savedTurnLink);
 
       // Mark the chat log busy while streaming so screen readers wait for the
       // settled response instead of announcing every token. Cleared in finally.
@@ -5710,6 +5713,7 @@ import { invalidateSettings } from './appConfig.js';
         if (!footerTarget.querySelector('.msg-footer')) {
           footerTarget.appendChild(createMsgFooter(footerTarget, { animate: true }));
         }
+        if (savedTurnLink) (footerTarget.querySelector('.msg-actions') || footerTarget).appendChild(savedTurnLink);
         if (_generatedImagesForTurn.length && !_isBgFinal) {
           _generatedImagesForTurn.forEach(imgData => _appendGeneratedImageBubble(imgData, streamSessionId));
         }
