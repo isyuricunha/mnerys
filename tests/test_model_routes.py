@@ -2226,3 +2226,49 @@ def test_manual_refresh_timeout_keeps_cached_models_and_warns(monkeypatch):
     assert db.commits == 0
     assert response.headers["X-Model-Refresh-Status"] == "failed"
     assert "kept cached models" in response.headers["X-Model-Refresh-Warning"]
+
+
+def test_private_setup_does_not_reuse_shared_endpoint_or_change_global_default(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from src import auth_helpers
+    from core.database import ModelEndpoint
+
+    engine = create_engine("sqlite://")
+    ModelEndpoint.__table__.create(bind=engine)
+    factory = sessionmaker(bind=engine)
+    base = "https://setup.invalid/v1"
+    with factory.begin() as db:
+        db.add(ModelEndpoint(id="shared", name="Existing shared", base_url=base,
+                             cached_models='["old"]', is_enabled=True))
+    _patch_create_deps(monkeypatch, None, settings={})
+    monkeypatch.setattr(model_routes, "ModelEndpoint", ModelEndpoint)
+    monkeypatch.setattr(model_routes, "SessionLocal", factory)
+    monkeypatch.setattr(auth_helpers, "get_current_user", lambda _: "alice")
+    monkeypatch.setattr(model_routes, "_probe_endpoint", lambda *a, **kw: ["current-model"])
+    monkeypatch.setattr(model_routes, "_save_settings",
+                        lambda _: pytest.fail("Private endpoint must not set the global default"))
+    create = _get_route("/api/model-endpoints", "POST")
+    try:
+        result = create(_PinnedFakeRequest(), base_url=base, **_create_form_kwargs(
+            shared="false", require_models="true", api_key="fixture-key",
+        ))
+        with factory() as db:
+            original = db.get(ModelEndpoint, "shared")
+            created = db.get(ModelEndpoint, result["id"])
+            assert original.api_key is None and original.owner is None
+            assert created.owner == "alice" and created.id != original.id
+            assert created.api_key == "fixture-key"
+    finally:
+        engine.dispose()
+
+
+def test_private_setup_without_owner_fails_before_resolving_provider(monkeypatch):
+    _patch_create_deps(monkeypatch, None)
+    monkeypatch.setattr(endpoint_resolver, "resolve_url",
+                        lambda _: pytest.fail("No private setup probe without an owner"))
+    create = _get_route("/api/model-endpoints", "POST")
+    with pytest.raises(HTTPException) as exc:
+        create(_PinnedFakeRequest(), base_url="https://setup.invalid/v1",
+               **_create_form_kwargs(shared="false"))
+    assert exc.value.status_code == 403

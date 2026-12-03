@@ -2156,6 +2156,12 @@ def setup_model_routes(model_discovery):
         shared: str = Form("true"),
     ):
         require_admin(request)
+        from src.auth_helpers import get_current_user
+
+        caller = get_current_user(request) or None
+        is_shared = _truthy(shared)
+        if not is_shared and caller is None:
+            raise HTTPException(403, "Sign in to configure a private endpoint")
         base_url = _normalize_base(base_url)
         if not base_url:
             raise HTTPException(400, "Base URL is required")
@@ -2206,15 +2212,15 @@ def setup_model_routes(model_discovery):
         # is reachable by the caller (shared or owned by them), return it
         # instead of creating a duplicate row. Fixes "Scan for Servers"
         # re-adding manually-added endpoints under their host:port name.
-        from src.auth_helpers import get_current_user as _gcu_dedup
-        _caller = _gcu_dedup(request) or None
+        visible_owner = ((ModelEndpoint.owner.is_(None)) | (ModelEndpoint.owner == caller)
+                         if is_shared else ModelEndpoint.owner == caller)
         _incoming_api_key = api_key.strip()
         _db_dedup = SessionLocal()
         try:
             _same_url_rows = (
                 _db_dedup.query(ModelEndpoint)
                 .filter(ModelEndpoint.base_url == base_url)
-                .filter((ModelEndpoint.owner.is_(None)) | (ModelEndpoint.owner == _caller))
+                .filter(visible_owner)
                 .order_by(ModelEndpoint.owner.desc())  # prefer owned over shared
                 .all()
             )
@@ -2329,9 +2335,6 @@ def setup_model_routes(model_discovery):
             # who added it. Pass `shared=true` to mark it null-owner (visible
             # to all users), preserving the pre-fix "everyone sees everything"
             # behaviour for endpoints the admin explicitly intends to share.
-            from src.auth_helpers import get_current_user as _gcu
-            _shared_flag = (shared or "").strip().lower() in ("true", "1", "yes")
-            _owner_val = None if _shared_flag else (_gcu(request) or None)
             ep = ModelEndpoint(
                 id=ep_id,
                 name=name.strip(),
@@ -2346,7 +2349,7 @@ def setup_model_routes(model_discovery):
                 cached_models=None if is_featherless else (json.dumps(model_ids) if model_ids else None),
                 pinned_models=json.dumps(_pinned) if (is_featherless or _pinned) else None,
                 supports_tools=_st,
-                owner=_owner_val,
+                owner=None if is_shared else caller,
             )
             db.add(ep)
             db.commit()
@@ -2355,29 +2358,30 @@ def setup_model_routes(model_discovery):
             # endpoint that is now missing/disabled (#3586). Seed the first CHAT
             # model (not raw model_ids[0]) so we don't pin the global default to
             # an embedding/tts/etc. entry a provider happens to list first.
-            settings = _load_settings()
-            enabled_ids = {
-                e.id
-                for e in db.query(ModelEndpoint).filter(
-                    ModelEndpoint.is_enabled == True  # noqa: E712
-                ).all()
-            }
-            current_default_id = settings.get("default_endpoint_id") or ""
-            current_default_ep = None
-            if current_default_id:
-                current_default_ep = db.query(ModelEndpoint).filter(
-                    ModelEndpoint.id == current_default_id
-                ).first()
-            if _default_endpoint_needs_assignment(
-                current_default_id,
-                enabled_ids,
-                current_default_endpoint=current_default_ep,
-                current_default_model=settings.get("default_model") or "",
-            ):
-                from src.endpoint_resolver import _first_chat_model
-                settings["default_endpoint_id"] = ep.id
-                settings["default_model"] = _first_chat_model(model_ids) or ""
-                _save_settings(settings)
+            if is_shared:
+                settings = _load_settings()
+                enabled_ids = {
+                    e.id
+                    for e in db.query(ModelEndpoint).filter(
+                        ModelEndpoint.is_enabled == True  # noqa: E712
+                    ).all()
+                }
+                current_default_id = settings.get("default_endpoint_id") or ""
+                current_default_ep = None
+                if current_default_id:
+                    current_default_ep = db.query(ModelEndpoint).filter(
+                        ModelEndpoint.id == current_default_id
+                    ).first()
+                if _default_endpoint_needs_assignment(
+                    current_default_id,
+                    enabled_ids,
+                    current_default_endpoint=current_default_ep,
+                    current_default_model=settings.get("default_model") or "",
+                ):
+                    from src.endpoint_resolver import _first_chat_model
+                    settings["default_endpoint_id"] = ep.id
+                    settings["default_model"] = _first_chat_model(model_ids) or ""
+                    _save_settings(settings)
             _invalidate_models_cache()
             _local_probe_cache["data"] = None
         finally:

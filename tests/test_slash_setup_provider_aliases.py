@@ -27,3 +27,32 @@ assert(goCredential && goCredential.provider.name === 'OpenCode Go', 'opencode g
 assert(goCredential.credential === 'sk-test', 'opencode go credential extraction failed');
 """
     subprocess.run(["node", "-e", script], check=True)
+
+
+def test_slash_setup_posts_an_explicit_private_endpoint():
+    source = Path("static/js/slashCommands.js").read_text()
+    match = re.search(
+        r"async function connectDetectedSetupEndpoint\(detected\) \{[\s\S]*?\n\}\n",
+        source,
+    )
+    assert match
+    script = match.group(0) + r"""
+const el = {appendChild() {}, remove() {}};
+const document = {getElementById: () => el, createElement: () => ({...el})};
+const spinnerModule = {create: () => ({createElement: () => el, start() {}, destroy() {}})};
+const uiModule = {scrollHistory() {}};
+const API_BASE = '';
+let setupMode;
+const typewriterReply = async () => {};
+const fetch = async (url, config) => {
+  if (url !== '/api/model-endpoints' || config.method !== 'POST') process.exit(2);
+  if (config.body.get('shared') !== 'false') process.exit(3);
+  if (config.body.get('require_models') !== 'true') process.exit(4);
+  return {ok: false, json: async () => ({detail: 'fixture'})};
+};
+(async () => {
+  await connectDetectedSetupEndpoint({base_url: 'https://fixture.invalid/v1'});
+  if (setupMode !== 'endpoint-provider-first') process.exit(5);
+})();
+"""
+    subprocess.run(["node", "-e", script], check=True)

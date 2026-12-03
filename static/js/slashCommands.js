@@ -682,6 +682,7 @@ async function connectDetectedSetupEndpoint(detected) {
     if (detected.api_key) fd.append('api_key', detected.api_key);
     if (detected.name) fd.append('name', detected.name);
     fd.append('require_models', 'true');
+    fd.append('shared', 'false');
     if (!isLocal) fd.append('skip_probe', 'true');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 30000);
