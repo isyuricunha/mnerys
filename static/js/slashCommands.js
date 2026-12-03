@@ -306,7 +306,7 @@ async function _persistMsg(role, content, metadata) {
   }).catch(() => {});
 }
 
-function slashReply(text) {
+function slashReply(text, {persist = true} = {}) {
   _hideWelcomeScreen();
   const chatBox = document.getElementById('chat-history');
   const div = document.createElement('div');
@@ -334,7 +334,7 @@ function slashReply(text) {
   div.appendChild(_slashFooter(div));
   chatBox.appendChild(div);
   uiModule.scrollHistory();
-  _persistMsg('assistant', body.textContent, { source: 'slash' });
+  if (persist) _persistMsg('assistant', body.textContent, { source: 'slash' });
   return { el: div, body };
 }
 
@@ -1269,19 +1269,23 @@ async function _cmdToggleDoc(args, ctx) {
 async function _cmdWorkspace(args, ctx) {
   const sub = (args[0] || '').toLowerCase();
   const rest = args.slice(1).join(' ').trim();
-  const cur = workspaceModule.getWorkspace();
+  const reply = text => slashReply(text, {persist: false});
   if (!sub || sub === 'show' || sub === 'status' || sub === 'info') {
-    slashReply(cur ? `Workspace: <code>${uiModule.esc(cur)}</code>` : 'No workspace set. Configure a backend default or use <code>/workspace &lt;path&gt;</code> / <code>/workspace pick</code>.');
+    await workspaceModule.refreshWorkspace();
+    const cur = workspaceModule.getWorkspace();
+    reply(cur ? `Workspace: <code>${uiModule.esc(cur)}</code>` : 'No workspace set. Configure a backend default or use <code>/workspace &lt;path&gt;</code> / <code>/workspace pick</code>.');
     return true;
   }
   const setWorkspace = (path) => {
-    if (!path) { slashReply('Usage: <code>/workspace &lt;path&gt;</code>'); return true; }
+    if (!path) { reply('Usage: <code>/workspace &lt;path&gt;</code>'); return true; }
     // Validate server-side before persisting so the pill never claims a
     // workspace the backend will refuse to bind (typo, file path, deleted
     // folder, sensitive dir, filesystem root).
-    workspaceModule.vetAndSetWorkspace(path).then(({ ok, path: resolvedPath }) => {
-      if (ok) slashReply(`Workspace set: <code>${uiModule.esc(resolvedPath)}</code>`);
-      else slashReply(`Not a usable workspace folder on the Mnerys backend: <code>${uiModule.esc(path)}</code>. If Mnerys is running in Docker, use the container path, usually <code>/app</code>, or use <code>/workspace pick</code>.`);
+    workspaceModule.vetAndSetWorkspace(path).then(result => {
+      const { ok, path: resolvedPath } = result;
+      if (ok) reply(`Workspace set: <code>${uiModule.esc(resolvedPath)}</code>`);
+      else if (result.reason === 'invalid') reply(`Not a usable workspace folder on the Mnerys backend: <code>${uiModule.esc(path)}</code>. If Mnerys is running in Docker, use the container path, usually <code>/app</code>, or use <code>/workspace pick</code>.`);
+      else reply(workspaceModule.workspaceFailureMessage(result.reason));
     });
     return true;
   };
@@ -1289,8 +1293,8 @@ async function _cmdWorkspace(args, ctx) {
     return setWorkspace(rest);
   }
   if (sub === 'clear' || sub === 'off' || sub === 'none' || sub === 'unset') {
-    workspaceModule.clearWorkspace();
-    slashReply('Workspace cleared.');
+    const result = await workspaceModule.clearWorkspace();
+    reply(result.ok ? 'Workspace cleared.' : workspaceModule.workspaceFailureMessage(result.reason));
     return true;
   }
   if (sub === 'pick' || sub === 'browse' || sub === 'open') {

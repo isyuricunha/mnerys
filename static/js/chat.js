@@ -2868,10 +2868,6 @@ import { invalidateSettings } from './appConfig.js';
       appendAgentProfileSelection(fd, streamSessionId, {
         incognito: isIncognito, restricted: Boolean(approvalForSend) || fd.has('use_research'),
       });
-      const _ws = (Storage.KEYS && Storage.get(Storage.KEYS.WORKSPACE, '')) || '';
-      if (_ws) {
-        fd.append('workspace', _ws);
-      }
       if (presetsModule.getSelectedPreset()) {
         fd.append('preset_id', presetsModule.getSelectedPreset());
       }
@@ -4650,17 +4646,9 @@ import { invalidateSettings } from './appConfig.js';
                   _sourcesHtml = _buildSourcesBox(json.data, 'web');
                 }
               } else if (json.type === 'workspace_rejected') {
-                // Server refused to bind the posted workspace (deleted folder,
-                // file path, sensitive dir, filesystem root). Clear the stored
-                // value so the pill stops claiming a confinement that is not in
-                // effect, and tell the user.
-                const _wsPath = (json.data && json.data.path) || '';
-                import('./workspace.js').then((m) => {
-                  const ws = m.default || m;
-                  if (ws && ws.setWorkspace) ws.setWorkspace('');
-                });
+                const rejectedPath = json.data?.path || '';
                 uiModule.showToast(
-                  `Workspace ${_wsPath || '(unknown)'} is no longer usable; running without confinement`,
+                  `Workspace ${rejectedPath || '(unknown)'} is no longer usable. Choose another folder.`,
                   6000
                 );
                 continue;

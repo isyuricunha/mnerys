@@ -553,6 +553,7 @@ def setup_session_routes(
         # to them, so a default directory would be dead state).
         from src.tool_security import owner_is_admin_or_single_user
         from src.session_cwd import (
+            configured_web_session_cwd,
             default_session_cwd_for_surface,
             vetted_session_cwd,
         )
@@ -564,12 +565,11 @@ def setup_session_routes(
             if owner_is_admin_or_single_user(user):
                 session_cwd = canonical
         elif owner_is_admin_or_single_user(user):
-            canonical, _reason = default_session_cwd_for_surface(
-                "web",
-                invoking_cwd=None,
-                remote=False,
-            )
-            session_cwd = canonical
+            session_cwd = configured_web_session_cwd()
+            if session_cwd is None:
+                session_cwd, _reason = default_session_cwd_for_surface(
+                    "web", invoking_cwd=None, remote=False,
+                )
         if endpoint_id and endpoint_id.strip():
             from core.database import ModelEndpoint
             from src.auth_helpers import owner_filter
@@ -689,6 +689,24 @@ def setup_session_routes(
             archived=False,
             cwd=session.cwd,
         )    
+    @router.get("/session/{sid}/workspace")
+    def workspace_settings(request: Request, response: Response, sid: str):
+        from src.tool_security import owner_is_admin_or_single_user
+
+        _verify_session_owner(request, sid)
+        owner = effective_user(request)
+        if (is_delegated_credential(request) or not owner_is_admin_or_single_user(owner)
+                or (owner is None and not _auth_disabled())):
+            raise HTTPException(403, "Workspace selection is unavailable for this account")
+        with SessionLocal() as db:
+            row = db.query(DbSession.cwd, DbSession.revision).filter(
+                DbSession.id == sid, DbSession.owner == owner,
+            ).first()
+        if row is None:
+            raise HTTPException(404, "Conversation not found")
+        response.headers["Cache-Control"] = "private, no-store"
+        return {"id": sid, "cwd": row.cwd, "revision": row.revision}
+
     @router.patch("/session/{sid}")
     def rename_session(
         request: Request, sid: str,
@@ -716,7 +734,15 @@ def setup_session_routes(
             owned and any(isinstance(value, str) for value in account_settings.values())
             and all(value is None for value in (folder, model, endpoint_url, endpoint_id, yolo, yolo_confirm))
         )
-        if registered_pick or ordinary_settings:
+        standalone_workspace = (
+            user is None and getattr(session, "owner", None) is None and _auth_disabled()
+            and not is_delegated_credential(request)
+            and isinstance(cwd, str)
+            and all(value is None for value in (
+                name, folder, model, endpoint_url, endpoint_id, yolo, yolo_confirm, reasoning_effort,
+            ))
+        )
+        if registered_pick or ordinary_settings or standalone_workspace:
             from src.gateway_session_store import SessionStoreError, update_owner_session
 
             if registered_pick and any(isinstance(value, str) for value in (folder, yolo, yolo_confirm)):
@@ -732,6 +758,7 @@ def setup_session_routes(
                     endpoint_id=endpoint_id.strip() if registered_pick else None,
                     model_hint=model.strip() if registered_pick else None,
                     allow_live_model_bootstrap=not registered_pick,
+                    allow_standalone_cwd=standalone_workspace,
                 )
             except SessionStoreError as exc:
                 raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

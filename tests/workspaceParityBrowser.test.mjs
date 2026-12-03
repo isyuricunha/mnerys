@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { chromium } from 'playwright';
+
+const base = process.env.MNERYS_WORKSPACE_TEST_ORIGIN;
+test('the Web workspace picker reads and edits only the selected saved conversation', { skip: !base }, async () => {
+  const browser = await chromium.launch({
+    headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
+  });
+  try {
+    const context = await browser.newContext({ viewport: { width: 1200, height: 850 } });
+    await context.route('**/*', route => new URL(route.request().url()).origin === base
+      ? route.continue() : route.abort());
+    const authHeaders = { Origin: base, 'Sec-Fetch-Site': 'same-origin' };
+    const login = await context.request.post(base + '/api/auth/login', {
+      headers: authHeaders, data: JSON.parse(process.env.MNERYS_WORKSPACE_TEST_ACCOUNT),
+    });
+    assert.equal(login.status(), 200);
+    const page = await context.newPage();
+    page.setDefaultTimeout(7000);
+    const { first, second, firstPath, secondPath, replacement } =
+      JSON.parse(process.env.MNERYS_WORKSPACE_TEST_SETTINGS);
+    await context.addInitScript(path => localStorage.setItem('odysseus-workspace', path), secondPath);
+    await page.goto(base, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof window.sessionModule?.selectSession === 'function');
+
+    async function select(id) {
+      await page.evaluate(id => window.sessionModule.selectSession(id), id);
+      await page.waitForFunction(id => window.sessionModule?.getCurrentSessionId() === id, id);
+    }
+    async function waitForWorkspace(path) {
+      const expectedName = path.split('/').pop();
+      await page.waitForFunction(name =>
+        document.getElementById('workspace-indicator-name')?.textContent === name, expectedName);
+    }
+    async function run(command) {
+      await page.evaluate(async command => {
+        const slash = await import('/static/js/slashCommands.js');
+        await slash.handleSlashCommand(command);
+      }, command);
+    }
+    await select(first);
+    await waitForWorkspace(firstPath);
+    const firstEdit = page.waitForResponse(response =>
+      response.url() === base + '/api/session/' + first && response.request().method() === 'PATCH');
+    await run('/workspace set ' + replacement);
+    assert.equal((await firstEdit).status(), 200);
+    await waitForWorkspace(replacement);
+    await select(second);
+    await waitForWorkspace(secondPath);
+    const secondEdit = page.waitForResponse(response =>
+      response.url() === base + '/api/session/' + second && response.request().method() === 'PATCH');
+    await run('/workspace clear');
+    assert.equal((await secondEdit).status(), 200);
+    await waitForWorkspace('');
+    await select(first);
+    await waitForWorkspace(replacement);
+
+    const cli = promisify(execFile);
+    const entry = process.env.MNERYS_WORKSPACE_TEST_CLI;
+    const reviewed = JSON.parse((await cli(entry, ['sessions', 'settings', first, '--json'])).stdout);
+    const changed = JSON.parse((await cli(entry, [
+      'sessions', 'edit', first, '--cwd', firstPath,
+      '--expected-revision', String(reviewed.revision), '--json',
+    ])).stdout);
+    assert.equal(changed.cwd, firstPath);
+    const nextEdit = () => page.waitForResponse(response =>
+      response.url() === base + '/api/session/' + first && response.request().method() === 'PATCH');
+    let receipt = nextEdit();
+    await run('/workspace set ' + replacement);
+    assert.equal((await receipt).status(), 409);
+    await waitForWorkspace(firstPath);
+    // Retry from the real visual directory picker after reviewing the new value.
+    await run('/workspace pick');
+    const picker = page.locator('#workspace-modal');
+    const field = picker.locator('#workspace-cur-path');
+    await field.waitFor();
+    await page.waitForFunction(path => document.getElementById('workspace-cur-path')?.value === path,
+      firstPath);
+    const browsed = page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/api/workspace/browse'
+        && new URL(response.url()).searchParams.get('path') === replacement);
+    await field.fill(replacement);
+    await field.press('Enter');
+    assert.equal((await browsed).status(), 200);
+    receipt = nextEdit();
+    await picker.locator('#workspace-use').click();
+    const retried = await receipt;
+    assert.equal(retried.status(), 200, JSON.stringify({
+      response: await retried.text(), revisionSent: retried.request().postData(),
+      reviewed: reviewed.revision, changed: changed.revision,
+    }));
+    await waitForWorkspace(replacement);
+  } finally {
+    await browser.close();
+  }
+});

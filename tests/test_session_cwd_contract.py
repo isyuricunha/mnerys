@@ -251,6 +251,45 @@ def test_create_defaults_to_the_execution_home_when_allowed(client, monkeypatch)
     assert body["cwd"] == execution_home()
 
 
+def test_configured_default_only_applies_at_creation(client, monkeypatch, tmp_path):
+    tc, _row = client
+    initial = tmp_path / "configured"
+    initial.mkdir()
+    changed = tmp_path / "other"
+    changed.mkdir()
+    monkeypatch.setenv("ODYSSEUS_WORKSPACE_DEFAULT", str(initial))
+    created = tc.post("/api/session", data={
+        "name": "s", "endpoint_url": "http://localhost/v1/chat/completions",
+        "model": "m", "skip_validation": "true",
+    }).json()
+    assert created["cwd"] == str(initial)
+    monkeypatch.setenv("ODYSSEUS_WORKSPACE_DEFAULT", str(changed))
+    state = tc.get(f"/api/session/{created['id']}/workspace")
+    assert state.status_code == 200 and state.json()["cwd"] == str(initial)
+    assert state.headers["cache-control"] == "private, no-store"
+
+
+def test_standalone_workspace_uses_the_same_revision_guard(client, monkeypatch, tmp_path):
+    tc, _row = client
+    monkeypatch.setattr(sr, "effective_user", lambda request: None)
+    monkeypatch.setattr(sr, "_auth_disabled", lambda: True)
+    created = tc.post("/api/session", data={
+        "name": "s", "endpoint_url": "http://localhost/v1/chat/completions",
+        "model": "m", "skip_validation": "true",
+    }).json()
+    route = f"/api/session/{created['id']}"
+    read = tc.get(route + "/workspace")
+    assert read.status_code == 200, read.text
+    original = read.json()
+    target = tmp_path / "selection"
+    target.mkdir()
+    changed = tc.patch(route, data={"cwd": str(target), "expected_revision": original["revision"]})
+    assert changed.status_code == 200 and changed.json()["revision"] == original["revision"] + 1
+    refused = tc.patch(route, data={"cwd": "", "expected_revision": original["revision"]})
+    assert refused.status_code == 409
+    assert tc.get(route + "/workspace").json()["cwd"] == str(target)
+
+
 def test_create_rejects_an_invalid_directory_with_a_clear_reason(client):
     tc, _row = client
     response = tc.post("/api/session", data={"name": "bad", "endpoint_url": "http://localhost/v1/chat/completions", "model": "m",

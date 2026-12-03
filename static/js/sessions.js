@@ -2577,6 +2577,7 @@ export async function materializePendingSession() {
 
     const fd = new FormData();
     fd.append('name', name);
+    if (pending.cwd) fd.append('cwd', pending.cwd);
     fd.append('endpoint_url', pending.url || '');
     fd.append('model', pending.modelId || '');
     if (pending.url && pending.modelId) {

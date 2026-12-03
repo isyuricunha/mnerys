@@ -107,6 +107,20 @@ Separate SQLite and PostgreSQL 17 checks cover stale settings, archive
 and an already-set directory; the check does not grant, run, or test
 filesystem tools or a real provider.
 
+The Web workspace picker and `/workspace set` / `/workspace clear` use
+the current conversation's persisted directory and revision rather than
+an origin-wide browser preference. A stale Web edit does not overwrite
+the CLI's new directory. The Web composer leaves saved workspace
+resolution to the server. A choice in an unsaved conversation belongs
+to that draft only. The operator's `ODYSSEUS_WORKSPACE_DEFAULT` remains
+a vetted default for new Web conversations; changes to that default
+never override a saved conversation's directory.
+
+`tests/test_session_workspace_browser.py` checks Chromium and the installed
+CLI against two real fixture conversations and requires successful Web
+set/clear receipts, unchanged neighboring state and refusal of a stale
+Web write after a CLI edit.
+
 ## Remaining M5.3 work
 
 Four-choice approval UX (allow once / session / scoped rule / deny), the

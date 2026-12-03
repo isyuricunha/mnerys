@@ -1,11 +1,9 @@
 // static/js/workspace.js
 //
 // Workspace picker: browse server directories in a draggable modal, choose a
-// folder, and show it as a removable pill in the chat input bar. While set, the
-// chat request sends `workspace` so the agent's file/shell tools are confined
-// to that folder (see routes/chat_routes.py + src/tool_execution.py).
-
-import Storage, { KEYS } from './storage.js';
+// folder, and show the current conversation's confirmed working directory.
+// Saved conversations use the same server setting as the CLI. An unsaved
+// conversation can carry a draft directory until its first materialization.
 import uiModule from './ui.js?v=20260916largetoolscroll1';
 import { makeWindowDraggable } from './windowDrag.js';
 
@@ -14,10 +12,46 @@ const API_BASE = window.location.origin;
 const _FOLDER_SVG = '<svg class="workspace-row-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
 let _modal = null;
 let _curPath = '';
-let _defaultWorkspaceLoad = null;
+let _savedWorkspace = null;
+let _workspaceRead = 0;
+let _workspaceWrite = false;
+
+const currentSessionId = () => window.sessionModule?.getCurrentSessionId?.() || null;
+const pendingChat = () => window.sessionModule?.getPendingChat?.() || null;
 
 export function getWorkspace() {
-  return Storage.get(KEYS.WORKSPACE, '') || '';
+  const id = currentSessionId();
+  return id ? (_savedWorkspace?.id === id ? _savedWorkspace.cwd || '' : '')
+    : pendingChat()?.cwd || '';
+}
+
+export async function refreshWorkspace() {
+  const id = currentSessionId();
+  const request = ++_workspaceRead;
+  if (!id) {
+    _savedWorkspace = null;
+    syncWorkspaceIndicator(getWorkspace());
+    return null;
+  }
+  if (_savedWorkspace?.id !== id) {
+    _savedWorkspace = null;
+    syncWorkspaceIndicator('');
+  }
+  try {
+    const res = await fetch(`${API_BASE}/api/session/${encodeURIComponent(id)}/workspace`, {
+      credentials: 'same-origin', cache: 'no-store',
+    });
+    if (!res.ok) return null;
+    const state = await res.json();
+    if (request !== _workspaceRead || currentSessionId() !== id || state.id !== id) return null;
+    if (!(state.cwd === null || typeof state.cwd === 'string')
+        || !(state.revision === null || Number.isSafeInteger(state.revision))) return null;
+    _savedWorkspace = state;
+    syncWorkspaceIndicator(getWorkspace());
+    return state;
+  } catch {
+    return null;
+  }
 }
 
 function _basename(p) {
@@ -58,52 +92,79 @@ export function applyMode(_mode) {
   syncWorkspaceIndicator(getWorkspace());
 }
 
-export function setWorkspace(path) {
-  if (path) Storage.set(KEYS.WORKSPACE, path);
-  else Storage.remove(KEYS.WORKSPACE);
-  syncWorkspaceIndicator(path || '');
-}
-
-/**
- * Validate a manually entered path server-side, then persist the canonical
- * form. Returns {ok, path|null}. Without this, a typo / file path / deleted
- * folder / filesystem root would be stored and shown as active while the
- * backend silently refuses to bind it on every send.
- */
-export async function vetAndSetWorkspace(path) {
+// Keep the originally reviewed revision. A refused edit reloads the state
+// but never implicitly retries against the other client's revision.
+async function saveWorkspace(path, resolvePath) {
+  const id = currentSessionId();
+  const draft = id ? null : pendingChat();
+  if (!id && !draft) return { ok: false, path: null, reason: 'no-conversation' };
+  if (_workspaceWrite) return { ok: false, path: null, reason: 'busy' };
+  _workspaceWrite = true;
   try {
-    const res = await fetch(`${API_BASE}/api/workspace/vet?path=${encodeURIComponent(path)}`, { credentials: 'same-origin' });
-    if (!res.ok) return { ok: false, path: null };
-    const data = await res.json();
-    if (data.ok && data.path) {
-      setWorkspace(data.path);
-      return { ok: true, path: data.path };
+    const state = id
+      ? (_savedWorkspace?.id === id ? _savedWorkspace : await refreshWorkspace())
+      : null;
+    if (id && !state) return { ok: false, path: null, reason: 'unavailable' };
+    let canonical = path;
+    if (path && resolvePath) {
+      const vet = await fetch(`${API_BASE}/api/workspace/vet?path=${encodeURIComponent(path)}`, {
+        credentials: 'same-origin',
+      });
+      if (!vet.ok) return { ok: false, path: null, reason: 'invalid' };
+      const validated = await vet.json();
+      if (!validated.ok || !validated.path) return { ok: false, path: null, reason: 'invalid' };
+      canonical = validated.path;
     }
-    return { ok: false, path: null };
-  } catch (e) {
-    return { ok: false, path: null };
+    if (currentSessionId() !== id || (!id && pendingChat() !== draft)) {
+      return { ok: false, path: null, reason: 'changed' };
+    }
+    if (draft) {
+      draft.cwd = canonical || '';
+      syncWorkspaceIndicator(getWorkspace());
+      return { ok: true, path: canonical || null };
+    }
+    const body = new FormData();
+    body.append('cwd', canonical);
+    if (Number.isSafeInteger(state.revision)) body.append('expected_revision', String(state.revision));
+    const res = await fetch(`${API_BASE}/api/session/${encodeURIComponent(id)}`, {
+      method: 'PATCH', credentials: 'same-origin', body,
+    });
+    if (!res.ok) {
+      if (res.status === 409 && currentSessionId() === id) await refreshWorkspace();
+      return { ok: false, path: null, reason: res.status === 409 ? 'conflict' : 'refused' };
+    }
+    const saved = await res.json();
+    if (saved.id !== id || saved.cwd !== (canonical || null)
+        || (Number.isSafeInteger(state.revision) && saved.revision !== state.revision + 1)) {
+      if (currentSessionId() === id) await refreshWorkspace();
+      return { ok: false, path: null, reason: 'unconfirmed' };
+    }
+    if (currentSessionId() === id && !(
+      _savedWorkspace?.id === id && Number.isSafeInteger(_savedWorkspace.revision)
+      && _savedWorkspace.revision > saved.revision
+    )) {
+      ++_workspaceRead;
+      _savedWorkspace = saved;
+      syncWorkspaceIndicator(getWorkspace());
+    }
+    return { ok: true, path: saved.cwd };
+  } catch {
+    if (id && currentSessionId() === id) await refreshWorkspace();
+    return { ok: false, path: null, reason: 'unconfirmed' };
+  } finally {
+    _workspaceWrite = false;
   }
 }
 
-export async function loadDefaultWorkspace() {
-  if (_defaultWorkspaceLoad) return _defaultWorkspaceLoad;
-  _defaultWorkspaceLoad = fetch(`${API_BASE}/api/workspace/default`, { credentials: 'same-origin' })
-    .then(async (res) => {
-      if (!res.ok) return { ok: false, path: null };
-      const data = await res.json();
-      if (data.ok && data.path && !getWorkspace()) {
-        setWorkspace(data.path);
-        return { ok: true, path: data.path };
-      }
-      return { ok: false, path: null };
-    })
-    .catch(() => ({ ok: false, path: null }));
-  return _defaultWorkspaceLoad;
-}
+export const vetAndSetWorkspace = path => saveWorkspace(path, true);
+export const clearWorkspace = () => saveWorkspace('', false);
 
-export function clearWorkspace() {
-  setWorkspace('');
-  if (uiModule && uiModule.showToast) uiModule.showToast('Workspace cleared');
+export function workspaceFailureMessage(reason) {
+  if (reason === 'conflict') return 'Workspace changed in another client. Review the current folder before trying again.';
+  if (reason === 'changed') return 'The selected conversation changed. No folder was saved.';
+  if (reason === 'no-conversation') return 'Select a conversation before choosing a workspace.';
+  if (reason === 'busy') return 'A workspace change is already in progress.';
+  return 'Could not confirm the workspace change.';
 }
 
 async function _load(path) {
@@ -194,10 +255,11 @@ function _getModal() {
       if (v) _navigate(v);
     }
   });
-  _modal.querySelector('#workspace-use').addEventListener('click', () => {
-    setWorkspace(_curPath);
-    if (uiModule && uiModule.showToast) uiModule.showToast(`Workspace set: ${_basename(_curPath)}`);
-    closeWorkspaceBrowser();
+  _modal.querySelector('#workspace-use').addEventListener('click', async () => {
+    const result = await saveWorkspace(_curPath, false);
+    uiModule.showToast(result.ok ? `Workspace set: ${_basename(result.path)}`
+      : workspaceFailureMessage(result.reason));
+    if (result.ok) closeWorkspaceBrowser();
   });
   const content = _modal.querySelector('.modal-content');
   const header = _modal.querySelector('.modal-header');
@@ -220,12 +282,12 @@ export function closeWorkspaceBrowser() {
 }
 
 export function initWorkspace() {
-  // Restore persisted workspace into the pill on load.
-  const current = getWorkspace();
-  syncWorkspaceIndicator(current);
-  // A browser has no trustworthy local launch directory. Let a deployment
-  // provide one explicitly, and only use it when the user has no saved choice.
-  if (!current) loadDefaultWorkspace();
+  window.addEventListener('odysseus:session-changed', () => {
+    closeWorkspaceBrowser();
+    void refreshWorkspace();
+  });
+  window.addEventListener('focus', () => void refreshWorkspace());
+  void refreshWorkspace();
   const overflow = document.getElementById('overflow-workspace-btn');
   if (overflow) overflow.addEventListener('click', openWorkspaceBrowser);
   const pill = document.getElementById('workspace-indicator-btn');
@@ -233,12 +295,13 @@ export function initWorkspace() {
     pill.addEventListener('click', openWorkspaceBrowser);
     const clearBtn = pill.querySelector('.tool-indicator-x');
     if (clearBtn) {
-      clearBtn.addEventListener('click', (e) => {
+      clearBtn.addEventListener('click', async (e) => {
         e.stopPropagation();
-        clearWorkspace();
+        const result = await clearWorkspace();
+        uiModule.showToast(result.ok ? 'Workspace cleared' : workspaceFailureMessage(result.reason));
       });
     }
   }
 }
 
-export default { initWorkspace, openWorkspaceBrowser, getWorkspace, setWorkspace, vetAndSetWorkspace, loadDefaultWorkspace, clearWorkspace, syncWorkspaceIndicator, applyMode };
+export default { initWorkspace, openWorkspaceBrowser, getWorkspace, refreshWorkspace, vetAndSetWorkspace, clearWorkspace, workspaceFailureMessage, syncWorkspaceIndicator, applyMode };

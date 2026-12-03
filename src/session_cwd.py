@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 __all__ = [
     "execution_home",
+    "configured_web_session_cwd",
     "default_session_cwd_for_surface",
     "vetted_session_cwd",
     "clearable_session_cwd",
@@ -91,6 +92,18 @@ def vetted_session_cwd(raw: Optional[str]) -> Tuple[Optional[str], Optional[str]
             f"(sensitive or restricted): {requested}"
         )
     return canonical, None
+
+
+def configured_web_session_cwd() -> Optional[str]:
+    """Vetted operator default for new Web conversations, never an override."""
+    configured = os.environ.get("ODYSSEUS_WORKSPACE_DEFAULT", "").strip()
+    if not configured:
+        return None
+    from src.workspace_paths import backend_workspace_path
+
+    mapped = backend_workspace_path(configured)
+    canonical, _ = vetted_session_cwd(mapped)
+    return canonical
 
 
 def default_session_cwd_for_surface(

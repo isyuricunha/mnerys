@@ -357,6 +357,7 @@ def update_owner_session(
     expected_revision: int | None = None,
     allow_live_model_bootstrap: bool = True,
     require_unbound_cwd: bool = False,
+    allow_standalone_cwd: bool = False,
 ) -> Any:
     """Validate the entire patch, then commit one revision-checked update.
 
@@ -387,12 +388,14 @@ def update_owner_session(
         changes["reasoning_effort"] = clean_effort or None
 
     session_id = session.id
-    if (not owner and not require_unbound_cwd) or getattr(session, "owner", None) != owner:
+    if (not owner and not (require_unbound_cwd or allow_standalone_cwd)) or getattr(session, "owner", None) != owner:
         raise SessionStoreError("Session no longer exists", status_code=404)
     if require_unbound_cwd and (
         not changes.get("cwd") or set(changes) != {"cwd"} or endpoint_id or model_hint
     ):
         raise SessionStoreError("An initial workspace bind only sets a working directory")
+    if allow_standalone_cwd and (owner is not None or set(changes) != {"cwd"} or endpoint_id or model_hint):
+        raise SessionStoreError("Only the standalone working directory can be updated")
     db = _db()
     try:
         snapshot = db.query(
