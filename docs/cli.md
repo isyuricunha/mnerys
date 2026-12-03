@@ -493,6 +493,12 @@ build time and keeps no independent version sequence of its own.
 - The wheel and sdist are attached to the corresponding GitHub Release;
   there is no PyPI package for the CLI.
 
+For development, the [local rollback test](../tests/test_mnerys_cli_local_rollback.py)
+installs a wheel built from the local `v0.19.0` tag, upgrades to the current
+source wheel, then reinstalls the earlier one. The same saved profile and
+conversation work against an isolated loopback Gateway. This does not verify
+the published binary or roll back the server or its database.
+
 ## Exit codes
 
 | Code | Meaning |
