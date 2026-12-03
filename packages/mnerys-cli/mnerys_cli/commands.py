@@ -821,13 +821,23 @@ def _summary(client: GatewayClient, turn_id: str) -> dict:
 
 def cmd_serve(args: argparse.Namespace) -> int:
     """Run the configured local Mnerys server (installed local runtime only)."""
-    app_dir = os.environ.get("MNERYS_APP_DIR")
-    if not app_dir:
+    configured_dir = os.environ.get("MNERYS_APP_DIR")
+    if not configured_dir:
         raise ConfigError(
             "serve requires the local Mnerys runtime. Set MNERYS_APP_DIR to the "
             "installed application directory (remote-only installs do not "
             "include the server).",
         )
+    try:
+        app_dir = Path(configured_dir).expanduser().resolve(strict=True)
+        valid_app = app_dir.is_dir() and (app_dir / "app.py").is_file()
+    except (OSError, RuntimeError, ValueError):
+        valid_app = False
+    if not valid_app:
+        raise ConfigError("MNERYS_APP_DIR must point to the local Mnerys runtime directory containing app.py.")
+    if not 0 <= args.port <= 65535:
+        raise UsageError("Use a port from 0 to 65535 (0 lets the operating system select one).")
+
     python = os.environ.get("MNERYS_APP_PYTHON") or sys.executable
     command = [
         python, "-m", "uvicorn", "app:app",
@@ -835,13 +845,18 @@ def cmd_serve(args: argparse.Namespace) -> int:
     ]
     if args.debug:
         command.append("--reload")
-    print(f"Starting Mnerys local server on {args.host}:{args.port}")
+    print(f"Launching Mnerys local server on {args.host}:{args.port}")
     print(f"App dir: {app_dir}")
     try:
         result = subprocess.run(command, cwd=app_dir, check=False)
     except KeyboardInterrupt:
         print("\n[server stopped]", file=sys.stderr)
         return 0
+    except (OSError, ValueError):
+        raise ConfigError(
+            "Could not launch the configured runtime. Check MNERYS_APP_PYTHON "
+            "and that MNERYS_APP_DIR is still accessible."
+        ) from None
     return result.returncode
 
 
