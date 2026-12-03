@@ -29,7 +29,7 @@ Evaluation against the M4 requirements:
 | Requirement | Textual 8.x evidence |
 | --- | --- |
 | Linux/macOS/Windows | Official cross-platform support; Windows Terminal supported |
-| Python floor | `requires-python >= 3.9` fits the CLI package floor (>= 3.10) |
+| Python floor | `requires-python >= 3.9` fits the CLI package floor (>= 3.11) |
 | Async event streaming | asyncio-native; `run_worker` background tasks for the event pump |
 | Keyboard navigation | First-class bindings, focus model, screen stack |
 | Responsive layouts | CSS layout engine with containers, scrollbars, resize handling |

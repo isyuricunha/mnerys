@@ -7,6 +7,8 @@ it never decides approvals or session ownership on its own.
 
 ## Install
 
+Python 3.11 or later is required.
+
 ```bash
 uv tool install /path/to/packages/mnerys-cli
 # or, from a built wheel:

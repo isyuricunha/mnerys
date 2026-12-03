@@ -7,7 +7,7 @@ name = "mnerys-cli"
 dynamic = ["version"]
 description = "Mnerys command line client: authenticated turns against the shared Gateway."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "AGPL-3.0-only" }
 authors = [{ name = "Yuri Cunha", email = "isyuricunha@duck.com" }]
 keywords = ["mnerys", "ai", "gateway", "cli"]

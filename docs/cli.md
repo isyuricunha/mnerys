@@ -8,7 +8,8 @@ authority.
 
 ## Installation
 
-The CLI lives in `packages/mnerys-cli` and installs per user:
+The CLI requires Python 3.11 or later. It lives in `packages/mnerys-cli`
+and installs per user:
 
 ```bash
 uv tool install /path/to/mnerys/packages/mnerys-cli
