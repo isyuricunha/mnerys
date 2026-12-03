@@ -92,10 +92,12 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
     lock = Lock()
     downloads, policies = [], []
 
-    def incoming(update_id, text, *, attachment=False):
+    def incoming(update_id, text, *, attachment=False, native_command=False):
         import time
 
         media = {"text": text}
+        if native_command:
+            media["entities"] = [{"type": "bot_command", "offset": 0, "length": len(text)}]
         if attachment and photo:
             media = {"caption": text, "photo": [
                 {"file_id": "thumb", "file_unique_id": "thumb-stable", "width": 6, "height": 8, "file_size": 40},
@@ -230,21 +232,48 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
         with factory() as db:
             assert db.query(TelegramReplyTarget).one().delivery_status == "sent"
 
-        # The unchanged private link is not active while its exact saved
-        # conversation is archived. Consume the update without downloading
-        # bytes, launching the model, or creating another delivery record.
-        with factory.begin() as db:
-            db.get(Session, model_session.id).archived = True
-        incoming(offset, "Ignored while archived", attachment=attach_document)
-        await until(lambda: ("getUpdates", offset + 1) in seen_requests)
-        assert len(prompts) == 1 and len(send_messages) == 2
-        assert len(downloads) == int(attach_document)
-        with factory.begin() as db:
+        # Archive through the shared, authenticated Gateway rather than a
+        # database mutation. The exact private link must observe that change.
+        archive_url = f"/api/v1/sessions/{model_session.id}/archive"
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://mnerys.test") as browser:
+            archived = await browser.post(archive_url, headers=web, json={"archived": True})
+            assert archived.status_code == 200 and archived.json()["archived"] is True
+            result = await browser.post("/api/v1/sessions/search", headers=web, json={
+                "q": "Synthetic delivery confirmed.", "archived": True,
+            })
+            assert result.status_code == 200 and result.json()["archived"] is True
+            assert [hit["session_id"] for hit in result.json()["results"]] == [model_session.id]
+
+            incoming(offset, "Ignored while archived", attachment=attach_document)
+            offset += 1
+            await until(lambda: ("getUpdates", offset) in seen_requests)
+            assert len(prompts) == 1 and len(send_messages) == 2
+            assert len(downloads) == int(attach_document)
+            if not attach_document:
+                incoming(offset, "/status", native_command=True)
+                offset += 1
+                await until(lambda: len(send_messages) == 3)
+                assert send_messages[-1] == "Telegram link paused: restore the conversation in Mnerys to continue."
+
+            restored = await browser.post(archive_url, headers=web, json={
+                "archived": False, "expected_revision": archived.json()["revision"],
+            })
+            assert restored.status_code == 200 and restored.json()["archived"] is False
+            result = await browser.post("/api/v1/sessions/search", headers=web, json={
+                "q": "Synthetic delivery confirmed.", "archived": True,
+            })
+            assert result.json() == {"results": [], "partial": False, "archived": True}
+            if not attach_document:
+                incoming(offset, "/status", native_command=True)
+                offset += 1
+                await until(lambda: len(send_messages) == 4)
+                assert send_messages[-1] == "This Telegram chat is linked to an active Mnerys conversation."
+
+        await until(lambda: ("getUpdates", offset) in seen_requests)
+        assert len(prompts) == 1 and len(send_messages) == (2 if attach_document else 4)
+        assert persisted()[1] == 2
+        with factory() as db:
             assert db.query(TelegramReplyTarget).count() == 1
-            db.get(Session, model_session.id).archived = False
-        observed = len(seen_requests)
-        await until(lambda: ("getUpdates", offset + 1) in seen_requests[observed:])
-        assert len(prompts) == 1 and len(send_messages) == 2
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
