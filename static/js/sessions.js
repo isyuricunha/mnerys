@@ -2,6 +2,8 @@
 // This module handles all session-related operations
 
 import Storage from './storage.js';
+import { setSessionArchived, reportArchiveResult } from './sessionArchive.js';
+import { topPortalZ } from './toolWindowZOrder.js';
 import uiModule, { autoResize, styledPrompt } from './ui.js?v=20260916largetoolscroll1';
 import chatRenderer from './chatRenderer.js?v=20260914metricssummary1';
 import { providerLogo } from './providers.js';
@@ -1142,23 +1144,9 @@ function createSessionItem(s) {
   archiveItem.addEventListener('click', async () => {
     dropdown.style.display = 'none';
     _forceSidebarOpen();
-    try {
-      const response = await fetch(`${API_BASE}/api/session/${s.id}/archive`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' }
-      });
-      if (response.ok) {
-        _forceSidebarOpen();
-        await loadSessions();
-        dropdown.style.display = 'none';
-        uiModule.showToast('Session archived');
-      } else {
-        throw new Error('Failed to archive session');
-      }
-    } catch (error) {
-      console.error('Error archiving session:', error);
-      uiModule.showError('Failed to archive session');
-    }
+    const confirmed = await setSessionArchived(API_BASE, s.id, true);
+    await loadSessions();
+    reportArchiveResult(uiModule, true, [confirmed]);
   });
 
   // Dropdowns are closed by the shared global listener (_initDropdownDismiss)
@@ -1875,18 +1863,15 @@ function _initBulkSelect() {
   const archiveBtn = document.getElementById('session-bulk-archive');
   if (archiveBtn) {
     archiveBtn.addEventListener('click', async () => {
-      if (_selectedIds.size === 0) return;
-      const count = _selectedIds.size;
-      if (!await uiModule.styledConfirm(`Archive ${count} session(s)?`, { confirmText: 'Archive' })) return;
-      for (const sid of _selectedIds) {
-        try {
-          await fetch(`${API_BASE}/api/session/${sid}/archive`, { method: 'POST', headers: { 'Content-Type': 'application/json' } });
-        } catch (_) {}
-      }
+      const ids = [..._selectedIds];
+      if (!ids.length) return;
+      if (!await uiModule.styledConfirm(`Archive ${ids.length} session(s)?`, { confirmText: 'Archive' })) return;
+      const receipts = [];
+      for (const sid of ids) receipts.push(await setSessionArchived(API_BASE, sid, true));
       _exitSelectMode();
       if (window._suppressSidebarClose !== undefined) { window._suppressSidebarClose = true; setTimeout(() => { window._suppressSidebarClose = false; }, 1500); }
       await loadSessions();
-      uiModule.showToast(`${count} session(s) archived`);
+      reportArchiveResult(uiModule, true, receipts);
     });
   }
 
@@ -3344,6 +3329,7 @@ function _showDropdown(anchorEl, items) {
   dd.style.right = (window.innerWidth - rect.right) + 'px';
   dd.style.top = '-9999px';
   dd.style.display = 'block';
+  dd.style.zIndex = String(topPortalZ());
   const ddRect = dd.getBoundingClientRect();
   if (rect.bottom + 4 + ddRect.height > window.innerHeight) {
     dd.style.top = Math.max(4, rect.top - ddRect.height - 4) + 'px';
@@ -3432,14 +3418,10 @@ function _checkPeekCleanup(newSessionId) {
 }
 
 async function _arcRestore(sid) {
-  try {
-    const res = await fetch(`${API_BASE}/api/session/${sid}/unarchive`, { method: 'POST' });
-    if (!res.ok) throw new Error('Failed');
-    _arcRemove(sid);
-    _arcRefreshUI();
-    uiModule.showToast('Session restored');
-    loadSessions();
-  } catch { uiModule.showError('Failed to restore session'); }
+  const confirmed = await setSessionArchived(API_BASE, sid, false);
+  await _arcFetch(false);
+  reportArchiveResult(uiModule, false, [confirmed]);
+  loadSessions();
 }
 
 async function _arcDelete(sid) {
@@ -3463,15 +3445,11 @@ function _arcRemove(sid) {
 async function _arcBulkRestore() {
   const ids = [..._arc.selected];
   if (!ids.length) return;
-  for (const sid of ids) {
-    try {
-      await fetch(`${API_BASE}/api/session/${sid}/unarchive`, { method: 'POST' });
-      _arcRemove(sid);
-    } catch {}
-  }
+  const receipts = [];
+  for (const sid of ids) receipts.push(await setSessionArchived(API_BASE, sid, false));
   _arc.selected.clear();
-  _arcRefreshUI();
-  uiModule.showToast(`${ids.length} session${ids.length > 1 ? 's' : ''} restored`);
+  await _arcFetch(false);
+  reportArchiveResult(uiModule, false, receipts);
   loadSessions();
 }
 
@@ -3774,12 +3752,11 @@ export function openLibrary(defaultTab) {
 
   // Bulk action 1 (Archive/Restore/Export)
   document.getElementById('lib-bulk-action1').addEventListener('click', async () => {
-    if (_lib.tab === 'chats') {
-      for (const sid of _lib.selected) await fetch(`${API_BASE}/api/session/${sid}/archive`, { method: 'POST', headers: { 'Content-Type': 'application/json' } });
-      uiModule.showToast(`Archived ${_lib.selected.size} sessions`);
-    } else if (_lib.tab === 'archive') {
-      for (const sid of _lib.selected) await fetch(`${API_BASE}/api/session/${sid}/restore`, { method: 'POST' });
-      uiModule.showToast(`Restored ${_lib.selected.size} sessions`);
+    if (_lib.tab === 'chats' || _lib.tab === 'archive') {
+      const archived = _lib.tab === 'chats';
+      const receipts = [];
+      for (const sid of [..._lib.selected]) receipts.push(await setSessionArchived(API_BASE, sid, archived));
+      reportArchiveResult(uiModule, archived, receipts);
     }
     _lib.selected.clear();
     _lib.selectMode = false;
@@ -3861,7 +3838,12 @@ function _renderLibChats(grid) {
       e.stopPropagation();
       _showDropdown(e.currentTarget, [
         { label: 'Open', action: () => { closeLibrary(); selectSession(s.id); } },
-        { label: 'Archive', action: async () => { await fetch(`${API_BASE}/api/session/${s.id}/archive`, { method: 'POST', headers: { 'Content-Type': 'application/json' } }); await loadSessions(); _renderLibGrid(); } },
+        { label: 'Archive', action: async () => {
+          const confirmed = await setSessionArchived(API_BASE, s.id, true);
+          reportArchiveResult(uiModule, true, [confirmed]);
+          await loadSessions();
+          _renderLibGrid();
+        } },
         { label: 'Delete', action: async () => { if (!await _confirmSessionDeletion([s.id])) return; await fetch(_sessionDeletionUrl(s.id), { method: 'DELETE' }); await loadSessions(); _renderLibGrid(); }, danger: true },
       ]);
     });
@@ -3891,7 +3873,12 @@ async function _renderLibArchive(grid) {
       card.querySelector('.archive-menu-btn').addEventListener('click', (e) => {
         e.stopPropagation();
         _showDropdown(e.currentTarget, [
-          { label: 'Restore', action: async () => { await fetch(`${API_BASE}/api/session/${s.id}/restore`, { method: 'POST' }); await loadSessions(); _renderLibGrid(); } },
+          { label: 'Restore', action: async () => {
+            const confirmed = await setSessionArchived(API_BASE, s.id, false);
+            reportArchiveResult(uiModule, false, [confirmed]);
+            await loadSessions();
+            _renderLibGrid();
+          } },
           { label: 'Delete', action: async () => { if (!await _confirmSessionDeletion([s.id])) return; await fetch(_sessionDeletionUrl(s.id), { method: 'DELETE' }); _renderLibGrid(); }, danger: true },
         ]);
       });
