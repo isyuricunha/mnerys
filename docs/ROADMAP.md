@@ -903,7 +903,7 @@ triggering a blind resend. The verified reply route commits with the
 turn itself and can be restored without storing the incoming prompt,
 update payload, bot token, or raw API response. Round-trip delivery,
 duplicates and restart were verified with a synthetic Bot API transport
-and real SQLite, not a live bot. Native long polling can receive
+and disposable SQLite and PostgreSQL 17, not a live bot. Native long polling can receive
 updates without a public inbound endpoint. One tested poll cycle saves
 the handled prefix as a SQL cursor and does not acknowledge a message
 that is still blocked by a busy session. It does not remove configured

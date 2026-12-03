@@ -48,5 +48,7 @@ acknowledgement is not repeated automatically. A native rejection with
 a valid rate-limit delay is different: the unsent part waits for the
 provider's deadline before it becomes eligible again.
 
-The connector has isolated local HTTP/SQLite and synthetic Bot API
-coverage. PostgreSQL and the real bot round-trip remain acceptance steps.
+The connector's private text round-trip, restart and shared Gateway
+history were verified against disposable SQLite and PostgreSQL 17 with a
+synthetic Bot API transport. A live bot and approvals on Telegram remain
+separate acceptance steps.
