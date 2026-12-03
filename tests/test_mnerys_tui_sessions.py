@@ -38,15 +38,20 @@ def _session_gateway() -> tuple[AsyncGatewayClient, dict]:
             return _ok({"id": "s3", "session_id": "s3", "name": body["name"], "model": "vendor/new"}, 201)
         if path == "/api/v1/models":
             return _ok({"models": [
-                {"id": "m1", "host": "a"},
-                {"id": "vendor/big", "host": "b"},
-                {"id": "vendor/new", "host": "c"},
+                {"id": "m1", "host": "a", "endpoint_id": "route-a"},
+                {"id": "vendor/big", "host": "b", "endpoint_id": "route-b"},
+                {"id": "vendor/new", "host": "same-host", "endpoint_id": "route-c"},
+                {"id": "vendor/new", "host": "same-host", "endpoint_id": "route-d"},
+                {"id": "missing-endpoint"},
             ]})
         if path.startswith("/api/v1/sessions/s") and method == "PATCH":
             body = json.loads(request.content)
             state["patched"].append((path.rsplit("/", 1)[-1], body))
-            skill = path.rsplit("/", 1)[-1]
-            return _ok({"id": skill, "name": "n", "model": body.get("model", "m1")})
+            session_id = path.rsplit("/", 1)[-1]
+            return _ok({"id": session_id, "name": "n", "model": body["model"],
+                        "endpoint_id": body["endpoint_id"], "revision": body["expected_revision"] + 1})
+        if path == "/api/v1/sessions/s1/settings" and method == "GET":
+            return _ok({"id": "s1", "model": "m1", "endpoint_id": "route-a", "revision": 4})
         if path.startswith("/api/v1/sessions/s") and path.endswith("/limits") and method == "GET":
             session_id = path.split("/")[-2]
             state["limits"].append(session_id)
@@ -251,7 +256,41 @@ async def test_model_change_is_server_validated_and_updates_the_header():
         model_screen = next(
             s for s in app.screen_stack if type(s).__name__ == "ModelScreen"
         )
-        model_screen.list_view.index = 2
+        await _settle(pilot, "route-d")
+        assert "route-c" in await _settle(pilot, "route-d")
+        assert len(model_screen.list_view.children) == 4
+        model_screen.list_view.index = 3
         await pilot.press("enter")
         await _settle(pilot, "model vendor/new")
-        assert state["patched"][-1] == ("s1", {"model": "vendor/new"})
+        assert state["patched"][-1] == ("s1", {
+            "model": "vendor/new", "endpoint_id": "route-d", "expected_revision": 4,
+        })
+
+async def test_late_limits_for_same_model_on_old_route_are_discarded():
+    import asyncio
+    from types import SimpleNamespace
+
+    old_started, old_finish = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def fetch_limits(_session):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            old_started.set()
+            await old_finish.wait()
+            return {"context_length": 100}
+        return {"context_length": 200}
+
+    screen = ChatScreen(SimpleNamespace(model_limits=fetch_limits), "s1")
+    screen._update_header = lambda: None
+    screen.session_model, screen.session_endpoint_id = "same-model", "old-route"
+    old = asyncio.create_task(screen._refresh_model_limits())
+    try:
+        await asyncio.wait_for(old_started.wait(), timeout=1)
+        screen.session_endpoint_id = "new-route"
+        await screen._refresh_model_limits()
+    finally:
+        old_finish.set()
+        await asyncio.wait_for(old, timeout=1)
+    assert screen.model_limits == {"context_length": 200}

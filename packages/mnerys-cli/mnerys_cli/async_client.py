@@ -10,9 +10,11 @@ incrementally as the server yields it.
 import json
 from collections.abc import AsyncIterator
 from typing import Any, Self
+from urllib.parse import quote
 
 import httpx
 
+from mnerys_cli.client import GatewayClient
 from mnerys_cli.errors import AuthError, MnerysCliError
 
 
@@ -162,9 +164,14 @@ class AsyncGatewayClient:
         )
         return response.json()
 
+    async def session_settings(self, session_id: str) -> dict:
+        path = "/api/v1/sessions/" + quote(session_id, safe="") + "/settings"
+        return GatewayClient._require_session_settings(await self._request("GET", path), session_id)
+
     async def update_session(
         self, session_id: str, *, name: str | None = None,
         model: str | None = None, endpoint_id: str | None = None,
+        expected_revision: int | None = None,
     ) -> dict:
         body: dict[str, Any] = {}
         if name is not None:
@@ -173,10 +180,11 @@ class AsyncGatewayClient:
             body["model"] = model
         if endpoint_id is not None:
             body["endpoint_id"] = endpoint_id
-        response = await self._request(
-            "PATCH", f"/api/v1/sessions/{session_id}", json_body=body,
-        )
-        return response.json()
+        if expected_revision is not None:
+            body["expected_revision"] = expected_revision
+        path = "/api/v1/sessions/" + quote(session_id, safe="")
+        response = await self._request("PATCH", path, json_body=body)
+        return GatewayClient._require_session_settings(response, session_id)
 
     async def session_approvals(self, session_id: str) -> list[dict]:
         response = await self._request(

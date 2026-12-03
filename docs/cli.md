@@ -97,6 +97,12 @@ renders as human-readable status lines and pending approvals show a card
 whose `a` (approve) and `d` (deny) keys submit the decision through the
 sealed server store; the displayed outcome is always the server's.
 
+Under `ctrl+s`, press `c` to choose the current conversation's registered
+model and endpoint. Routes with the same model name remain distinct.
+A change is reflected in the header only after the server confirms the
+exact route. If another client changes the conversation while the picker
+is open, close and reopen the picker to review the current settings.
+
 ## Profiles and credentials
 
 `mnerys connect --profile work --endpoint ...` stores a named profile in

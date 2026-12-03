@@ -71,6 +71,8 @@ class ChatScreen(Screen[None]):
         self.session_id = session_id
         self.session_name = session_name
         self.session_model: str | None = None
+        self.session_endpoint_id: str | None = None
+        self._limits_request = 0
         self.model_limits: dict | None = None
         self.active_pump: TurnPump | None = None
         self.pending_approval_id: str | None = None
@@ -157,6 +159,7 @@ class ChatScreen(Screen[None]):
     def _update_header(self) -> None:
         name = safe_markup(self.session_name or self.session_id)
         model = safe_markup(self.session_model or "default")
+        route = f" · route {safe_markup(self.session_endpoint_id)}" if self.session_endpoint_id else ""
         limits = self.model_limits or {}
         def fmt(field, source):
             value = limits.get(field)
@@ -173,17 +176,19 @@ class ChatScreen(Screen[None]):
             f" · max output {fmt('max_output_tokens', 'max_output_source')}"
         )
         self.header.update(
-            f"[b]{name}[/]  [class='help-line']model {model} · "
+            f"[b]{name}[/]  [class='help-line']model {model}{route} · "
             f"{size} · ctrl+s sessions[/]"
         )
 
     async def _refresh_model_limits(self) -> None:
-        selected_model = self.session_model
+        self._limits_request += 1
+        attempt = self._limits_request
+        selected_route = (self.session_model, self.session_endpoint_id)
         try:
             limits = await self.client.model_limits(self.session_id)
         except MnerysCliError:
             limits = None
-        if selected_model == self.session_model:
+        if attempt == self._limits_request and selected_route == (self.session_model, self.session_endpoint_id):
             self.model_limits = limits
             self._update_header()
 
@@ -199,6 +204,7 @@ class ChatScreen(Screen[None]):
             return
         meta = detail.get("session") or {}
         self.session_model = meta.get("model") or self.session_model
+        self.session_endpoint_id = meta.get("endpoint_id") or None
         await self._refresh_model_limits()
         for entry in detail.get("history", []):
             await self._mount_history_entry(entry)
@@ -207,8 +213,9 @@ class ChatScreen(Screen[None]):
     async def action_open_sessions(self) -> None:
         from mnerys_cli.tui.sessions import SessionsScreen
 
-        def on_model_changed(model: str) -> None:
+        def on_model_changed(model: str, endpoint_id: str) -> None:
             self.session_model = model
+            self.session_endpoint_id = endpoint_id
             self.model_limits = None
             self._update_header()
             self.run_worker(
@@ -216,8 +223,7 @@ class ChatScreen(Screen[None]):
             )
 
         screen = SessionsScreen(
-            self.client, self.session_id, current_model=self.session_model,
-            on_model_changed=on_model_changed,
+            self.client, self.session_id, on_model_changed=on_model_changed,
         )
         self.app.push_screen(screen, callback=self._on_session_picked)
 
@@ -235,6 +241,7 @@ class ChatScreen(Screen[None]):
             self.client, selected, session_name=name,
         )
         new_chat.session_model = meta.get("model") or None
+        new_chat.session_endpoint_id = meta.get("endpoint_id") or None
         self.app.pop_screen()
         await self.app.push_screen(new_chat)
 

@@ -6,7 +6,7 @@ modals on top of the conversation; opening a session replaces the leading
 ChatScreen so the current session survives ordinary navigation.
 """
 
-import logging
+from dataclasses import dataclass
 
 from textual.binding import Binding
 from textual.containers import Vertical
@@ -17,14 +17,19 @@ from textual.widgets import Input, Label, ListItem, ListView
 from mnerys_cli.errors import MnerysCliError
 from mnerys_cli.tui.widgets import safe_markup, strip_control
 
-logger = logging.getLogger("mnerys.tui.sessions")
-
 SESSION_KEYS = {
     "enter": "open",
     "n": "new",
     "c": "model",
     "escape": "close",
 }
+
+
+@dataclass(frozen=True)
+class ModelRoute:
+    model: str
+    endpoint_id: str
+    host: str = ""
 
 
 class SessionsScreen(ModalScreen[str]):
@@ -43,11 +48,10 @@ class SessionsScreen(ModalScreen[str]):
             self.session_id = session_id
             self.name = name
 
-    def __init__(self, client, current_session_id: str, *, current_model: str | None = None, on_model_changed=None):
+    def __init__(self, client, current_session_id: str, *, on_model_changed=None):
         super().__init__()
         self.client = client
         self.current_session_id = current_session_id
-        self.current_model = current_model
         self.on_model_changed = on_model_changed
         self._items: list[dict] = []
 
@@ -142,27 +146,39 @@ class SessionsScreen(ModalScreen[str]):
         self.dismiss(session_id)
 
     async def action_change_model(self) -> None:
-        selected_id = self.current_session_id
-        if selected_id is None:
+        session_id = self.current_session_id
+        if session_id is None or self.app.screen is not self:
             return
         try:
             models = await self.client.models()
+            settings = await self.client.session_settings(session_id)
         except MnerysCliError as exc:
             await self._notify(str(exc))
             return
-        ids = [str(m.get("id") or "") for m in models if m.get("id")]
-        if not ids:
-            await self._notify("the Gateway exposes no models to select")
+        routes = {}
+        for item in models if isinstance(models, list) else ():
+            if not isinstance(item, dict):
+                continue
+            model, endpoint, host = item.get("id"), item.get("endpoint_id"), item.get("host")
+            if isinstance(model, str) and model and isinstance(endpoint, str) and endpoint:
+                routes.setdefault((model, endpoint), ModelRoute(model, endpoint, host if isinstance(host, str) else ""))
+        if not routes:
+            await self._notify("The Gateway exposes no registered model routes to select.")
             return
-        self.app.push_screen(ModelScreen(
-            self.client, selected_id, ids, current=self.current_model,
-            on_chosen=self._apply_model,
-        ))
+        revision = settings.get("revision")
+        if type(revision) is not int or revision < 0:
+            await self._notify("The Gateway did not confirm a settings revision; model selection is unavailable.")
+            return
+        if self.app.screen is self:
+            self.app.push_screen(ModelScreen(
+                self.client, session_id, list(routes.values()), revision=revision,
+                current=(settings.get("model"), settings.get("endpoint_id")),
+                on_chosen=self._apply_model,
+            ))
 
-    def _apply_model(self, model: str) -> None:
-        self.current_model = model
+    def _apply_model(self, route: ModelRoute) -> None:
         if self.on_model_changed is not None:
-            self.on_model_changed(model)
+            self.on_model_changed(route.model, route.endpoint_id)
         self.run_worker(self.reload(), exclusive=True, group="sessions-reload")
 
     def action_close(self) -> None:
@@ -174,19 +190,26 @@ class ModelScreen(ModalScreen[str]):
 
     BINDINGS = [Binding("escape", "close", "Close")]
 
-    def __init__(self, client, session_id: str, model_ids: list[str], *, current: str | None = None, on_chosen=None):
+    def __init__(
+        self, client, session_id: str, routes: list[ModelRoute], *,
+        revision: int, current: tuple[str | None, str | None], on_chosen=None,
+    ):
         super().__init__()
         self.client = client
         self.session_id = session_id
-        self.model_ids = model_ids
+        self.routes = routes
+        self.revision = revision
         self.current = current
         self.on_chosen = on_chosen
+        self._attempted = False
 
     def compose(self):
         with Vertical(id="model-panel"):
             yield Label("Select the session model", classes="help-title", markup=True)
             self.list_view = ListView(id="model-list")
             yield self.list_view
+            self.notice = Label("", classes="help-line", markup=True)
+            yield self.notice
             yield Label(
                 "[class='help-line']enter pick · escape close (server-validated)[/]",
                 classes="help-line", markup=True,
@@ -194,10 +217,11 @@ class ModelScreen(ModalScreen[str]):
 
     async def on_mount(self) -> None:
         self.list_view.focus()
-        for index, model in enumerate(self.model_ids):
-            marker = "▸" if model == self.current else " "
+        for index, route in enumerate(self.routes):
+            marker = "▸" if (route.model, route.endpoint_id) == self.current else " "
+            label = " · ".join(part for part in (route.host, route.endpoint_id) if part)
             await self.list_view.append(ListItem(
-                Label(f"{marker} {safe_markup(model)}", markup=True),
+                Label(f"{marker} {safe_markup(route.model)}  [class='help-line']{safe_markup(label)}[/]", markup=True),
                 id=f"model-{index}",
             ))
 
@@ -206,19 +230,31 @@ class ModelScreen(ModalScreen[str]):
 
     async def on_list_view_selected(self, event: ListView.Selected) -> None:
         selected = event.item
-        if selected is None or not selected.id:
+        if self._attempted or self.app.screen is not self or selected is None or not selected.id:
             return
         try:
             index = int(str(selected.id).removeprefix("model-"))
-            model = self.model_ids[index]
+            route = self.routes[index]
         except (ValueError, IndexError):
             return
+        self._attempted = True
+        self.list_view.disabled = True
         try:
-            await self.client.update_session(self.session_id, model=model)
-        except MnerysCliError as exc:
-            logger.warning("model update rejected: %s", exc)
-            self.dismiss(None)
+            saved = await self.client.update_session(
+                self.session_id, model=route.model, endpoint_id=route.endpoint_id,
+                expected_revision=self.revision,
+            )
+            if (
+                saved.get("model") != route.model or saved.get("endpoint_id") != route.endpoint_id
+                or saved.get("revision") != self.revision + 1
+            ):
+                raise MnerysCliError("Gateway did not confirm the selected route")
+        except MnerysCliError:
+            self.notice.update(
+                "[class='error']Change not confirmed. Close and reopen to review the current route.[/]",
+            )
             return
-        if self.on_chosen is not None:
-            self.on_chosen(model)
-        self.dismiss(model)
+        if self.app.screen is self:
+            if self.on_chosen is not None:
+                self.on_chosen(route)
+            self.dismiss(route.model)
