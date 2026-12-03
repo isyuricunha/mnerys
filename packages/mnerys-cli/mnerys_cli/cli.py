@@ -122,6 +122,12 @@ def build_parser() -> argparse.ArgumentParser:
     onboarding.add_argument("step", nargs="?", help="checklist step for the review action")
     onboarding.add_argument("--json", action="store_true", help="structured output")
 
+    workflows = _common_parser(subparsers, "workflows", "inspect saved workflow status and receipts")
+    workflows.add_argument("view", nargs="?", default="list", choices=("list", "runs", "notifications"))
+    workflows.add_argument("workflow_id", nargs="?", help="workflow ID for the runs view")
+    workflows.add_argument("--limit", default=50, type=int, help="number of recent entries, 1–100")
+    workflows.add_argument("--json", action="store_true", help="structured output")
+
     limits = _common_parser(
         subparsers, "limits", "inspect the selected session's model context and output limits",
     )
@@ -204,6 +210,8 @@ def main(argv: list[str] | None = None) -> int:
             return commands.cmd_reasoning(args)
         if args.command == "onboarding":
             return commands.cmd_onboarding(args)
+        if args.command == "workflows":
+            return commands.cmd_workflows(args)
         if args.command == "limits":
             return commands.cmd_limits(args)
         if args.command == "tools":

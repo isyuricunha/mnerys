@@ -8,6 +8,7 @@ import argparse
 import getpass
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -189,6 +190,38 @@ def cmd_onboarding(args: argparse.Namespace) -> int:
         mark = "x" if step in progress["reviewed"] else " "
         print(f"  [{mark}] {step}")
     print("The checklist records review only; it does not change settings or test inference.")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# workflows — passive views, never dispatch or replay a workflow
+# ---------------------------------------------------------------------------
+
+def cmd_workflows(args: argparse.Namespace) -> int:
+    if (args.view == "runs") != (args.workflow_id is not None):
+        raise UsageError("Only 'mnerys workflows runs' takes a workflow ID")
+    if args.workflow_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.workflow_id):
+        raise UsageError("Invalid workflow ID")
+    if not 1 <= args.limit <= 100:
+        raise UsageError("Workflow limit must be between 1 and 100")
+    _require_profile(args)
+    with _client_for(args) as client:
+        result = client.workflow_view(args.view, workflow_id=args.workflow_id, limit=args.limit)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=True, indent=2))
+        return 0
+    key = "workflows" if args.view == "list" else args.view
+    for row in result[key]:
+        values = (
+            row.get("id"), row.get("name"), row.get("status"),
+            row.get("next_run") or row.get("timestamp") or row.get("started_at"),
+        )
+        parts = ["".join(char for char in value if char.isprintable()) for value in values if isinstance(value, str)]
+        print("  ".join(parts))
+    if not result[key]:
+        print("No saved " + key + ".")
+    if result["has_more"]:
+        print("Showing recent entries only. Use --limit to expand the view.")
     return 0
 
 

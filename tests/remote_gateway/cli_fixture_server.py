@@ -26,6 +26,8 @@ from core.database import (
     GatewayTurnEvent,
     ModelEndpoint,
     ScheduledTask,
+    TaskRun,
+    NotificationLog,
     Session as DbSession,
 )
 from routes import gateway_api
@@ -33,6 +35,7 @@ from routes.gateway_api import router as gateway_router
 from src import llm_core
 from src.gateway_admission import Principal
 from src.gateway_turn_events import TurnEvent, TurnOutcome, TypedTurnDelivery
+from src.gateway_workflow_views import GatewayWorkflowViews
 from src.turn_service import TurnService
 
 
@@ -152,13 +155,13 @@ class StubStore:
 
 engine = create_engine(
     "sqlite:///:memory:",
-    connect_args={"timeout": 15},
+    connect_args={"timeout": 15, "check_same_thread": False},
     poolclass=StaticPool,
 )
 Base.metadata.create_all(bind=engine, tables=[
     DbSession.__table__, DbChatMessage.__table__, ModelEndpoint.__table__,
     GatewayTurn.__table__, GatewayTurnEvent.__table__, GatewayApproval.__table__,
-    ScheduledTask.__table__,
+    ScheduledTask.__table__, TaskRun.__table__, NotificationLog.__table__,
 ])
 factory = sessionmaker(bind=engine, expire_on_commit=False)
 # The v1 routes open their own sessions through core.database.SessionLocal;
@@ -172,9 +175,15 @@ with factory() as db:
         base_url="http://127.0.0.1:9/v1", api_key=None,
         is_enabled=True, owner="alice",
     ))
+    db.add(ScheduledTask(id="reminder", owner="alice", name="Example reminder", status="paused", schedule="once"))
+    db.add(ScheduledTask(id="foreign", owner="bob", name="Hidden from Alice", status="paused", schedule="once"))
+    db.flush()
+    db.add(TaskRun(id="fixture-run", task_id="reminder", status="success"))
+    db.add(NotificationLog(id="fixture-notice", owner="alice", task_id="reminder", task_name="Example reminder", status="success"))
     db.commit()
 
 app = FastAPI()
+app.state.gateway_workflow_views = GatewayWorkflowViews(factory)
 if prefs_path := os.environ.get("MNERYS_TEST_FIXTURE_PREFS_PATH"):
     from routes import prefs_routes
 

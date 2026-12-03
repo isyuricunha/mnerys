@@ -6,6 +6,7 @@ agent loop, and it never renders decisions for approvals.
 
 import json
 from typing import Any, Self
+from urllib.parse import quote
 
 import httpx
 
@@ -181,6 +182,33 @@ class GatewayClient:
         except ValueError:
             raise MnerysCliError("Gateway returned an invalid onboarding status") from None
         return {"status": status, "steps": steps, "reviewed": reviewed, "revision": revision}
+
+    def workflow_view(self, view: str, *, workflow_id: str | None = None, limit: int = 50) -> dict:
+        paths = {"list": ("/api/v1/workflows", "workflows"),
+                 "notifications": ("/api/v1/workflows/notifications", "notifications")}
+        if view == "runs" and workflow_id:
+            path, key = "/api/v1/workflows/" + quote(workflow_id, safe="") + "/runs", "runs"
+        elif view in paths and workflow_id is None:
+            path, key = paths[view]
+        else:
+            raise ValueError("Invalid workflow view")
+        response = self._request("GET", path, params={"limit": limit})
+        try:
+            payload = response.json()
+            rows = payload.get(key) if isinstance(payload, dict) else None
+            if response.status_code != 200 or not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                raise ValueError
+            if type(payload.get("has_more")) is not bool:
+                raise ValueError
+        except ValueError:
+            raise MnerysCliError("Gateway returned an invalid workflow view") from None
+        columns = {
+            "workflows": ("id", "name", "status", "schedule", "trigger_type", "next_run", "last_run"),
+            "runs": ("id", "status", "started_at", "finished_at"),
+            "notifications": ("id", "workflow_id", "name", "status", "timestamp"),
+        }[key]
+        return {key: [{name: row.get(name) for name in columns} for row in rows],
+                "has_more": payload["has_more"]}
 
     def reasoning(self) -> dict:
         """Read the account-global Chat/Utility/Research reasoning preference."""

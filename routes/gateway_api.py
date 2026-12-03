@@ -747,6 +747,42 @@ def patch_onboarding(body: OnboardingPatch, request: Request, response: Response
     return {**progress.to_storage(), "steps": STEPS}
 
 
+
+def _workflow_view(request: Request, view: str, *args, limit: int) -> dict:
+    owner = _require_owner(request)
+    store = getattr(request.app.state, "gateway_workflow_views", None)
+    if store is None:
+        raise HTTPException(503, "Workflow history unavailable")
+    try:
+        value = getattr(store, view)(owner, *args, limit=limit)
+    except Exception as exc:
+        logger.warning("Workflow history unavailable (%s)", type(exc).__name__)
+        raise HTTPException(503, "Workflow history unavailable") from None
+    if value is None:
+        raise HTTPException(404, "Workflow not found")
+    return value
+
+
+@router.get("/workflows")
+def workflows(request: Request, response: Response, limit: int = Query(50, ge=1, le=100)) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return _workflow_view(request, "workflows", limit=limit)
+
+
+@router.get("/workflows/notifications")
+def workflow_notifications(request: Request, response: Response, limit: int = Query(50, ge=1, le=100)) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return _workflow_view(request, "notifications", limit=limit)
+
+
+@router.get("/workflows/{workflow_id}/runs")
+def workflow_runs(
+    workflow_id: str, request: Request, response: Response, limit: int = Query(50, ge=1, le=100),
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return _workflow_view(request, "runs", workflow_id, limit=limit)
+
+
 @router.get("/models")
 async def discovery_models(request: Request) -> dict:
     """Capability discovery: model ids and names, never credentials."""

@@ -142,6 +142,18 @@ use `finish` after reviewing them all or `restart` to clear their marks.
 does not edit your models, memory settings, permissions or Telegram
 links and does not run inference.
 
+## Workflow history
+
+```bash
+mnerys workflows list
+mnerys workflows runs WORKFLOW_ID --limit 20
+mnerys workflows notifications --json
+```
+
+These commands show recent status and receipt metadata from the same
+scheduler used by Web. They do not execute a workflow, consume
+notifications, or expose prompts, output bodies or provider credentials.
+
 ## Remote mode
 
 Remote mode points `chat`, `agents`, `models`, `tools` and `doctor` at an

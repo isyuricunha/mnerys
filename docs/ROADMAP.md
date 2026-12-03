@@ -980,6 +980,9 @@ settings remain stable across restart and backend changes.
 The existing scheduler preserves the absolute instant of one-time
 schedules with explicit offsets on creation and edit. Legacy timestamps
 without an offset still mean UTC; this does not migrate old task rows.
+Gateway v1 and the installed CLI expose recent owner-scoped workflow
+status, runs and notification receipt metadata from the existing
+scheduler. These reads do not trigger jobs or consume browser notices.
 
 - Deliver shared workflow definitions, scheduled/conditional jobs,
   long-running resumable tasks, notifications, MCP-powered integrations

@@ -280,3 +280,18 @@ def test_live_installed_cli_pauses_and_resumes_shared_onboarding(live_env):
     unauthorized = _cli(live_env, "onboarding", "restart", token="wrong-token", check=False)
     assert unauthorized.returncode == 4
     assert progress()["reviewed"] == ["identity"]
+
+
+
+def test_live_installed_cli_shows_only_owner_workflow_receipts(live_env):
+    import json
+
+    def view(*args):
+        return json.loads(_cli(live_env, "workflows", *args, "--json").stdout)
+
+    assert [row["id"] for row in view()["workflows"]] == ["reminder"]
+    assert [row["id"] for row in view("runs", "reminder")["runs"]] == ["fixture-run"]
+    assert view("notifications") == view("notifications")
+    assert [row["id"] for row in view("notifications")["notifications"]] == ["fixture-notice"]
+    foreign = _cli(live_env, "workflows", "runs", "foreign", check=False)
+    assert foreign.returncode == 1 and "Workflow not found" in foreign.stderr
