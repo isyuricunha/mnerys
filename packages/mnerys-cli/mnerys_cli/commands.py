@@ -628,14 +628,14 @@ def cmd_chat(args: argparse.Namespace) -> int:
     turn_id: str | None = None
     session_id: str | None = None
     try:
+        session_id = args.session or _pick_or_create_session(client)
         image_id = None
         if image is not None:
-            client.require_image_input(args.session)
+            client.require_image_input(session_id)
             image_id = client.upload_image_attachment(*image)
-        elif files and args.session:
-            client.session_settings(args.session)
+        elif files:
+            client.session_settings(session_id)
         attachment_ids = tuple(client.upload_text_attachment(suffix, body) for suffix, body in files)
-        session_id = args.session or _pick_or_create_session(client, endpoint)
         created = client.create_turn(
             session_id, args.message, mode=args.mode,
             idempotency_key=args.idempotency_key,
@@ -668,21 +668,19 @@ def _client_for(args: argparse.Namespace) -> GatewayClient:
     return GatewayClient(endpoint, token)
 
 
-def _pick_or_create_session(client: GatewayClient, endpoint: str) -> str:
-    """Reuse the most recent existing session or create a fresh one."""
-    if os.environ.get("MNERYS_SESSION_ID"):
-        return os.environ["MNERYS_SESSION_ID"]
+def _pick_or_create_session(client: GatewayClient) -> str:
+    """Never choose between multiple saved conversations on the caller's behalf."""
+    configured = os.environ.get("MNERYS_SESSION_ID")
+    if configured:
+        return configured
     sessions = client.sessions()
+    if len(sessions) > 1:
+        raise UsageError("Multiple conversations. Use --session ID from 'mnerys sessions list' "
+                         "or create a conversation with 'mnerys sessions new'.")
     if sessions:
         return sessions[0]["id"]
     name = os.environ.get("MNERYS_TEST_SESSION") or f"cli-{os.getpid()}"
-    data = client.create_session(name=name)
-    session_id = data.get("id") or data.get("session_id")
-    if not session_id:
-        raise MnerysCliError(
-            "Gateway session creation returned no session id",
-        )
-    return str(session_id)
+    return client.create_session(name=name)["id"]
 
 
 def _stream_turn(

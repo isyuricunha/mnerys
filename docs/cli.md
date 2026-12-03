@@ -161,6 +161,10 @@ them, and may check model availability if the endpoint has no saved
 inventory. Pass `--cwd` only for a directory on the Gateway host.
 If creation times out or the reply cannot be confirmed, list conversations
 before retrying. Repeating `new` can create another conversation.
+When more than one saved conversation is listed, `chat` requires
+`--session ID` (or an explicit `MNERYS_SESSION_ID`) before sending a
+message or uploading an attachment. Existing single-conversation and
+empty-account shortcuts still work.
 `show` reads a page of message text without calling a model. Use
 `--json` for the page metadata and avoid forwarding output that contains
 private conversation text.

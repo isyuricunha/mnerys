@@ -284,7 +284,20 @@ class GatewayClient:
 
     def sessions(self) -> list[dict]:
         response = self._request("GET", "/api/v1/sessions")
-        return (response.json() or {}).get("sessions", [])
+        try:
+            data = response.json()
+            rows = data.get("sessions") if isinstance(data, dict) else None
+            if response.status_code != 200 or not isinstance(rows, list):
+                raise ValueError
+            if any(
+                not isinstance(row, dict) or not isinstance(row.get("id"), str)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", row["id"])
+                for row in rows
+            ) or len({row["id"] for row in rows}) != len(rows):
+                raise ValueError
+        except ValueError:
+            raise MnerysCliError("Gateway returned an invalid conversation list") from None
+        return rows
 
     def session_history(self, session_id: str, *, limit: int = 50, offset: int = 0) -> dict:
         response = self._request(

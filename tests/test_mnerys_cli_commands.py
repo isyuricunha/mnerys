@@ -291,6 +291,42 @@ def test_cli_session_history_pages_and_keeps_internal_metadata_out(monkeypatch, 
     assert requests[-1].method == "GET" and dict(requests[-1].url.params) == {"limit": "10", "offset": "4"}
 
 
+@pytest.mark.parametrize("attach", [False, True])
+def test_chat_requires_explicit_destination_when_multiple_conversations_exist(
+    monkeypatch, tmp_path, capsys, attach,
+):
+    from mnerys_cli.cli import main
+
+    monkeypatch.delenv("MNERYS_SESSION_ID", raising=False)
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        assert request.method == "GET" and request.url.path == "/api/v1/sessions"
+        return _ok_json({"sessions": [{"id": "pinned-unrelated"}, {"id": "other-chat"}]})
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token, **kwargs: GatewayClient(
+        endpoint, token, transport=_transport(respond), **kwargs,
+    ))
+    note = tmp_path / "note.md"
+    note.write_text("Mock attachment", encoding="utf-8")
+    args = ["--attach", str(note)] if attach else []
+    assert main(["chat", *args, "Fake prompt"]) == 2
+    assert "Multiple conversations. Use --session ID" in capsys.readouterr().err
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("payload", [{}, {"sessions": None}, {"sessions": [{"name": "Missing ID"}]},
+                                     {"sessions": [{"id": "same"}, {"id": "same"}]}])
+def test_unconfirmed_conversation_list_is_not_used_to_select_or_create(payload):
+    with GatewayClient("https://fixture.invalid", None, transport=_transport(
+        lambda _request: _ok_json(payload),
+    )) as client, pytest.raises(MnerysCliError, match="invalid conversation list"):
+        client.sessions()
+
+
 def test_explicit_conversation_creation_uses_one_gateway_request(monkeypatch, capsys, tmp_path):
     from mnerys_cli.cli import main
 
