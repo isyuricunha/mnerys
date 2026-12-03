@@ -418,6 +418,25 @@ def test_models_filter_uses_registered_endpoint_id_not_model_alias(monkeypatch, 
     assert json.loads(capsys.readouterr().out) == [{"id": "vendor/shared", "endpoint_id": "provider-b"}]
 
 
+def test_models_image_filter_requires_exact_boolean_evidence(monkeypatch, capsys, tmp_path):
+    from mnerys_cli.cli import main
+
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    supported = {"id": "same-model", "endpoint_id": "vision", "image_input_cached": True}
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token: GatewayClient(
+        endpoint, token, transport=_transport(lambda _request: _ok_json({"models": [
+            supported,
+            {"id": "same-model", "endpoint_id": "unknown"},
+            {"id": "not-confirmed", "endpoint_id": "vision", "image_input_cached": "true"},
+        ]})),
+    ))
+    assert main(["models", "list", "--image-capable", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == [supported]
+    assert main(["models", "list", "--image-capable", "--endpoint-id", "unknown", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == []
+
+
 def test_turn_link_uses_only_profile_url_and_refuses_userinfo(monkeypatch, capsys, tmp_path):
     from mnerys_cli.cli import main
     from mnerys_cli import config

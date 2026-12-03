@@ -35,6 +35,7 @@ import threading
 import time
 from dataclasses import dataclass, field as dc_field
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -514,6 +515,39 @@ def _models_dev_provider_ids(provider_hint: Optional[str], endpoint_url: Optiona
     if provider_hint:
         aliases |= _MODELS_DEV_PROVIDER_ALIASES.get(str(provider_hint).lower(), set())
     return aliases
+
+
+_IMAGE_CATALOG_PROVIDER_BY_ROUTE = {
+    ("api.anthropic.com", "/v1/messages"): "anthropic",
+    ("api.openai.com", "/v1/chat/completions"): "openai",
+    ("openrouter.ai", "/api/v1/chat/completions"): "openrouter",
+    ("api.groq.com", "/openai/v1/chat/completions"): "groq",
+    ("api.mistral.ai", "/v1/chat/completions"): "mistral",
+    ("integrate.api.nvidia.com", "/v1/chat/completions"): "nvidia",
+}
+
+def cached_image_to_text(model_id: str, endpoint_url: str) -> bool:
+    """Use a verified catalog namespace, not the route's wire-protocol fallback."""
+    try:
+        url = urlsplit(endpoint_url)
+        if (
+            url.scheme != "https" or url.port not in (None, 443)
+            or url.username is not None or url.query or url.fragment
+        ):
+            return False
+        provider_id = _IMAGE_CATALOG_PROVIDER_BY_ROUTE.get((url.hostname, url.path.rstrip("/")))
+    except ValueError:
+        return False
+    if not provider_id:
+        return False
+    model = _cache.lookup({provider_id}, model_id)
+    modality = model.get("modalities") if isinstance(model, dict) else None
+    inputs = modality.get("input") if isinstance(modality, dict) else None
+    outputs = modality.get("output") if isinstance(modality, dict) else None
+    return (
+        isinstance(inputs, (list, tuple)) and "image" in inputs
+        and isinstance(outputs, (list, tuple)) and "text" in outputs
+    )
 
 
 def cached_reasoning_metadata(

@@ -73,8 +73,8 @@ async def test_cli_image_uses_exact_vision_route_and_web_reference(
     app.include_router(history_routes.setup_history_routes(manager, uploader))
     capabilities = []
 
-    def supports(asked_model, url, owner):
-        assert (asked_model, url, owner) == (model, selected_url, "alice")
+    def supports(asked_model, url):
+        assert (asked_model, url) == (model, selected_url)
         return bool(capabilities)
 
     monkeypatch.setattr(gateway_image_input, "has_cached_image_input", supports)
@@ -163,6 +163,11 @@ def test_vision_preflight_requires_exact_cached_model_metadata(monkeypatch):
 
     monkeypatch.setattr(model_metadata._cache, "lookup", catalog)
     monkeypatch.setattr(model_metadata, "model_overrides", lambda: SimpleNamespace(overrides_for=lambda *_args: {}))
-    assert gateway_image_input.has_cached_image_input("exact-model", "https://api.openai.com/v1/chat/completions", "alice")
-    assert not gateway_image_input.has_cached_image_input("model-name-vl", "https://api.openai.com/v1/chat/completions", "alice")
-    assert not gateway_image_input.has_cached_image_input("exact-model", "http://127.0.0.1:9/v1/chat/completions", "alice")
+    assert gateway_image_input.has_cached_image_input("exact-model", "https://api.openai.com/v1/chat/completions")
+    assert not gateway_image_input.has_cached_image_input("model-name-vl", "https://api.openai.com/v1/chat/completions")
+    assert not gateway_image_input.has_cached_image_input("exact-model", "http://127.0.0.1:9/v1/chat/completions")
+    assert not gateway_image_input.has_cached_image_input("exact-model", "https://api.openai.com.example.org/v1/chat/completions")
+    assert not gateway_image_input.has_cached_image_input("exact-model", "https://proxy.example.org/v1/messages")
+    assert not gateway_image_input.has_cached_image_input("exact-model", "http://api.openai.com/v1/chat/completions")
+    assert not gateway_image_input.has_cached_image_input("exact-model", "https://api.openai.com:4242/v1/chat/completions")
+    assert not gateway_image_input.has_cached_image_input("exact-model", "https://api.openai.com/proxy/chat/completions")

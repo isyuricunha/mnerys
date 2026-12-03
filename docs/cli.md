@@ -181,7 +181,7 @@ The noninteractive CLI shows approval status and effects only. It does
 not print the raw action or allow a delegated token to approve it.
 Review the full action and decide in the signed-in Web conversation.
 
-## Text attachments
+## Text and image attachments
 
 ```bash
 mnerys chat --session SESSION_ID --attach notes.md 'Summarize the attachment.'
@@ -193,6 +193,11 @@ filesystem grant. The selected file bytes go to your Gateway for the
 reply; local filenames are not sent. Web sees the saved message and
 an owner-scoped attachment reference.
 
+Use `mnerys models list --image-capable` to find the same cached
+image-to-text signal displayed in the Web model picker. An omitted
+signal means the configured route is not confirmed by this catalog
+check; it is not a live provider test or an account-access check.
+
 For one image in a saved chat, use:
 
 ```bash
@@ -201,10 +206,12 @@ mnerys chat --session CONVERSATION_ID --image photo.jpg 'Describe this image'
 
 PNG and JPEG are accepted (2 MiB input, one frame, up to 2048 × 2048).
 The Gateway checks the saved route before upload and requires cached
-metadata confirming image input and text output for the exact model.
-This path supports the Chat Completions and Messages adapters. It does
-not guess capability from a model name or send the image to a fallback
-model. Caption and image reference are saved in Web history, not the
+metadata confirming image input and text output for the exact model on a
+recognized HTTPS provider. A compatible proxy does not inherit the
+upstream provider’s catalog entry merely by using the same model ID or
+wire format. This path supports the Chat Completions and Messages adapters.
+It does not guess capability from a model name or send the image to a
+fallback model. Caption and image reference are saved in Web history, not the
 model-facing bytes. EXIF and similar metadata are removed. Images cannot
 be combined with text attachments, agent mode or private profile context.
 Other media formats and real provider validation remain outside this slice.

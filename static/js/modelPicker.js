@@ -501,6 +501,13 @@ function _initModelPickerDropdown() {
       // hover so the suffix/variant tag is still discoverable (#1982).
       nameSpan.title = m.display;
       row.appendChild(nameSpan);
+      if (m.modelsMetadata?.[m.mid]?.image_input_cached === true) {
+        const capability = document.createElement('span');
+        capability.className = 'model-switch-ep';
+        capability.textContent = 'Image input';
+        capability.title = 'Listed in the local model catalog; provider not tested';
+        row.appendChild(capability);
+      }
       // Offline state is already conveyed by the row's reduced opacity —
       // a redundant "offline" pill on top of that just added clutter.
       // (Class kept on `row` so the opacity rule still applies; the text

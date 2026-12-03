@@ -240,14 +240,18 @@ if prefs_path:
             endpoint_id="ep-fixture", endpoint_url="http://127.0.0.1:9/v1/chat/completions",
             incarnation_id="image-epoch", revision=0,
         ))
-    gateway_image_input.has_cached_image_input = lambda model, url, owner: (
-        model == "vendor/m3-flash" and url == "http://127.0.0.1:9/v1/chat/completions" and owner == "alice"
+    gateway_image_input.has_cached_image_input = lambda model, url: (
+        model == "vendor/m3-flash" and url == "http://127.0.0.1:9/v1/chat/completions"
     )
 
 app.state.chat_processor = SimpleNamespace()
 app.state.chat_context_ports = SimpleNamespace()
 app.state.tool_approval_store = StubStore()
-app.state.model_discovery = [{"id": "m1", "host": "example.com"}]
+app.state.model_discovery = [
+    {"id": "m1", "host": "example.com"},
+    {"id": "fixture-vision", "endpoint_id": "native", "image_input_cached": True},
+    {"id": "fixture-vision", "endpoint_id": "proxy"},
+]
 app.state.tool_discovery = ["manage_notes"]
 app.state.gateway_turn_records = SqlTurnRecords(factory, GatewayTurn, GatewayTurnEvent, GatewayApproval)
 app.include_router(gateway_router)

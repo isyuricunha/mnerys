@@ -63,9 +63,9 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
             row.endpoint_id = model_session.endpoint_id = "telegram-vision-fixture"
             row.endpoint_url = model_session.endpoint_url = base + "/chat/completions"
             row.model = model_session.model = "fixture-image-model"
-            monkeypatch.setattr(gateway_image_input, "has_cached_image_input", lambda model, url, owner: (
+            monkeypatch.setattr(gateway_image_input, "has_cached_image_input", lambda model, url: (
                 bool(image_input_enabled) and model == model_session.model
-                and url == model_session.endpoint_url and owner == "alice"
+                and url == model_session.endpoint_url
             ))
     actual_gateway = TurnService()
     app = FastAPI()

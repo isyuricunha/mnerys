@@ -141,6 +141,15 @@ def test_live_discovery_commands(live_env):
     assert agents.returncode == 0
 
 
+def test_live_image_catalog_filter_does_not_promote_a_model_alias(live_env):
+    import json
+
+    filtered = _cli(live_env, "models", "list", "--image-capable", "--json")
+    assert json.loads(filtered.stdout) == [
+        {"id": "fixture-vision", "endpoint_id": "native", "image_input_cached": True},
+    ]
+
+
 def test_live_doctor_reports_ok(live_env):
     result = _cli(live_env, "doctor")
     assert result.returncode == 0, result.stderr
@@ -607,12 +616,13 @@ def test_live_watch_is_read_only_and_reports_final_saved_response(live_env):
     assert forbidden.status_code == 404 and "literal" not in forbidden.text
 
 
-def test_real_browser_watches_same_saved_turn_without_mutations(live_env):
+@pytest.mark.parametrize("script", ["turnWatchBrowser.test.mjs", "imageCatalogBrowser.test.mjs"])
+def test_real_browser_checks_web_cli_parity(live_env, script):
     node = shutil.which("node")
     if not node or not (REPO / "node_modules/playwright").is_dir():
         pytest.skip("Playwright dependencies not installed")
     result = subprocess.run(
-        [node, "--test", "tests/turnWatchBrowser.test.mjs"], cwd=REPO,
+        [node, "--test", f"tests/{script}"], cwd=REPO,
         env={
             **os.environ, **_profile_env(live_env["root"]),
             "MNERYS_WATCH_BROWSER_FIXTURE": live_env["endpoint"],

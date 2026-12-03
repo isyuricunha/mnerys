@@ -142,6 +142,8 @@ def _discover(args: argparse.Namespace, kind: str) -> int:
         endpoint_id = getattr(args, "endpoint_id", None)
         if endpoint_id is not None:
             items = [item for item in items if isinstance(item, dict) and item.get("endpoint_id") == endpoint_id]
+        if getattr(args, "image_capable", False):
+            items = [item for item in items if isinstance(item, dict) and item.get("image_input_cached") is True]
     if args.json:
         print(json.dumps(items, ensure_ascii=True, indent=2))
         return 0

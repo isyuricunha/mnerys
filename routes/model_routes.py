@@ -1680,7 +1680,11 @@ def setup_model_routes(model_discovery):
         Admins see EVERY endpoint (they manage the global pool, and the
         scoped filter was making the picker disappear for them).
         """
+        from src.gateway_image_input import has_cached_image_input
+        from src.settings import get_setting
+
         items = []
+        image_enabled = get_setting("vision_enabled", True)
 
         db = SessionLocal()
         try:
@@ -1718,6 +1722,7 @@ def setup_model_routes(model_discovery):
                         curated.append(m)
                 models_metadata = {}
                 from src.model_reasoning_levels import supported_reasoning_levels
+                image_route = image_enabled and ep_model_type == "llm"
                 for mid in list(curated) + list(extra):
                     # One contract for the provider/catalog/session controls.
                     # Previously the code stringified models.dev's list before
@@ -1725,6 +1730,8 @@ def setup_model_routes(model_discovery):
                     levels = supported_reasoning_levels(mid, chat_url)
                     if levels:
                         models_metadata[mid] = {"supported_reasoning_levels": levels}
+                    if image_route and has_cached_image_input(mid, chat_url):
+                        models_metadata.setdefault(mid, {})["image_input_cached"] = True
                 items.append({
                     "host": "custom",
                     "port": 0,

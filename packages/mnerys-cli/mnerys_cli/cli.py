@@ -130,6 +130,10 @@ def build_parser() -> argparse.ArgumentParser:
     models.add_argument("action", nargs="?", choices=("list",),
                         help=argparse.SUPPRESS)
     models.add_argument("--endpoint-id", help="only show models at the exact registered endpoint")
+    models.add_argument(
+        "--image-capable", action="store_true",
+        help="only show routes with cached image-to-text support (no provider probe)",
+    )
     models.add_argument("--json", action="store_true")
 
     reasoning = _common_parser(

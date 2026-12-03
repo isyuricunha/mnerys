@@ -90,3 +90,65 @@ def test_gateway_catalog_matches_pins_and_hides_without_contacting_provider(monk
         ]
     finally:
         engine.dispose()
+
+
+def test_web_and_gateway_discovery_agree_on_exact_cached_image_routes(monkeypatch, tmp_path):
+    from routes import model_routes
+    from src import model_metadata, settings
+
+    def no_probe(*_args, **_kwargs):
+        raise AssertionError("image discovery must not contact a provider")
+
+    monkeypatch.setattr(model_routes, "_probe_endpoint", no_probe)
+    monkeypatch.setattr(model_metadata._cache, "refresh", no_probe)
+    monkeypatch.setattr(model_metadata._cache, "snapshot", lambda: ({
+        "openai": {"models": {
+            "exact-fixture": {"modalities": {"input": ["image", "text"], "output": ["text"]}},
+            "generator": {"modalities": {"input": ["image"], "output": ["image"]}},
+        }},
+    }, {}))
+    engine = create_engine(f"sqlite:///{tmp_path / 'image-catalog.db'}")
+    ModelEndpoint.__table__.create(bind=engine)
+    sessions = sessionmaker(bind=engine)
+    try:
+        with sessions.begin() as db:
+            for endpoint_id, base, owner, model_type in (
+                ("known", "https://api.openai.com/v1", "alice", "llm"),
+                ("same-name-other-route", "https://opaque.invalid/v1", "alice", "llm"),
+                ("not-chat", "https://api.openai.com/v1", "alice", "embedding"),
+                ("not-owned", "https://api.openai.com/v1", "bob", "llm"),
+            ):
+                db.add(ModelEndpoint(
+                    id=endpoint_id, base_url=base, owner=owner, name=endpoint_id, model_type=model_type,
+                    is_enabled=True, endpoint_kind="proxy", api_key="fixture-key",
+                    pinned_models='["exact-fixture","generator","unlisted-vl"]',
+                ))
+        monkeypatch.setattr(model_routes, "SessionLocal", sessions)
+        monkeypatch.setattr(model_routes, "effective_user", lambda _: "alice")
+        monkeypatch.setattr(gateway_api, "principal_for_chat_request", lambda _: Principal("alice", "browser"))
+        for enabled in (True, False):
+            monkeypatch.setattr(settings, "get_setting", lambda name, default=None: (
+                enabled if name == "vision_enabled" else default
+            ))
+            app = FastAPI()
+            app.include_router(model_routes.setup_model_routes(None))
+            app.include_router(gateway_api.router)
+            app.state.model_discovery = partial(list_gateway_models, sessions)
+            with TestClient(app) as client:
+                browser = client.get("/api/models")
+                cli = client.get("/api/v1/models")
+                assert browser.status_code == cli.status_code == 200
+                assert "fixture-key" not in browser.text + cli.text
+                web_positive = {
+                    (row["endpoint_id"], mid) for row in browser.json()["items"]
+                    for mid, capability in row.get("models_metadata", {}).items()
+                    if capability.get("image_input_cached") is True
+                }
+                cli_positive = {
+                    (row["endpoint_id"], row["id"]) for row in cli.json()["models"]
+                    if row.get("image_input_cached") is True
+                }
+                assert web_positive == cli_positive == ({("known", "exact-fixture")} if enabled else set())
+                assert "not-owned" not in browser.text + cli.text
+    finally:
+        engine.dispose()

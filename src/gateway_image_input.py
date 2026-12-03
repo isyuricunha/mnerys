@@ -20,17 +20,18 @@ def _route_identity(session) -> tuple:
     return tuple(getattr(session, field, None) for field in ("incarnation_id", "endpoint_id", "endpoint_url", "model"))
 
 
-def has_cached_image_input(model: str, url: str, owner: str) -> bool:
-    """Trust exact route metadata already in the catalog, not name guesses."""
-    from src.model_metadata import resolve_model_metadata
+def is_gateway_vision_adapter(url: str) -> bool:
+    try:
+        return urlsplit(url).path.rstrip("/").endswith(("/chat/completions", "/messages"))
+    except ValueError:
+        return False
 
-    modality = resolve_model_metadata(None, model, url, owner=owner, allow_network=False).modalities
-    inputs = modality.value.get("input") if isinstance(modality.value, dict) else None
-    outputs = modality.value.get("output") if isinstance(modality.value, dict) else None
-    return (
-        isinstance(inputs, (list, tuple)) and "image" in inputs
-        and isinstance(outputs, (list, tuple)) and "text" in outputs
-    )
+
+def has_cached_image_input(model: str, url: str) -> bool:
+    """Trust exact route metadata already in the catalog, not name guesses."""
+    from src.model_metadata import cached_image_to_text
+
+    return cached_image_to_text(model, url)
 
 
 def _require_registered_current_route(session_id: str, owner: str, route: tuple) -> None:
@@ -130,9 +131,9 @@ def require_gateway_image_route(admission, session) -> tuple[str, tuple]:
     if not owner or not all(isinstance(part, str) and part for part in route):
         raise AdmissionDenied(422, "Choose an exact registered vision model before attaching an image")
     _require_registered_current_route(admission.session_id, owner, route)
-    if not urlsplit(route[2]).path.rstrip("/").endswith(("/chat/completions", "/messages")):
+    if not is_gateway_vision_adapter(route[2]):
         raise AdmissionDenied(422, "This registered adapter is not enabled for CLI image input")
-    if not get_setting("vision_enabled", True) or not has_cached_image_input(route[3], route[2], owner):
+    if not get_setting("vision_enabled", True) or not has_cached_image_input(route[3], route[2]):
         raise AdmissionDenied(422, "Image input is not confirmed or enabled for this registered model")
     return owner, route
 

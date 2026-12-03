@@ -71,16 +71,15 @@ keeps the caption and attachment reference, not a copy of its raw bytes.
 One PNG or JPEG may also be sent **as a file** (Telegram's
 [Document](https://core.telegram.org/bots/api#document) update). The file
 must have known size and MIME, be no larger than 2 MiB, and normalize to
-one frame up to 2048 × 2048. The current private link and exact registered
-image-capable model are checked before any download and again before the
-turn. The image follows the same read-only Gateway path as the CLI,
-without tools or model fallback. The named route receives the normalized
+one frame up to 2048 × 2048. The current private link and an exact,
+catalog-confirmed image-capable model on a recognized provider route are
+checked before any download and again before the turn. The image follows
+the same read-only Gateway path as the CLI, without tools or model fallback. The named route receives the normalized
 pixels, while Web history keeps only the caption and private reference.
 Telegram's compressed photo variants, videos, stickers and mixed media
 are not part of this slice. The Bot API transport and model were
 simulated; no live bot or provider was used.
-The final answer can quote or summarize the file. Images, voice, PDFs and
-other file formats are not supported by this Telegram path.
+Voice, PDFs and other file formats are not supported by this connector.
 
 ## Optional exact Notes review controls
 
