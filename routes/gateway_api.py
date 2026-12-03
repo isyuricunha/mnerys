@@ -822,6 +822,8 @@ def schedule_reminder(body: WebReminderCreate, request: Request, response: Respo
     from src.gateway_reminders import ReminderConflict
 
     store, owner, epoch = _reminder_context(request, write=True)
+    if getattr(request.app.state, "gateway_reminders_scheduling", True) is not True:
+        raise HTTPException(503, "The private Web reminder runner is disabled")
     name, message = body.name.strip(), body.message.strip()
     if (not name or not message or not all(char.isprintable() for char in name)
             or not all(char.isprintable() or char in "\n\t" for char in message)):

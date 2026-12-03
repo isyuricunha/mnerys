@@ -210,3 +210,65 @@ async def test_gateway_schedules_once_and_existing_web_notification_routes_recei
         assert (await client.get("/api/tasks/notification-logs", headers=alice)).json()["notifications"] == []
         assert (await client.get("/api/v1/workflows/notifications", headers=cli)).json()["notifications"] == []
         assert (await client.get(url, headers=alice)).json()["reminders"] == []
+
+
+def test_two_independent_worker_processes_publish_one_durable_receipt(service, tmp_path):
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+    import textwrap
+
+    adapter, factory, _accounts, engine = service
+    receipt, _ = _create(adapter)
+    barrier = tmp_path / "worker-barrier"
+    barrier.mkdir()
+    repo = Path(__file__).resolve().parents[1]
+    script = textwrap.dedent("""
+        import json
+        import os
+        from datetime import datetime
+        from pathlib import Path
+        import sys
+        import time
+
+        from sqlalchemy import create_engine
+        from sqlalchemy.orm import sessionmaker
+        from src.gateway_reminders import GatewayReminders
+
+        engine = create_engine(os.environ["MNERYS_REMINDER_FIXTURE_DSN"])
+        barrier = Path(sys.argv[1])
+        (barrier / sys.argv[2]).touch()
+        deadline = time.monotonic() + 10
+        while len(list(barrier.iterdir())) != 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert len(list(barrier.iterdir())) == 2, "fixture workers did not meet"
+        try:
+            adapter = GatewayReminders(sessionmaker(bind=engine), {"alice": 100.0}.get)
+            notices = adapter.dispatch(datetime.fromisoformat(sys.argv[3]))
+            print(json.dumps([item.id for item in notices]))
+        finally:
+            engine.dispose()
+    """)
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(repo),
+        "MNERYS_REMINDER_FIXTURE_DSN": engine.url.render_as_string(hide_password=False),
+    }
+
+    def run_worker(i):
+        import json
+
+        process = subprocess.run(
+            [sys.executable, "-c", script, str(barrier), str(i), (NOW + timedelta(seconds=2)).isoformat()],
+            cwd=repo, env=env, text=True, capture_output=True, timeout=25,
+        )
+        assert process.returncode == 0, f"reminder fixture worker {i} failed"
+        return json.loads(process.stdout)
+
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        issued = [value for batch in threads.map(run_worker, (1, 2)) for value in batch]
+    assert len(issued) == 1
+    with factory() as db:
+        assert db.query(NotificationLog).one().id == issued[0]
+        assert db.get(ScheduledTask, receipt["id"]).status == "completed"

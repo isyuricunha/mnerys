@@ -176,7 +176,9 @@ The existing scheduler produces one local receipt. It can show a toast
 inside a signed-in browser and is retained in Web notification history;
 it does not call a provider, create a desktop notification, or send
 anything to Telegram, email or another service. The app's scheduler must
-be running. Its poll interval can delay the visible toast.
+be running. Its poll interval can delay the visible toast. When the
+in-process scheduler is disabled, the Gateway refuses new reminder
+requests while keeping existing reminders available to view or cancel.
 
 ## Remote mode
 

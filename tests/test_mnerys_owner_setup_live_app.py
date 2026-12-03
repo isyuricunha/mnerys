@@ -1,0 +1,129 @@
+"""Fresh account and restart across the real Mnerys app, without any network I/O."""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+import textwrap
+
+ROOT = Path(__file__).resolve().parents[1]
+
+_SCENARIO = textwrap.dedent("""
+    import socket
+    import sys
+    import time
+    from datetime import datetime, timedelta, timezone
+
+    from fastapi.testclient import TestClient
+
+    def refuse_network(*_args, **_kwargs):
+        raise OSError("Network disabled for the isolated app fixture")
+
+    socket.socket.connect = refuse_network
+    socket.socket.connect_ex = refuse_network
+    socket.create_connection = refuse_network
+
+    from app import app
+
+    phase = sys.argv[1]
+    http = TestClient(app, base_url="http://local-test")
+    if phase == "restart":
+        http.__enter__()
+        assert app.state.gateway_reminders_scheduling is True
+    creds = {"username": "setup-fixture", "password": "Fixture-Password-29!"}
+    headers = {"Origin": "http://local-test", "Sec-Fetch-Site": "same-origin"}
+    checklist, reminders = "/api/v1/onboarding", "/api/v1/workflows/reminders"
+    assert http.get(checklist, follow_redirects=False).status_code in (302, 303, 307, 401, 403)
+
+    if phase == "fresh":
+        created = http.post("/api/auth/setup", headers=headers, json=creds)
+        assert created.status_code == 200, created.status_code
+    logged_in = http.post("/api/auth/login", headers=headers, json=creds)
+    assert logged_in.status_code == 200 and logged_in.json()["ok"] is True
+
+    loaded = http.get(checklist)
+    assert loaded.status_code == 200, loaded.status_code
+    if phase == "fresh":
+        assert loaded.json()["status"] == "not_started"
+        progress = http.patch(checklist, headers=headers, json={"action": "resume", "revision": 0})
+        assert progress.status_code == 200, progress.status_code
+        review = http.patch(checklist, headers=headers,
+                            json={"action": "review", "revision": 1, "step": "identity"})
+        assert review.status_code == 200 and review.json()["reviewed"] == ["identity"]
+        invalid = http.patch(checklist, headers={"Origin": "https://elsewhere.invalid"},
+                             json={"action": "skip", "revision": 2})
+        assert invalid.status_code == 403
+        due = datetime.now(timezone.utc) + timedelta(hours=2)
+        receipt = http.post(reminders, headers=headers, json={
+            "key": "fresh-native-private-reminder", "name": "Local fixture",
+            "message": "Not sent outside this app", "scheduled_at": due.isoformat(),
+        })
+        assert receipt.status_code == 201, receipt.status_code
+        assert receipt.json()["destination"] == "web"
+        ready = http.post(reminders, headers=headers, json={
+            "key": "due-native-private-reminder", "name": "Startup delivery fixture",
+            "message": "This receipt must survive app startup.",
+            "scheduled_at": (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat(),
+        })
+        assert ready.status_code == 201, ready.status_code
+    else:
+        assert loaded.json()["status"] == "in_progress"
+        assert loaded.json()["reviewed"] == ["identity"]
+        saved = http.get(reminders)
+        assert saved.status_code == 200, saved.status_code
+        records = saved.json()["reminders"]
+        assert len(records) == 2
+        pending = next(record for record in records if record["name"] == "Local fixture")
+
+        if phase == "restart":
+            assert pending["status"] == "active"
+            assert app.state.gateway_reminders_scheduling
+            for _ in range(160):
+                result = http.get("/api/tasks/notification-logs")
+                native = [row for row in result.json()["notifications"] if row["task_name"] == "Startup delivery fixture"]
+                if native:
+                    break
+                time.sleep(0.1)
+            assert len(native) == 1, "the real app scheduler did not publish the expected notice"
+            assert native[0]["body"] == "This receipt must survive app startup."
+            cancelled = http.post(reminders + "/" + pending["id"] + "/cancel", headers=headers)
+            assert cancelled.status_code == 200 and cancelled.json()["status"] == "cancelled"
+        else:
+            assert pending["status"] == "cancelled"
+            no_runner = http.post(reminders, headers=headers, json={
+                "key": "must-not-accept-without-runner", "name": "Not scheduled",
+                "message": "Must fail closed",
+                "scheduled_at": (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat(),
+            })
+            assert no_runner.status_code == 503
+        assert http.get(checklist).json()["reviewed"] == ["identity"]
+        if phase == "restart":
+            http.__exit__(None, None, None)
+""")
+
+
+def test_fresh_owner_workflows_and_checklist_survive_real_app_restart(tmp_path):
+    env = {
+        "PATH": os.environ.get("PATH", os.defpath),
+        "HOME": str(tmp_path),
+        "AUTH_ENABLED": "true",
+        "CHROMADB_CONNECT_TIMEOUT": "0.01",
+        "CHROMADB_HOST": "127.0.0.1",
+        "CHROMADB_PORT": "9",
+        "DATABASE_URL": f"sqlite:///{tmp_path / 'app.db'}",
+        "LOCALHOST_BYPASS": "false",
+        "ODYSSEUS_DATA_DIR": str(tmp_path),
+        "ODYSSEUS_DISABLE_MCP": "1",
+        "OPENAI_API_KEY": "",
+        "PYTHONPATH": str(ROOT),
+        "PYTHON_DOTENV_DISABLED": "1",
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+    }
+    for phase in ("fresh", "restart", "runner_disabled"):
+        result = subprocess.run(
+            [sys.executable, "-c", _SCENARIO, phase],
+            env={**env, "ODYSSEUS_INPROCESS_TASKS": "0" if phase == "runner_disabled" else "1"},
+            cwd=ROOT, text=True, capture_output=True, timeout=90,
+        )
+        assert result.returncode == 0, f"{phase}: {result.stderr[-3500:]}"

@@ -960,8 +960,10 @@ operations. Checklist completion records user review, not verified
 provider or permission readiness. The installed CLI and the optional
 Web checklist (welcome screen or More tools) use this lifecycle.
 A local Chromium desktop/mobile test shared real state with the CLI,
-including a stale-write refusal. The full configuration and real
-provider acceptance gates below remain open.
+including a stale-write refusal. A fresh authenticated install and a
+separate process loading the same installation preserve checklist
+progress. The full configuration and real provider acceptance gates
+below remain open.
 
 - Introduce incremental Web/CLI onboarding for user/agent identity,
   language, provider/model, credential mode, memory backend, tool
@@ -987,7 +989,9 @@ The first bounded workflow is a one-time, in-app Web reminder. There is
 no inference or external delivery. The native scheduler atomically
 commits one run and receipt, handles replay and cancellation, and
 expires a notice missed by more than 24 hours. Real SQLite/PostgreSQL 17
-tests cover competing dispatchers, write failure and restart; the
+tests cover competing threads and independent processes, write failure
+and restart. The real application startup delivers an overdue-but-still-
+eligible notice with network disabled; the
 browser renders the in-app toast without creating a second log row or
 an operating-system notification. Installed CLI tests exercise
 schedule, repeat, list and cancel. Web supports the same operations;

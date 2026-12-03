@@ -877,6 +877,9 @@ from src.task_scheduler import TaskScheduler
 app.state.gateway_reminders = GatewayReminders(
     SessionLocal, lambda owner: active_account_epoch(auth_manager.users, owner),
 )
+app.state.gateway_reminders_scheduling = os.environ.get("ODYSSEUS_INPROCESS_TASKS", "1").strip().lower() not in (
+    "0", "false", "no", "off", "",
+)
 task_scheduler = TaskScheduler(session_manager, gateway_reminders=app.state.gateway_reminders)
 from src.event_bus import set_task_scheduler
 set_task_scheduler(task_scheduler)
@@ -1400,8 +1403,7 @@ async def _startup_event():
     # Start scheduled task runner — skip when running under a cron-driven
     # deployment where an external worker drives task firing. Mirrors
     # `ODYSSEUS_INPROCESS_POLLERS` from the email pollers.
-    _tasks_inprocess = os.environ.get("ODYSSEUS_INPROCESS_TASKS", "1").strip().lower()
-    if _tasks_inprocess not in ("0", "false", "no", "off", ""):
+    if app.state.gateway_reminders_scheduling:
         await task_scheduler.start()
     else:
         logger.info(
