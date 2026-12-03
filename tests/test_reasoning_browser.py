@@ -1,6 +1,7 @@
-"""Actual composer reasoning control and CLI against one isolated Gateway prefs store."""
+"""Actual Web reasoning controls and CLI against one isolated Gateway prefs store."""
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import subprocess
@@ -57,6 +58,23 @@ def test_composer_reasoning_and_cli_share_current_account_preference(tmp_path, m
           updateModelPicker();
         </script></html>"""
 
+    @app.get("/api/model-endpoints")
+    def model_endpoints():
+        return []
+
+    @app.get("/api/auth/settings")
+    def account_settings():
+        return {}
+
+    @app.get("/settings-fixture", response_class=HTMLResponse)
+    def settings_page():
+        # Real Settings markup and module, without unrelated app startup.
+        markup = re.sub(r"<script\b[^>]*>.*?</script>", "", asset, flags=re.S | re.I)
+        return markup.replace("</body>", """<script type="module">
+          import settingsModule from '/static/js/settings.js';
+          window.settingsModule = settingsModule;
+        </script></body>""")
+
     address = socket.socket()
     address.bind(("127.0.0.1", 0))
     address.listen()
@@ -70,7 +88,8 @@ def test_composer_reasoning_and_cli_share_current_account_preference(tmp_path, m
             time.sleep(0.02)
         assert server.started
         result = subprocess.run(
-            [node, "--test", "tests/reasoningComposerBrowser.test.mjs"], cwd=ROOT,
+            [node, "--test", "--test-concurrency=1", "tests/reasoningComposerBrowser.test.mjs",
+             "tests/reasoningSettingsBrowser.test.mjs"], cwd=ROOT,
             env={**os.environ, "MNERYS_REASONING_BROWSER_FIXTURE": base,
                  "MNERYS_REASONING_TEST_PYTHON": sys.executable,
                  "MNERYS_ENDPOINT": base, "MNERYS_TOKEN": "test-reasoning-fixture",

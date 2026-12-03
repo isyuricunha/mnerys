@@ -21,6 +21,7 @@ import { syncSettingsPeek } from './peek.js';
  * @param {() => void} options.ensureInitialized         first-open panel initialization
  * @param {() => void} options.syncAppearanceCheckboxes  Appearance panel state refresh
  * @param {() => void} options.refreshAiModelEndpoints   AI panel endpoint refresh
+ * @param {() => void} options.refreshAccountReasoning   refresh the shared account preference
  * @param {() => boolean} options.isAdmin                current admin status
  * @param {() => object|null} options.getAdminModule     the lazily loaded admin module
  */
@@ -29,6 +30,7 @@ export function createSettingsShell(options = {}) {
   const ensureInitialized = options.ensureInitialized;
   const syncAppearanceCheckboxes = options.syncAppearanceCheckboxes;
   const refreshAiModelEndpoints = options.refreshAiModelEndpoints;
+  const refreshAccountReasoning = options.refreshAccountReasoning;
   const isAdmin = options.isAdmin;
   const getAdminModule = options.getAdminModule;
 
@@ -41,8 +43,9 @@ export function createSettingsShell(options = {}) {
     syncSettingsPeek(_modal(), tab === 'appearance');
 
     // AI endpoints are intentionally refreshed only when entering the AI panel.
-    if (tab === 'ai' && typeof refreshAiModelEndpoints === 'function') {
-      refreshAiModelEndpoints();
+    if (tab === 'ai') {
+      refreshAiModelEndpoints?.();
+      refreshAccountReasoning?.();
     }
   }
 
