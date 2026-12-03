@@ -77,6 +77,18 @@ guide](NATIVE_PREVIEW.md) covers supervised service operation. For the optional
 database backend, follow [PostgreSQL 17 setup and migration](POSTGRESQL17.md).
 Switching a database URL alone does not copy data.
 
+For a SQLite upgrade rehearsal, stop every writer and keep the original data
+and release untouched. Use `odysseus-backup snapshot` and `verify` before
+running the candidate against a **separate restore**. Check that the same
+account and token open the expected conversation on both the Web and the
+installed CLI. To rehearse rollback, stop the candidate, restore the
+pre-upgrade snapshot into another directory, and point the previous release
+at that directory. Do not start old code on a database it has not been
+verified to support. Keep the candidate directory for investigation and
+recovery of changes made after the snapshot. The local release-source
+rehearsal is in `tests/test_mnerys_native_server_rollback.py`; it is not a secure
+production rollback plan or a Docker/ARM certification.
+
 ## Docker Compose
 
 Use a fresh checkout and review [.env.example](../../.env.example),

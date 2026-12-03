@@ -99,10 +99,11 @@ def _catalog_fixture():
 
 
 @contextmanager
-def _native_app(entry, tmp_path):
+def _native_app(entry, tmp_path, *, source_root=REPO, data_dir=None):
     port = _free_port()
     endpoint = f"http://127.0.0.1:{port}"
-    data = tmp_path / "native"
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    data = data_dir if data_dir is not None else tmp_path / "native"
     guard = tmp_path / "loopback-only"
     guard.mkdir()
     (guard / "sitecustomize.py").write_text("""
@@ -131,8 +132,8 @@ socket.socket.connect_ex = restrict(socket.socket.connect_ex)
     env = {
         "PATH": os.environ.get("PATH", os.defpath), **_profile_env(tmp_path),
         "AUTH_ENABLED": "true", "LOCALHOST_BYPASS": "false", "SECURE_COOKIES": "false",
-        "MNERYS_APP_DIR": str(REPO), "MNERYS_APP_PYTHON": sys.executable,
-        "PYTHONPATH": os.pathsep.join((str(guard), str(REPO))), "DATABASE_URL": f"sqlite:///{data / 'app.db'}",
+        "MNERYS_APP_DIR": str(source_root), "MNERYS_APP_PYTHON": sys.executable,
+        "PYTHONPATH": os.pathsep.join((str(guard), str(source_root))), "DATABASE_URL": f"sqlite:///{data / 'app.db'}",
         "ODYSSEUS_DATA_DIR": str(data), "ODYSSEUS_DISABLE_MCP": "1",
         "ODYSSEUS_INPROCESS_TASKS": "0", "ODYSSEUS_STARTUP_WARMUPS": "0",
         "ODYSSEUS_TOOL_INDEX_PREWARM": "0", "PYTHON_DOTENV_DISABLED": "1",
