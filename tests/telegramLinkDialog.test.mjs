@@ -80,7 +80,11 @@ test('Browser links and unlinks Telegram without retaining codes', {skip: !origi
       await modal.getByText('Telegram chat unlinked.').waitFor();
       await modal.getByText('No Telegram chats linked.').waitFor();
       await page.keyboard.press('Escape');
-      assert.equal(await modal.isVisible(), false);
+      await modal.waitFor({state: 'hidden'});
+      // Native closure restores the opening button immediately; Mnerys
+      // moves focus to More tools when the dialog's close event is delivered.
+      await page.waitForFunction(() => document.activeElement?.id === 'overflow-plus-btn',
+                                 undefined, {timeout: 5000});
       assert.equal(await page.evaluate(() => document.activeElement.id), 'overflow-plus-btn');
       assert.deepEqual(errors, []);
       await page.close();
