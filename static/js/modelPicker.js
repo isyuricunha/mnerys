@@ -985,9 +985,12 @@ const GLOBAL_REASONING_LEVELS = Object.freeze([
   ['medium', 'Medium'], ['high', 'High'], ['max', 'Max'],
 ]);
 let _reasoningEffortBound = false;
-let _globalReasoningEffort = 'auto';
-let _globalReasoningLoaded = false;
+let _globalReasoningEffort = null;
 let _globalReasoningLoading = null;
+let _reasoningConfirmedWrites = 0;
+let _reasoningMenuRefreshing = false;
+let _reasoningSaving = false;
+let _reasoningModel = { modelId: '', endpoint: null };
 
 // Old chat-form callers keep this compatibility export. Do not send a
 // browser-invented per-session override: the Gateway resolves the global
@@ -1004,11 +1007,23 @@ function _initReasoningEffort() {
   const menu = document.getElementById('reasoning-effort-menu');
   if (!wrap || !btn || !menu) return;
   _reasoningEffortBound = true;
-  btn.addEventListener('click', (event) => {
+  btn.addEventListener('click', async (event) => {
     event.stopPropagation();
     const opening = menu.classList.contains('hidden');
     menu.classList.toggle('hidden', !opening);
     btn.setAttribute('aria-expanded', String(opening));
+    if (!opening || _reasoningMenuRefreshing) return;
+    // A CLI (or another tab) can change this account-level preference at
+    // any time. Do not present cached choices as current on reopening.
+    _reasoningMenuRefreshing = true;
+    _renderGlobalReasoningUI();
+    try {
+      await _globalReasoningLoading;
+      await _loadGlobalReasoningEffort({refresh: true});
+    } finally {
+      _reasoningMenuRefreshing = false;
+      _renderGlobalReasoningUI();
+    }
   });
   document.addEventListener('click', (event) => {
     if (!wrap.contains(event.target)) {
@@ -1024,27 +1039,29 @@ function _initReasoningEffort() {
   });
 }
 
-async function _loadGlobalReasoningEffort() {
-  if (_globalReasoningLoaded) return;
+async function _loadGlobalReasoningEffort({refresh = false} = {}) {
+  if (_reasoningSaving || (!refresh && _globalReasoningEffort !== null)) return;
   if (_globalReasoningLoading) return _globalReasoningLoading;
+  const observedWrites = _reasoningConfirmedWrites;
   _globalReasoningLoading = (async () => {
     const response = await fetch(`${API_BASE}/api/v1/reasoning`, {
-      credentials: 'same-origin',
+      credentials: 'same-origin', cache: 'no-store',
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
     if (!GLOBAL_REASONING_LEVELS.some(([level]) => level === data.effort)) {
       throw new Error('Unexpected Gateway reasoning preference');
     }
-    _globalReasoningEffort = data.effort;
-    _globalReasoningLoaded = true;
+    if (_reasoningConfirmedWrites === observedWrites) _globalReasoningEffort = data.effort;
   })().catch(error => {
+    if (_reasoningConfirmedWrites === observedWrites) _globalReasoningEffort = null;
     console.warn('[reasoning] global preference unavailable', error?.message || error);
   }).finally(() => { _globalReasoningLoading = null; });
   return _globalReasoningLoading;
 }
 
-function _renderGlobalReasoningUI(modelId, selectedEndpoint) {
+function _renderGlobalReasoningUI() {
+  const {modelId, endpoint: selectedEndpoint} = _reasoningModel;
   const wrap = document.getElementById('reasoning-effort-wrap');
   const btn = document.getElementById('reasoning-effort-btn');
   const current = document.getElementById('reasoning-effort-current');
@@ -1052,11 +1069,21 @@ function _renderGlobalReasoningUI(modelId, selectedEndpoint) {
   if (!wrap || !btn || !current || !menu) return;
   wrap.style.display = 'inline-flex';
   current.textContent = GLOBAL_REASONING_LEVELS.find(([key]) =>
-    key === _globalReasoningEffort)?.[1] || 'Auto';
+    key === _globalReasoningEffort)?.[1] || 'Unavailable';
   const verified = selectedEndpoint?.models_metadata?.[modelId]?.supported_reasoning_levels || [];
   btn.title = `Account reasoning: ${current.textContent} · Chat, Utility, Research` +
     (modelId && !verified.length ? ' · No verified effort control for this model' : '');
   menu.replaceChildren();
+  menu.setAttribute('aria-busy', String(_reasoningMenuRefreshing || _reasoningSaving));
+  btn.disabled = _reasoningSaving;
+  if (_reasoningMenuRefreshing || _globalReasoningEffort === null) {
+    const status = document.createElement('div');
+    status.className = 'reasoning-effort-option';
+    status.setAttribute('role', 'status');
+    status.textContent = _reasoningMenuRefreshing ? 'Loading…' : 'Reasoning preference unavailable';
+    menu.appendChild(status);
+    return;
+  }
   for (const [level, label] of GLOBAL_REASONING_LEVELS) {
     const item = document.createElement('button');
     item.type = 'button';
@@ -1064,15 +1091,13 @@ function _renderGlobalReasoningUI(modelId, selectedEndpoint) {
     item.setAttribute('role', 'option');
     item.setAttribute('aria-selected', String(level === _globalReasoningEffort));
     item.textContent = label;
+    item.disabled = _reasoningSaving;
     item.title = 'Applies to Chat, Utility and Research on all Gateway clients; unsupported provider values are not sent';
     item.addEventListener('click', async (event) => {
       event.stopPropagation();
-      if (level === _globalReasoningEffort) {
-        menu.classList.add('hidden');
-        btn.setAttribute('aria-expanded', 'false');
-        return;
-      }
-      item.disabled = true;
+      if (_reasoningSaving || _reasoningMenuRefreshing || _globalReasoningEffort === null) return;
+      _reasoningSaving = true;
+      _renderGlobalReasoningUI();
       try {
         const response = await fetch(`${API_BASE}/api/v1/reasoning`, {
           method: 'PUT', credentials: 'same-origin',
@@ -1081,18 +1106,19 @@ function _renderGlobalReasoningUI(modelId, selectedEndpoint) {
         });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
-        _globalReasoningEffort = data.effort;
-        _globalReasoningLoaded = true;
+        if (data.effort !== level) throw new Error('Gateway did not confirm the selected preference');
         window.dispatchEvent(new CustomEvent('mnerys:reasoning-changed', {
           detail: { effort: data.effort },
         }));
-        _renderGlobalReasoningUI(modelId, selectedEndpoint);
       } catch (error) {
+        // The update may have committed without a usable response.
+        _globalReasoningEffort = null;
         uiModule.showError('Unable to save reasoning preference: ' + (error?.message || error));
       } finally {
-        item.disabled = false;
+        _reasoningSaving = false;
         menu.classList.add('hidden');
         btn.setAttribute('aria-expanded', 'false');
+        _renderGlobalReasoningUI();
       }
     });
     menu.appendChild(item);
@@ -1101,15 +1127,16 @@ function _renderGlobalReasoningUI(modelId, selectedEndpoint) {
 
 async function _updateReasoningEffortUI(modelId, _session, _pending, selectedEndpoint) {
   _initReasoningEffort();
-  _renderGlobalReasoningUI(modelId, selectedEndpoint);
-  await _loadGlobalReasoningEffort();
-  _renderGlobalReasoningUI(modelId, selectedEndpoint);
+  _reasoningModel = { modelId, endpoint: selectedEndpoint };
+  _renderGlobalReasoningUI();
+  if (!_reasoningMenuRefreshing) await _loadGlobalReasoningEffort();
+  _renderGlobalReasoningUI();
 }
 window.addEventListener('mnerys:reasoning-changed', (event) => {
   const next = event?.detail?.effort;
   if (GLOBAL_REASONING_LEVELS.some(([value]) => value === next)) {
+    _reasoningConfirmedWrites++;
     _globalReasoningEffort = next;
-    _globalReasoningLoaded = true;
-    _renderGlobalReasoningUI('', null);
+    _renderGlobalReasoningUI();
   }
 });
