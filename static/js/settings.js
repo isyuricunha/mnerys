@@ -8,6 +8,7 @@ import { postSettings as _postSettings } from './settings/api.js';
 import { initTtsSettings, initSttSettings } from './settings/speech.js';
 import { initDocumentWritingStyle } from './settings/writingStyle.js';
 import { initImageSettings } from './settings/imageModels.js';
+import { bindProviderHealth } from './settings/providerHealth.js';
 import { initAgentSettings } from './settings/agent.js';
 import { getSettingsRegistryIssues } from './settings/registry.js';
 import { bindSettingsSearch } from './settings/search.js';
@@ -30,6 +31,7 @@ import { SEARCH_PROVIDER_LOGOS as _SEARCH_PROVIDER_LOGOS } from './searchProvide
 
 let initialized = false;
 let refreshAccountReasoning = null;
+let resetProviderHealth = null;
 let modalEl = null;
 let _authPolicy = { password_min_length: 8 };
 
@@ -1962,6 +1964,7 @@ function initAccount() {
     logoutBtn.addEventListener('mouseenter', () => { logoutBtn.style.opacity = '1'; logoutBtn.style.borderColor = 'var(--red)'; logoutBtn.style.color = 'var(--red)'; });
     logoutBtn.addEventListener('mouseleave', () => { logoutBtn.style.opacity = ''; logoutBtn.style.borderColor = ''; logoutBtn.style.color = ''; });
     logoutBtn.addEventListener('click', async () => {
+      resetProviderHealth?.();
       try { await fetch('/api/auth/logout', { method: 'POST' }); } catch (_) {}
       // SECURITY: wipe all client-side state on logout so the next user that
       // signs in on this browser doesn't inherit the previous account's
@@ -1987,6 +1990,7 @@ function initAccount() {
 
 function initAll() {
   modalEl = el('settings-modal');
+  resetProviderHealth = bindProviderHealth(modalEl);
 
   bindSettingsNavigation(modalEl, {
     openAdminTab: _shell.openAdminTab,
@@ -5433,7 +5437,10 @@ async function initUnifiedIntegrations() {
    PUBLIC API
    ═══════════════════════════════════════════ */
 export function open(tab) { _shell.open(tab); }
-export function close() { _shell.close(); }
+export function close() {
+  resetProviderHealth?.();
+  _shell.close();
+}
 function syncAdminVisibility() { _shell.syncAdminVisibility(); }
 
 handleSettingsOauthReturn({ openSettings: open });

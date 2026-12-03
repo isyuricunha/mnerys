@@ -115,7 +115,8 @@ contract is preserved and verified:
 
 `GET /api/v1/provider-accounts` — the sanitized health/cooldown projection
 (authenticated account lifetime only, with no shared-cache storage). The
-installed CLI reads the same endpoint via `mnerys models health --json`.
+installed CLI (`mnerys models health --json`) and the signed-in **Provider
+activity** card in **Settings → AI Defaults** read the same endpoint.
 The existing model-endpoints UI remains the management surface
 (enable/disable/keys); this diagnostic does not manage accounts.
 

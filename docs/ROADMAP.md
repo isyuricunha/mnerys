@@ -695,8 +695,11 @@ account instead of cycling credentials, 5xx/overload bounded cooldowns);
 health states (healthy/degraded/cooling/unavailable/disabled) with sanitized
 projections (`GET /api/v1/provider-accounts` and `mnerys models health`
 share authenticated account-lifetime observations, with opaque IDs and no
-extra provider calls); the
-fallback chains re-order health-first with the primary never moved and the
+extra provider calls). The signed-in **Provider activity** card in **AI
+Defaults** shows the same opaque ID, status and cooldown as the installed
+CLI, verified with a native Gateway, a local provider fixture and desktop
+and phone-viewport Chromium. These are worker-local observations, not a
+provider health check or account-wide usage report. The fallback chains re-order health-first with the primary never moved and the
 candidate set never changed; side-effect safety preserved (pre-content-only
 failover, durable tool receipts authoritative, bounded retries, immediate
 cancellation). Rotation and fallback remain distinct operations. Evidence:

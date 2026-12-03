@@ -62,7 +62,7 @@ export const SETTINGS_PANELS = Object.freeze([
     id: 'ai',
     label: 'AI Defaults',
     group: 'models',
-    keywords: ['ai', 'defaults', 'model', 'vision', 'image', 'tts', 'stt'],
+    keywords: ['ai', 'defaults', 'model', 'vision', 'image', 'tts', 'stt', 'provider activity', 'provider health'],
   }),
   definePanel({
     id: 'search',

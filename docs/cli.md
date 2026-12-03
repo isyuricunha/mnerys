@@ -277,7 +277,8 @@ mnerys sessions edit SESSION_ID --name 'New title' --reasoning high
 `mnerys models list` shows each model's registered endpoint ID.
 Use `mnerys models health --json` to inspect recent provider observations
 from your account's admitted Gateway turns. This is the same private
-observation source available to signed-in Web requests. It does not send
+observation source shown in **Settings → AI Defaults → Provider activity**
+for a signed-in Web account. It does not send
 a model request, check quota or report global provider health. An empty
 list means there are no recent observations for this account.
 The opaque account labels are local to that account and Gateway process.

@@ -439,7 +439,14 @@ function moduleSource(relativePath) {
     'Settings search resolves metadata terms in registry order',
     context.searchSettingsPanels('provider', { isAdmin: true })
       .map(panel => panel.id)
-      .join(',') === 'services,added-models,search',
+      .join(',') === 'services,added-models,ai,search',
+  );
+
+  check(
+    'Settings search finds private provider activity for non-admin users',
+    context.searchSettingsPanels('provider activity', { isAdmin: false })
+      .map(panel => panel.id)
+      .join(',') === 'ai',
   );
 
   check(
