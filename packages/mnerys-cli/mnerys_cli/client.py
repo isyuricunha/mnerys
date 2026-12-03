@@ -482,7 +482,14 @@ class GatewayClient:
         body: dict[str, Any] = {"action": action, "revision": revision}
         if step is not None:
             body["step"] = step
-        return self._onboarding_response(self._request("PATCH", "/api/v1/onboarding", json_body=body))
+        result = self._onboarding_response(self._request("PATCH", "/api/v1/onboarding", json_body=body))
+        if (
+            result["revision"] not in (revision, revision + 1)
+            or (action == "restart" and (result["status"] != "in_progress" or result["reviewed"]))
+            or (action == "review" and (result["status"] != "in_progress" or step not in result["reviewed"]))
+        ):
+            raise MnerysCliError("Gateway did not confirm the requested checklist change")
+        return result
 
     @staticmethod
     def _onboarding_response(response: httpx.Response) -> dict:
@@ -493,10 +500,11 @@ class GatewayClient:
             status, steps, reviewed, revision = (body.get(key) for key in ("status", "steps", "reviewed", "revision"))
             if (
                 status not in ("not_started", "in_progress", "skipped", "completed")
-                or type(revision) is not int or revision < 0
-                or not isinstance(steps, list) or not isinstance(reviewed, list)
+                or type(revision) is not int or not 0 <= revision < (1 << 53)
+                or not isinstance(steps, list) or not steps or not isinstance(reviewed, list)
                 or any(not isinstance(step, str) for step in steps)
                 or any(not isinstance(step, str) or step not in steps for step in reviewed)
+                or len(steps) != len(set(steps)) or len(reviewed) != len(set(reviewed))
             ):
                 raise ValueError
         except ValueError:

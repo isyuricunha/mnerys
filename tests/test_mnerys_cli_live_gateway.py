@@ -289,7 +289,11 @@ def test_live_installed_cli_pauses_and_resumes_shared_onboarding(live_env):
 
     unauthorized = _cli(live_env, "onboarding", "restart", token="wrong-token", check=False)
     assert unauthorized.returncode == 4
+    stale = _cli(live_env, "onboarding", "restart", "--expected-revision", "1", check=False)
+    assert stale.returncode == 1 and "Gateway error 409" in stale.stderr
     assert progress()["reviewed"] == ["identity"]
+    restarted = progress("restart", "--expected-revision", str(restored["revision"]))
+    assert restarted["reviewed"] == [] and restarted["revision"] == restored["revision"] + 1
 
 
 

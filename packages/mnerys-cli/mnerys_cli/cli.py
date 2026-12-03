@@ -161,6 +161,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("status", "resume", "review", "skip", "restart", "finish"),
     )
     onboarding.add_argument("step", nargs="?", help="checklist step for the review action")
+    onboarding.add_argument("--expected-revision", type=int, help="only change the reviewed checklist revision")
     onboarding.add_argument("--json", action="store_true", help="structured output")
 
     workflows = _common_parser(subparsers, "workflows", "inspect saved workflow status and receipts")

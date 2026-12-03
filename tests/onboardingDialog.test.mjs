@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { chromium } from 'playwright';
 
@@ -36,10 +36,17 @@ test('keyboard, mobile layout, and progress shared with the CLI', async () => {
     await dialog.getByText(/Use \/setup to add a private provider/).waitFor();
     await dialog.getByRole('button', {name: 'Mark step reviewed'}).click();
     await dialog.getByText('Provider and model: reviewed').waitFor();
-    assert.deepEqual(cli('status').reviewed, ['provider']);
+    const fromTerminal = cli('status');
+    assert.deepEqual(fromTerminal.reviewed, ['provider']);
     assert.equal(await choice.inputValue(), 'identity');
     await dialog.getByRole('button', {name: 'Mark step reviewed'}).click();
     await dialog.getByText('Identity: reviewed').waitFor();
+    const guarded = spawnSync(python, [
+      '-m', 'mnerys_cli', 'onboarding', 'restart', '--expected-revision', String(fromTerminal.revision),
+    ], {encoding: 'utf8', timeout: 5000});
+    assert.equal(guarded.status, 1, guarded.stderr);
+    assert.match(guarded.stderr, /Gateway error 409/);
+    assert.deepEqual(cli('status').reviewed, ['identity', 'provider']);
 
     const posted = [];
     page.on('request', request => {

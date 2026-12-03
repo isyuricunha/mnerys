@@ -654,3 +654,12 @@ def test_model_limits_supports_older_exact_session_response_without_route_metada
         result = client.model_limits("old-session")
         assert result["model"] == "fixture" and result["context_source"] == "unknown"
         assert "endpoint_id" not in result and "revision" not in result
+
+
+@pytest.mark.parametrize("revision, reviewed", [(4, ["identity"]), (8, [])])
+def test_cli_checklist_does_not_confirm_a_wrong_restart_receipt(revision, reviewed):
+    with GatewayClient("https://gateway.test", "fixture", transport=_transport(lambda _request: _ok_json({
+        "status": "in_progress", "revision": revision, "steps": ["identity"], "reviewed": reviewed,
+    }))) as client:
+        with pytest.raises(MnerysCliError, match="checklist change"):
+            client.update_onboarding("restart", 3)

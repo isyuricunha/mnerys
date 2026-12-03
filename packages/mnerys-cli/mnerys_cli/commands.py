@@ -436,17 +436,22 @@ def cmd_approvals(args: argparse.Namespace) -> int:
 def cmd_onboarding(args: argparse.Namespace) -> int:
     if (args.action == "review") != (args.step is not None):
         raise UsageError("Only 'mnerys onboarding review' takes a checklist step")
+    expected = args.expected_revision
+    if expected is not None and (args.action == "status" or not 0 <= expected < (1 << 53)):
+        raise UsageError("--expected-revision requires a checklist change and a valid revision")
     _require_profile(args)
     with _client_for(args) as client:
         progress = client.onboarding()
         if args.action != "status":
             if args.step is not None and args.step not in progress["steps"]:
                 raise UsageError("Choose a step listed by 'mnerys onboarding status'")
-            progress = client.update_onboarding(args.action, progress["revision"], step=args.step)
+            revision = progress["revision"] if expected is None else expected
+            progress = client.update_onboarding(args.action, revision, step=args.step)
     if args.json:
         print(json.dumps(progress, ensure_ascii=False, indent=2))
         return 0
     print("Onboarding: " + progress["status"].replace("_", " "))
+    print(f"Checklist revision: {progress['revision']}")
     for step in progress["steps"]:
         mark = "x" if step in progress["reviewed"] else " "
         print(f"  [{mark}] {step}")
