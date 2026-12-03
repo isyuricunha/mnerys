@@ -115,7 +115,9 @@ home, starts the native app on loopback, and connects through the normal
 login and chat-token flow. Loopback simulated providers supply an opt-in Web text turn and an
 ordinary Web composer turn with Web Core recovery enabled. The CLI
 checks the original completed replies after restoring the archive into a
-new data directory. The test does not require live
+new data directory. The same restore also verifies owner-only profile
+memory, rejects chat-token reads of it, and leaves the original bank
+unchanged when the restored copy is opted out and forgotten. The test does not require live
 credentials, change a preview service, or exercise Docker, ARM or a freshly
 provisioned OS. This is a local check, not a deployment step.
 

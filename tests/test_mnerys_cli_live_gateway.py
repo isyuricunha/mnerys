@@ -646,6 +646,9 @@ socket.getaddrinfo = checked_resolve
     account = {"username": "native-owner-fixture", "password": "Fixture-Password-17!"}
     browser_headers = {"Origin": endpoint, "Sec-Fetch-Site": "same-origin"}
     checklist = "/api/v1/onboarding"
+    private_profile = "/api/v1/agent-profiles/native-private"
+    private_documents = {"SOUL.md": "Private persona fixture for opt-in use only."}
+    private_entry = {"text": "Owner-only memory fixture.", "category": "project"}
     with loopback_provider() as (provider_base, provider_calls, first_chunk, continue_answer), server():
         with httpx.Client(base_url=endpoint, headers=browser_headers, trust_env=False, timeout=12) as browser:
             assert browser.get(checklist).status_code == 401
@@ -665,6 +668,21 @@ socket.getaddrinfo = checked_resolve
                 browser, provider_base, provider_calls, first_chunk, continue_answer,
                 origin_fields={"mode": "chat", "gateway_profile": "text_v1", "active_doc_state": "none"},
             )
+            created_profile = browser.put(private_profile, json={
+                "name": "Private profile fixture", "documents": private_documents, "make_default": True,
+            })
+            assert created_profile.status_code == 200, created_profile.text
+            opted_in = browser.put(private_profile + "/memory-consent", json={
+                "enabled": True, "expected_revision": created_profile.json()["revision"],
+            })
+            assert opted_in.status_code == 200 and opted_in.json()["enabled"] is True
+            remembered = browser.post(private_profile + "/memories", json={
+                **private_entry, "expected_revision": opted_in.json()["revision"],
+            })
+            assert remembered.status_code == 201
+            expected_private_profile = browser.get(private_profile).json()
+            expected_memory = browser.get(private_profile + "/memories").json()
+            assert expected_memory["memories"] == [remembered.json()]
 
     with loopback_provider() as (provider_base, provider_calls, first_chunk, continue_answer), server(web_core=True):
         with httpx.Client(base_url=endpoint, headers=browser_headers, trust_env=False, timeout=12) as browser:
@@ -678,6 +696,11 @@ socket.getaddrinfo = checked_resolve
                 origin_fields={"mode": "agent"},
             )
             assert ordinary_saved["turn_id"] != shared_id
+            # The normal composer did not explicitly select private context.
+            assert private_documents["SOUL.md"] not in json.dumps(provider_calls)
+            assert private_entry["text"] not in json.dumps(provider_calls)
+            assert browser.get(private_profile).json() == expected_private_profile
+            assert browser.get(private_profile + "/memories").json() == expected_memory
 
     archive = tmp_path / "native-backup.tar.gz"
     restored = tmp_path / "restored-data"
@@ -703,6 +726,30 @@ socket.getaddrinfo = checked_resolve
             for known, conversation in ((expected_saved, strict_session_id), (ordinary_saved, ordinary_session_id)):
                 restored_index = json.loads(cli("turns", "list", "--session", conversation, "--json"))
                 assert [row["turn_id"] for row in restored_index["turns"]] == [known["turn_id"]]
+            assert browser.get(private_profile).json() == expected_private_profile
+            assert browser.get(private_profile + "/memories").json() == expected_memory
+            with httpx.Client(base_url=endpoint, trust_env=False, timeout=8, headers={
+                "Authorization": "Bearer " + token,
+            }) as delegated:
+                for path in (private_profile, private_profile + "/memories"):
+                    denied = delegated.get(path)
+                    assert denied.status_code == 403 and private_entry["text"] not in denied.text
+            opted_out = browser.put(private_profile + "/memory-consent", json={
+                "enabled": False, "expected_revision": expected_private_profile["revision"],
+            })
+            assert opted_out.status_code == 200 and opted_out.json()["enabled"] is False
+            id_to_forget = expected_memory["memories"][0]["id"]
+            forgotten = browser.delete(private_profile + "/memories/" + id_to_forget, params={
+                "expected_revision": opted_out.json()["revision"],
+            })
+            assert forgotten.status_code == 204
+            assert browser.get(private_profile + "/memories").json()["memories"] == []
+
+    from src.agent_profiles import AgentProfileStore
+    from src.profile_memory import ProfileMemoryStore
+
+    original = ProfileMemoryStore(AgentProfileStore(data))
+    assert original.export(account["username"], "native-private") == expected_memory
 
 
 def test_installed_cli_sends_only_selected_image_after_model_preflight(live_env, tmp_path):

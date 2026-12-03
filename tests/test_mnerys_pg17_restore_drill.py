@@ -89,12 +89,19 @@ def _seed(source):
                        reasoning_effort="high", revision=7))
         db.flush()
         db.add(ChatMessage(id="fixture-user-text", session_id="conversation", role="user",
-                           content="Saved input.", meta_data='{"source":"restore-drill"}'))
+                           content="Saved input.", meta_data='{"source":"restore-drill"}',
+                           timestamp=_NOW.replace(tzinfo=None)))
+        db.add(ChatMessage(id="fixture-web-text", session_id="conversation", role="assistant",
+                           content="Saved Web answer.", timestamp=(_NOW + timedelta(seconds=1)).replace(tzinfo=None)))
     records = _turns(source)
     records.open_turn(turn_id="saved-turn", session_id="conversation", owner="alice", incarnation_id="exact-epoch")
     records.append_event(turn_id="saved-turn", owner="alice", sequence=1, kind="message.final",
                          payload={"text": "Saved answer."})
     records.finalize_turn(turn_id="saved-turn", owner="alice", status="completed")
+    records.open_turn(turn_id="web-turn", session_id="conversation", owner="alice",
+                      incarnation_id="exact-epoch", policy_version="web-recovery-v1")
+    records.finalize_with_event(turn_id="web-turn", owner="alice", status="completed",
+                                kind="turn.completed", payload={"assistant_receipt": "fixture-web-text"})
     records.open_turn(turn_id="stale-turn", session_id="conversation", owner="alice", incarnation_id="exact-epoch")
     scheduled = _reminders(source)
     plan = {"owner": "alice", "epoch": 100.0, "name": "Recovery fixture",
@@ -157,13 +164,30 @@ def test_pg17_custom_archive_restores_exact_gateway_results_without_repeating_re
         with monkeypatch.context() as patch:
             patch.setattr(database, "SessionLocal", restored)
             saved_export = read_session_export("conversation", owner="alice")
-        assert saved_export["messages"] == [{"role": "user", "content": "Saved input."}]
+        assert saved_export["messages"] == [
+            {"role": "user", "content": "Saved input."},
+            {"role": "assistant", "content": "Saved Web answer."},
+        ]
 
         records = _turns(restored)
         assert records.read_current_session_turn_view(turn_id="saved-turn", owner="alice") == {
             "status": "completed", "text": "Saved answer.",
         }
         assert records.read_current_session_turn_view(turn_id="saved-turn", owner="bob") is None
+        assert records.read_current_session_turn_view(turn_id="web-turn", owner="alice") == {
+            "status": "completed", "text": "Saved Web answer.",
+        }
+        assert records.read_current_session_turn_view(turn_id="web-turn", owner="bob") is None
+        assert {row["turn_id"] for row in records.list_current_session_turns(
+            session_id="conversation", owner="alice", limit=25,
+        )} == {"saved-turn", "web-turn", "stale-turn"}
+        with restored.begin() as db:
+            db.delete(db.get(ChatMessage, "fixture-web-text"))
+        assert records.read_current_session_turn_view(turn_id="web-turn", owner="alice") == {
+            "status": "completed", "text": None,
+        }
+        with source() as db:
+            assert db.get(ChatMessage, "fixture-web-text").content == "Saved Web answer."
         assert records.interrupt_stale_turns(before=datetime.now(timezone.utc) + timedelta(seconds=1)) == 1
         assert records.read_turn(turn_id="stale-turn", owner="alice")["status"] == "interrupted"
         assert records.read_turn(turn_id="saved-turn", owner="alice")["status"] == "completed"
