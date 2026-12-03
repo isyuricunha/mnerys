@@ -72,3 +72,16 @@ export MNERYS_M21_PG_TEST_DSN="postgresql+psycopg2://mnerys_m21_test:${secret}@1
 python -m pytest -q \
   tests/test_mnerys_gateway_text_sqlite_integration.py \
   tests/test_mnerys_gateway_document_approvals.py
+
+# Restore current Gateway state into a second isolated database, never into
+# the source. Non-superuser roles prevent the drill changing cluster scope.
+printf "CREATE ROLE mnerys_m7_src LOGIN PASSWORD '%s';\nCREATE ROLE mnerys_m7_dst LOGIN PASSWORD '%s';\n" "$secret" "$secret" | \
+  docker exec -i "$name" psql -U mnerys_test -d postgres -v ON_ERROR_STOP=1 -q >/dev/null
+for fixture in mnerys_m7_src mnerys_m7_dst; do
+  docker exec "$name" psql -U mnerys_test -d postgres -v ON_ERROR_STOP=1 -q \
+    -c "CREATE DATABASE ${fixture} OWNER ${fixture}" >/dev/null
+done
+export MNERYS_M7_PG_SOURCE_URL="postgresql+psycopg2://mnerys_m7_src:${secret}@127.0.0.1:${port}/mnerys_m7_src"
+export MNERYS_M7_PG_TARGET_URL="postgresql+psycopg2://mnerys_m7_dst:${secret}@127.0.0.1:${port}/mnerys_m7_dst"
+export MNERYS_M7_PG_CI_CONTAINER="$name"
+python -m pytest -q tests/test_mnerys_pg17_restore_drill.py

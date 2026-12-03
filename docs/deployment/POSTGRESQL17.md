@@ -73,6 +73,23 @@ python3 -m pytest -q tests/test_postgresql_support.py tests/test_sqlite_postgres
 
 The original PostgreSQL 17 integration tests used a temporary database. The maintainer preview's live cutover was validated separately: a consistent SQLite backup was preserved, mapped rows matched the PostgreSQL database, a PostgreSQL 17 archive was created and successfully restored to an isolated test database, and the live application passed health, login, authentication and trusted readiness checks. This does not replace full authenticated chat/agent end-to-end testing.
 
+## Rehearse restoring the current Gateway database
+
+The PostgreSQL CI job provisions two empty databases with separate
+non-superuser roles for `tests/test_mnerys_pg17_restore_drill.py`. It uses
+PostgreSQL 17's [custom archive](https://www.postgresql.org/docs/17/app-pgdump.html)
+and a [single-transaction restore](https://www.postgresql.org/docs/17/app-pgrestore.html)
+with no source owner or ACL changes. The input archive is generated from a
+synthetic fixture in the same run; this drill does not accept external dumps,
+existing databases or a production connection. It refuses a nonempty target.
+
+Verify application state as well as table counts: the exact owner, session
+incarnation, model settings and saved answer must survive; interrupted work
+must not restart; a previous reminder receipt must not repeat and a moved
+pending reminder must deliver only once at the new time. Also verify a
+restored foreign-key constraint. This drill does not back up auth/settings
+files, uploads, local SQLite stores, vector indexes or global PostgreSQL roles.
+
 ## Official technical references
 
 - [SQLAlchemy PostgreSQL dialect](https://docs.sqlalchemy.org/en/20/dialects/postgresql.html)
