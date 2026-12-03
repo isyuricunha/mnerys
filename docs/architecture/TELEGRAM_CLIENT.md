@@ -23,10 +23,11 @@ general bot for groups or unauthenticated callers.
 
 ## Pairing and revocation
 
-Starting a pair requires an authenticated, same-origin Web request tied to
-a persisted conversation. Open the issued Telegram deep link privately,
-copy back the independent verification code, and confirm in the same
-Mnerys account and conversation within five minutes. A claimed but
+In a saved Mnerys conversation, open **More tools → Link Telegram** and
+choose **Create pairing link**. Open that private link, copy the separate
+verification code sent by the bot, then confirm it in Mnerys within five
+minutes. The owner can unlink a route from the same panel. Pairing codes
+are not stored in the browser or sent to a model. A claimed but
 unconfirmed code does not create a link.
 
 The owner-only HTTP operations are under `/api/v1/telegram`:

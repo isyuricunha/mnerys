@@ -6,6 +6,7 @@
 // ES6 module — IIFE removed
 
 import Storage from './storage.js';
+import { initTelegramLink } from './telegramLink.js?v=20261203telegram1';
 import { appendAgentProfileSelection, initAgentProfiles } from './agentProfiles.js?v=20261203profilememory2';
 import { tokenCount, sourceLabel, outputSliderSpec } from './contextLimitsPresentation.mjs';
 import uiModule from './ui.js?v=20260916largetoolscroll1';
@@ -1572,7 +1573,9 @@ import { invalidateSettings } from './appConfig.js';
    */
   export function init(apiBase) {
     API_BASE = apiBase;
-    initAgentProfiles(apiBase, () => sessionModule.getCurrentSessionId?.(), el('overflow-plus-btn'));
+    const activeSession = () => sessionModule.getCurrentSessionId?.();
+    initAgentProfiles(apiBase, activeSession, el('overflow-plus-btn'));
+    initTelegramLink(apiBase, activeSession, el('overflow-plus-btn'));
     initSlashCommands({ apiBase, isStreaming: () => !!_getForegroundStreamState() });
     // Initialize email inbox
     emailInbox.init(documentModule);

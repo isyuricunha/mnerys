@@ -257,7 +257,7 @@
   <link rel="stylesheet" href="/static/css/00-tokens.css?v=20260929csssplit">
   <link rel="stylesheet" href="/static/css/01-agent-chat.css?v=20260929csssplit">
   <link rel="stylesheet" href="/static/css/02-compare.css?v=20260929csssplit">
-  <link rel="stylesheet" href="/static/css/03-agent-chat.css?v=20261203profilememory2">
+  <link rel="stylesheet" href="/static/css/03-agent-chat.css?v=20261203telegram1">
   <link rel="stylesheet" href="/static/css/04-memory.css?v=20260929csssplit">
   <link rel="stylesheet" href="/static/css/05-documents.css?v=20260929csssplit">
   <link rel="stylesheet" href="/static/css/06-admin-settings.css?v=20260929csssplit">
@@ -279,8 +279,8 @@
   <link rel="stylesheet" href="/static/css/documents-gallery-editor.css?v=20260929csssplit">
   <link rel="stylesheet" href="/static/css/email-calendar-notes-tasks.css?v=20260929csssplit">
   <link rel="stylesheet" href="/static/css/cookbook-research-memory-settings.css?v=20260929csssplit">
-  <link rel="modulepreload" href="/static/app.js?v=20261203profilememory2">
-<link rel="modulepreload" href="/static/js/chat.js?v=20261203profilememory2">
+  <link rel="modulepreload" href="/static/app.js?v=20261203telegram1">
+<link rel="modulepreload" href="/static/js/chat.js?v=20261203telegram1">
   <link rel="modulepreload" href="/static/js/ui.js?v=20260916largetoolscroll1">
   <link rel="modulepreload" href="/static/js/sessions.js">
   <link rel="modulepreload" href="/static/js/markdown.js">
@@ -1169,6 +1169,10 @@
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="7" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2M19 7v6m-3-3h6"/></svg>
                 <span>Private profiles</span>
               </button>
+              <button type="button" class="overflow-menu-item" id="overflow-telegram-btn" aria-haspopup="dialog">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 3-7 18-4-8-8-4 19-6ZM11 13l6-6"/></svg>
+                <span>Link Telegram</span>
+              </button>
               <button type="button" class="overflow-menu-item" id="overflow-workspace-btn">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
@@ -1317,6 +1321,25 @@
           <p id="agent-profile-memory-status" role="status" aria-live="polite"></p>
           <ul id="agent-profile-memory-list" aria-label="Saved memories"></ul>
         </details>
+      </fieldset>
+    </dialog>
+
+    <dialog id="telegram-link-dialog" class="agent-profiles-dialog telegram-link-dialog" aria-labelledby="telegram-link-title">
+      <header><h2 id="telegram-link-title">Link Telegram</h2><button type="button" id="telegram-link-close" autofocus>Close</button></header>
+      <p>Use this saved conversation from a private Telegram chat. Final assistant replies go back to that chat. Tool approvals stay in Mnerys.</p>
+      <p id="telegram-link-status" role="status" aria-live="polite"></p>
+      <fieldset id="telegram-link-fields" disabled>
+        <h3>Linked chats</h3>
+        <ul id="telegram-link-list" aria-label="Linked Telegram chats"></ul>
+        <p id="telegram-link-empty" hidden>No Telegram chats linked.</p>
+        <div class="agent-profiles-actions"><button type="button" id="telegram-link-start">Create pairing link</button></div>
+        <form id="telegram-link-confirm" autocomplete="off" hidden>
+          <p>Open the private link and copy the verification code sent by the bot. Confirm it here within five minutes.</p>
+          <a id="telegram-link-deep-link" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open Telegram</a>
+          <label for="telegram-link-code">Verification code</label>
+          <input id="telegram-link-code" type="text" required pattern="[A-Za-z0-9_\-]{12}" maxlength="12" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <div class="agent-profiles-actions"><button type="submit">Confirm pairing</button></div>
+        </form>
       </fieldset>
     </dialog>
 
@@ -2735,7 +2758,7 @@
 <script type="module" src="/static/js/chatRenderer.js?v=20260914metricssummary1"></script>
 <script type="module" src="/static/js/codeRunner.js?v=20260831richtexttools91"></script>
 <script type="module" src="/static/js/chatStream.js?v=20260914pdfstrip1"></script>
-<script type="module" src="/static/js/chat.js?v=20261203profilememory2"></script>
+<script type="module" src="/static/js/chat.js?v=20261203telegram1"></script>
 <script type="module" src="/static/js/cookbook.js"></script>
 <script src="/static/js/cookbookSchedule.js"></script>
 <script type="module" src="/static/js/search-chat.js"></script>
@@ -2743,9 +2766,9 @@
 <script type="module" src="/static/js/censor.js"></script>
 <script type="module" src="/static/js/settings.js?v=20260912writingstyle3"></script>
 <script type="module" src="/static/js/assistant.js?v=20260912firefoxjscleanup1"></script>
-<script type="module" src="/static/app.js?v=20261203profilememory2"></script>  <!-- app.js must be LAST -->
+<script type="module" src="/static/app.js?v=20261203telegram1"></script>  <!-- app.js must be LAST -->
   <script type="module" src="/static/js/init.js?v=20260829chatstyle12"></script>
 <script type="module" src="/static/js/a11y.js"></script>
-<script nonce="{{CSP_NONCE}}">if('serviceWorker' in navigator){navigator.serviceWorker.register('/static/sw.js?v=20261203profilememory2').catch(()=>{});}</script>
+<script nonce="{{CSP_NONCE}}">if('serviceWorker' in navigator){navigator.serviceWorker.register('/static/sw.js?v=20261203telegram1').catch(()=>{});}</script>
 </body>
 </html>
