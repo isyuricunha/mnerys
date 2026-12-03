@@ -197,6 +197,7 @@ def build_parser() -> argparse.ArgumentParser:
     _doctor = _common_parser(
         subparsers, "doctor", "diagnose installation, configuration, Gateway",
     )
+    _doctor.add_argument("--server-build", action="store_true", help="show the connected Gateway's reported build")
 
     serve = _common_parser(
         subparsers, "serve", "run a configured local server (local runtime required)",

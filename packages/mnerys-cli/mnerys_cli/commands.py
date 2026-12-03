@@ -111,6 +111,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             try:
                 count = client.verify_connection()
                 print(f"gateway auth: OK ({count} models visible)")
+                if getattr(args, "server_build", False):
+                    reported = client.reported_server_build()
+                    if not reported:
+                        print("server build: unavailable")
+                    if "version" in reported:
+                        print(f"server version: {reported['version']}")
+                    if "build" in reported and reported["build"] != reported.get("version"):
+                        print(f"server build: {reported['build']}")
+                    if "source_commit" in reported:
+                        print(f"server source: {reported['source_commit'][:12]}")
             except AuthError:
                 problems.append("Gateway rejected the configured credential")
             except MnerysCliError:

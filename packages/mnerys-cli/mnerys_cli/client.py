@@ -15,6 +15,13 @@ import httpx
 from mnerys_cli.errors import AuthError, MnerysCliError
 
 EVENTS_URL = "/api/v1/turns/{turn_id}/events"
+_BUILD_VERSION = re.compile(
+    r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+    r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+)
+_BUILD_COMMIT = re.compile(r"[0-9A-Fa-f]{7,64}")
+_MAX_BUILD_BYTES = 4096
+
 _ACCOUNT_REASONING_LEVELS = frozenset({"auto", "off", "low", "medium", "high", "max"})
 _ACCOUNT_REASONING_ALIASES = {"": "auto", "default": "auto", "none": "off", "xhigh": "max", "ultra": "max"}
 
@@ -97,6 +104,32 @@ class GatewayClient:
             return response.status_code, response.text[:80]
         except httpx.TransportError as exc:
             return 0, str(exc)
+
+    def reported_server_build(self) -> dict[str, str]:
+        """Read the same optional provenance as Web, without a credential."""
+        try:
+            with self._client.stream(
+                "GET", self.endpoint + "/api/version", timeout=5, follow_redirects=False,
+                headers={"Accept": "application/json"},
+            ) as response:
+                if response.status_code != 200:
+                    return {}
+                raw = bytearray()
+                for chunk in response.iter_bytes(chunk_size=1024):
+                    raw.extend(chunk)
+                    if len(raw) > _MAX_BUILD_BYTES:
+                        return {}
+            data = json.loads(raw)
+        except (httpx.HTTPError, ValueError, RecursionError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        reported = {}
+        for key, pattern in (("version", _BUILD_VERSION), ("build", _BUILD_VERSION), ("source_commit", _BUILD_COMMIT)):
+            value = data.get(key)
+            if isinstance(value, str) and len(value) <= 64 and pattern.fullmatch(value):
+                reported[key] = value.lower() if key == "source_commit" else value
+        return reported
 
     # ------------------------------------------------------------------
     # Gateway API v1

@@ -477,6 +477,11 @@ build time and keeps no independent version sequence of its own.
 
 - `mnerys --version` reports the version of the installed distribution
   metadata and never reads Git at runtime.
+- `mnerys doctor --server-build` also shows the connected Gateway's reported
+  version, distinct build, and source commit when available. These fields
+  match the Web settings' build source, not the installed client. Missing
+  build metadata does not fail connectivity; a reported value does not prove
+  a published artifact or that inference works.
 - A release tag build is exact: tag `vX.Y.Z` produces package version
   `X.Y.Z`, and the wheel metadata, sdist metadata and installed CLI all
   agree, verified by `scripts/verify_cli_release.py` in the release
