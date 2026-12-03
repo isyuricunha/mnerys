@@ -837,12 +837,19 @@ not retained on reload. Verified locally on desktop and mobile against the
 Gateway API. Local profile memory management is owner-only and separate
 from persona documents and the account memory bank. The Web profile editor
 exposes these controls under **Local memory**, including a local JSON
-download and destination-confirmed restore. The scoped API supports explicit opt-in/out, saving a memory, exporting the bank, and
-forgetting a memory. An exported bank can be restored into an explicitly
+download and destination-confirmed restore. The scoped API supports
+explicit opt-in/out, saving a memory, exporting the bank, and forgetting
+a memory. An exported bank can be restored into an explicitly
 chosen enabled profile; a conflicting record ID aborts the entire import.
-Opting out preserves existing records for export or
-deletion; forget saved memories before deleting the profile. The memory
-bank is recalled locally for relevant, owner-admitted Web/Gateway chat
+Owners can retain entries indefinitely (default) or set a private bank's
+maximum age (1–3650 days). Expired entries are discarded when the bank is
+used for recall, export, or writing entries; inactive banks are not swept
+on a timer. Loosening a policy does not revive expired entries and backups
+do not change retention. Restore rejects backups with future timestamps or
+entries outside the destination's limit rather than silently dropping them.
+Opting out preserves unexpired records for export or deletion; forget saved
+memories before deleting the profile. The bank is recalled locally for
+relevant, owner-admitted Web/Gateway chat
 when enabled. Per-session and request memory opt-outs still apply. Profiled
 turns do not recall account or legacy persona memory or send the response
 to automatic naming or extraction. Saved memories are not added by the
@@ -852,8 +859,8 @@ in that lineage, generate model-based titles, or send it to a utility
 model for summarization. Context trimming still works without a summary
 model; a fork that includes the marked history keeps this boundary.
 This cannot identify profile-derived text saved before the marker or
-manually copied into another chat. Cross-client parity, retention and
-Hindsight remain open. Private profiles do not replace
+manually copied into another chat. Cross-client parity and Hindsight
+remain open. Private profiles do not replace
 legacy presets or create separate capabilities.
 
 - Store a persistent default agent/persona in user configuration rather

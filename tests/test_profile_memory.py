@@ -200,3 +200,73 @@ def test_profile_memory_restore_is_idempotent_and_conflicts_do_not_write(tmp_pat
     # Restoring does not invalidate or mutate the original.
     assert memories.export("alice", "source") == backup
     assert ProfileMemoryStore(AgentProfileStore(tmp_path)).export("alice", "destination")["memories"] == [saved]
+
+
+def test_owner_configured_retention_expires_recall_and_exports_without_reviving_data(tmp_path, monkeypatch):
+    from uuid import uuid4
+
+    wall = [2_000_000_000]
+    monkeypatch.setattr("src.profile_memory.time.time", lambda: wall[0])
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(gateway_api, "principal_for_chat_request", lambda req: Principal(
+        req.headers.get("x-owner"), "bearer" if req.headers.get("x-delegate") else "browser",
+    ))
+    app = FastAPI()
+    app.include_router(gateway_api.router)
+    profiles = AgentProfileStore(tmp_path)
+    store = ProfileMemoryStore(profiles)
+    row = profiles.put("alice", "science", "Science", {})
+    enabled = profiles.set_memory_enabled("alice", "science", enabled=True, expected_revision=row["revision"])
+    older = store.remember("alice", "science", text="Unicorn research thermodynamics", category="project",
+                           expected_revision=enabled["revision"])
+    wall[0] += 86500
+    recent = store.remember("alice", "science", text="Unicorn research condensed matter", category="project",
+                            expected_revision=enabled["revision"])
+    headers = {"x-owner": "alice"}
+    profile = "/api/v1/agent-profiles/science"
+    policy = profile + "/memory-retention"
+    request = {"max_age_days": 1, "expected_revision": enabled["revision"]}
+    bank = next((tmp_path / "agent-profile-memory").rglob("memory.json"))
+
+    with TestClient(app) as client:
+        assert client.put(policy, json=request).status_code == 401
+        assert client.put(policy, headers=headers | {"x-delegate": "true"}, json=request).status_code == 403
+        assert client.put(policy, headers={"x-owner": "bob"}, json=request).status_code == 404
+        for invalid in (True, 0, 3651, "1"):
+            assert client.put(policy, headers=headers, json=request | {"max_age_days": invalid}).status_code == 422
+        saved = client.put(policy, headers=headers, json=request)
+        assert saved.status_code == 200 and saved.headers["cache-control"] == "no-store"
+        current = saved.json()["revision"]
+        assert current != enabled["revision"]
+        assert client.put(policy, headers=headers, json=request).status_code == 409
+        assert ProfileMemoryStore(AgentProfileStore(tmp_path)).recall(
+            "alice", "science", "unicorn research", expected_revision=current,
+        ) == (recent["text"],)
+        assert older["id"] not in bank.read_text()
+        exported = client.get(profile + "/memories", headers=headers).json()
+        assert exported["memories"] == [recent]
+        assert "max_age_days" not in exported  # Backup doesn't modify destination policy.
+        restored = client.post(profile + "/memories/restore", headers=headers, json={
+            "expected_revision": current,
+            "backup": exported | {"memories": [
+                older, {**recent, "id": str(uuid4()), "text": "No partial restoration"},
+            ]},
+        })
+        assert restored.status_code == 409 and "retention" in restored.json()["detail"]
+        assert "No partial restoration" not in bank.read_text()
+        future = client.post(profile + "/memories/restore", headers=headers, json={
+            "expected_revision": current,
+            "backup": exported | {"memories": [recent | {"timestamp": wall[0] + 1}]},
+        })
+        assert future.status_code == 409 and "future timestamps" in future.json()["detail"]
+        assert client.get(profile + "/memories", headers=headers).json() == exported
+
+        # Changing a document doesn't silently loosen the policy. Clearing
+        # it after the remaining fact expires cannot bring that fact back.
+        modified = profiles.put("alice", "science", "Renamed", {"USER.md": "New document"}, expected_revision=current)
+        assert modified["memory_max_age_days"] == 1
+        wall[0] += 86400
+        cleared = client.put(policy, headers=headers, json={"max_age_days": None, "expected_revision": modified["revision"]})
+        assert cleared.status_code == 200 and cleared.json()["max_age_days"] is None
+        assert client.get(profile + "/memories", headers=headers).json()["memories"] == []
+        assert recent["id"] not in bank.read_text()

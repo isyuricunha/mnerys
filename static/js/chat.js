@@ -6,7 +6,7 @@
 // ES6 module — IIFE removed
 
 import Storage from './storage.js';
-import { appendAgentProfileSelection, initAgentProfiles } from './agentProfiles.js?v=20261202profilememory1';
+import { appendAgentProfileSelection, initAgentProfiles } from './agentProfiles.js?v=20261203profilememory2';
 import { tokenCount, sourceLabel, outputSliderSpec } from './contextLimitsPresentation.mjs';
 import uiModule from './ui.js?v=20260916largetoolscroll1';
 import sessionModule from './sessions.js';

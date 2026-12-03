@@ -26,6 +26,7 @@ from src.gateway_admission import (
 from src.gateway_turn_composer import TextTurnRequest, TrustedTextTurnSettings
 from src.gateway_turn_records import TurnRecordError
 from src.gateway_turns import GatewayTurns
+from src.agent_profiles import MAX_MEMORY_RETENTION_DAYS
 from src.profile_memory import (
     MAX_PROFILE_MEMORIES, MAX_PROFILE_MEMORY_CHARS, PROFILE_MEMORY_CATEGORY, PROFILE_MEMORY_FORMAT,
 )
@@ -903,6 +904,13 @@ class AgentProfileMemoryConsent(BaseModel):
     expected_revision: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
+class AgentProfileMemoryRetention(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    max_age_days: int | None = Field(ge=1, le=MAX_MEMORY_RETENTION_DAYS)
+    expected_revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class AgentProfileMemoryEntry(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -964,6 +972,17 @@ async def set_profile_memory_consent(
         owner, profile_id, enabled=body.enabled, expected_revision=body.expected_revision,
     ))
     return {"enabled": bool(row.get("memory_enabled")), "revision": row["revision"]}
+
+
+@router.put("/agent-profiles/{profile_id}/memory-retention")
+async def set_profile_memory_retention(
+    request: Request, response: Response, profile_id: str, body: AgentProfileMemoryRetention,
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    row = _profile_memory_operation(request, lambda profiles, _memory, owner: profiles.set_memory_retention(
+        owner, profile_id, max_age_days=body.max_age_days, expected_revision=body.expected_revision,
+    ))
+    return {"max_age_days": row.get("memory_max_age_days"), "revision": row["revision"]}
 
 
 @router.get("/agent-profiles/{profile_id}/memories")

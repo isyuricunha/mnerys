@@ -55,6 +55,15 @@ for (const width of [1280, 360]) {
       await modal.getByRole('button', { name: 'Enable local memory' }).click();
       await modal.getByText('Local memory enabled.').waitFor();
       assert.equal(await modal.getByLabel('Document text').inputValue(), 'Draft survives a consent change.');
+      const maxAge = modal.getByLabel('Memory retention (days)');
+      assert.equal(await maxAge.inputValue(), '');
+      await maxAge.fill('30');
+      page.once('dialog', dialog => dialog.accept());
+      await modal.getByRole('button', { name: 'Save retention' }).click();
+      await modal.getByText('Memory retention saved.').waitFor();
+      const configured = await page.request.get(origin + '/api/v1/agent-profiles/' + profileId);
+      assert.equal((await configured.json()).memory_max_age_days, 30);
+      assert.equal(await modal.getByLabel('Document text').inputValue(), 'Draft survives a consent change.');
       const entry = 'An example <img src=x onerror=alert(1)> with literal markup.';
       await modal.getByLabel('New memory').fill(entry);
       await modal.getByLabel('Memory category').selectOption('project');

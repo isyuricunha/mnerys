@@ -257,7 +257,7 @@
   <link rel="stylesheet" href="/static/css/00-tokens.css?v=20260929csssplit">
   <link rel="stylesheet" href="/static/css/01-agent-chat.css?v=20260929csssplit">
   <link rel="stylesheet" href="/static/css/02-compare.css?v=20260929csssplit">
-  <link rel="stylesheet" href="/static/css/03-agent-chat.css?v=20261202profilememory1">
+  <link rel="stylesheet" href="/static/css/03-agent-chat.css?v=20261203profilememory2">
   <link rel="stylesheet" href="/static/css/04-memory.css?v=20260929csssplit">
   <link rel="stylesheet" href="/static/css/05-documents.css?v=20260929csssplit">
   <link rel="stylesheet" href="/static/css/06-admin-settings.css?v=20260929csssplit">
@@ -279,8 +279,8 @@
   <link rel="stylesheet" href="/static/css/documents-gallery-editor.css?v=20260929csssplit">
   <link rel="stylesheet" href="/static/css/email-calendar-notes-tasks.css?v=20260929csssplit">
   <link rel="stylesheet" href="/static/css/cookbook-research-memory-settings.css?v=20260929csssplit">
-  <link rel="modulepreload" href="/static/app.js?v=20261202profilememory1">
-<link rel="modulepreload" href="/static/js/chat.js?v=20261202profilememory1">
+  <link rel="modulepreload" href="/static/app.js?v=20261203profilememory2">
+<link rel="modulepreload" href="/static/js/chat.js?v=20261203profilememory2">
   <link rel="modulepreload" href="/static/js/ui.js?v=20260916largetoolscroll1">
   <link rel="modulepreload" href="/static/js/sessions.js">
   <link rel="modulepreload" href="/static/js/markdown.js">
@@ -1299,6 +1299,12 @@
             <button type="button" id="agent-profile-memory-import" disabled>Restore backup</button>
             <input type="file" id="agent-profile-memory-file" accept=".json,application/json" hidden>
           </div>
+          <form id="agent-profile-memory-retention" autocomplete="off" hidden>
+            <label for="agent-profile-memory-max-age">Memory retention (days)</label>
+            <input type="number" id="agent-profile-memory-max-age" min="1" max="3650" step="1" aria-describedby="agent-profile-memory-max-age-help">
+            <small id="agent-profile-memory-max-age-help">Leave blank to keep entries until forgotten. With a limit, expired entries are removed when this bank is accessed. Downloaded backups are not affected.</small>
+            <div class="agent-profiles-actions"><button type="submit">Save retention</button></div>
+          </form>
           <form id="agent-profile-memory-form" autocomplete="off" hidden>
             <label for="agent-profile-memory-text">New memory</label>
             <textarea id="agent-profile-memory-text" rows="3" required maxlength="5000"></textarea>
@@ -2729,7 +2735,7 @@
 <script type="module" src="/static/js/chatRenderer.js?v=20260914metricssummary1"></script>
 <script type="module" src="/static/js/codeRunner.js?v=20260831richtexttools91"></script>
 <script type="module" src="/static/js/chatStream.js?v=20260914pdfstrip1"></script>
-<script type="module" src="/static/js/chat.js?v=20261202profilememory1"></script>
+<script type="module" src="/static/js/chat.js?v=20261203profilememory2"></script>
 <script type="module" src="/static/js/cookbook.js"></script>
 <script src="/static/js/cookbookSchedule.js"></script>
 <script type="module" src="/static/js/search-chat.js"></script>
@@ -2737,9 +2743,9 @@
 <script type="module" src="/static/js/censor.js"></script>
 <script type="module" src="/static/js/settings.js?v=20260912writingstyle3"></script>
 <script type="module" src="/static/js/assistant.js?v=20260912firefoxjscleanup1"></script>
-<script type="module" src="/static/app.js?v=20261202profilememory1"></script>  <!-- app.js must be LAST -->
+<script type="module" src="/static/app.js?v=20261203profilememory2"></script>  <!-- app.js must be LAST -->
   <script type="module" src="/static/js/init.js?v=20260829chatstyle12"></script>
 <script type="module" src="/static/js/a11y.js"></script>
-<script nonce="{{CSP_NONCE}}">if('serviceWorker' in navigator){navigator.serviceWorker.register('/static/sw.js?v=20261202profilememory1').catch(()=>{});}</script>
+<script nonce="{{CSP_NONCE}}">if('serviceWorker' in navigator){navigator.serviceWorker.register('/static/sw.js?v=20261203profilememory2').catch(()=>{});}</script>
 </body>
 </html>

@@ -12,6 +12,8 @@ const MEMORY_CONFLICTS = new Set([
   'Profile memory limit reached',
   'A memory ID has different contents; nothing was restored',
   'Profile memory limit reached; nothing was restored',
+  "Backup contains memories past this profile's retention; nothing was restored",
+  'Backup contains future timestamps; nothing was restored',
 ]);
 
 export function appendAgentProfileSelection(form, sessionId, { incognito = false, restricted = false } = {}) {
@@ -38,6 +40,8 @@ export function initAgentProfiles(apiBase, getSessionId, returnFocus) {
   const memoryPanel = memory(), memoryForm = memory('form'), memoryText = memory('text');
   const memoryToggle = memory('toggle'), memoryFile = memory('file'), memoryList = memory('list');
   const memoryExport = memory('export'), memoryImport = memory('import');
+  const retention = memory('retention'), maxAge = memory('max-age');
+  const savedMaxAge = () => current?.memory_max_age_days == null ? '' : String(current.memory_max_age_days);
   const base = apiBase + '/api/v1';
   let defaultId = null, current = null, activeDoc = '', sessionId = null;
   let loaded = false, busy = false, dirty = false, backup = null;
@@ -102,7 +106,8 @@ export function initAgentProfiles(apiBase, getSessionId, returnFocus) {
   }
 
   function okayToDiscard() {
-    return (!dirty && !memoryText.value.trim()) || window.confirm('Discard unsaved profile or memory edits?');
+    return (!dirty && !memoryText.value.trim() && maxAge.value === savedMaxAge())
+      || window.confirm('Discard unsaved profile or memory edits?');
   }
 
   async function run(action, report = say) {
@@ -147,6 +152,7 @@ export function initAgentProfiles(apiBase, getSessionId, returnFocus) {
     memoryToggle.disabled = memoryExport.disabled = !snapshot;
     memoryToggle.textContent = snapshot?.enabled ? 'Disable local memory' : 'Enable local memory';
     memoryForm.hidden = memoryImport.disabled = !snapshot?.enabled;
+    retention.hidden = !snapshot;
     memory('state').textContent = !snapshot ? 'Load this profile’s memory settings.'
       : snapshot.enabled ? 'On. Future turns can recall relevant entries from this profile.'
       : 'Off. Future turns cannot recall these entries. You can still download or forget saved entries.';
@@ -177,6 +183,7 @@ export function initAgentProfiles(apiBase, getSessionId, returnFocus) {
   function resetMemory() {
     memoryPanel.open = false;
     memoryForm.reset();
+    maxAge.value = savedMaxAge();
     memoryFile.value = '';
     showMemories(null);
     memorySay('');
@@ -209,6 +216,23 @@ export function initAgentProfiles(apiBase, getSessionId, returnFocus) {
       // a memory read must not silently rebase a profile document draft.
       current.revision = next.revision;
       await reloadMemories(next.enabled ? 'Local memory enabled.' : 'Local memory disabled.');
+    }, memorySay);
+  });
+  retention.addEventListener('submit', event => {
+    event.preventDefault();
+    if (!current?.revision || !backup || !maxAge.validity.valid) return;
+    const value = maxAge.value === '' ? null : maxAge.valueAsNumber;
+    if (value === (current.memory_max_age_days ?? null)) { memorySay('Retention is unchanged.'); return; }
+    if (value !== null && (current.memory_max_age_days == null || value < current.memory_max_age_days)
+      && !window.confirm('Set a ' + value + '-day limit for this profile? Entries at or beyond that age will be removed from this bank.')) return;
+    run(async () => {
+      const saved = await request(profilePath(current.id) + '/memory-retention', json('PUT', {
+        max_age_days: value, expected_revision: current.revision,
+      }));
+      current.revision = saved.revision;
+      current.memory_max_age_days = saved.max_age_days;
+      maxAge.value = savedMaxAge();
+      await reloadMemories('Memory retention saved.');
     }, memorySay);
   });
   memoryForm.addEventListener('submit', event => {

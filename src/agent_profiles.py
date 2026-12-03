@@ -14,6 +14,7 @@ from core.atomic_io import atomic_write_json, store_transaction
 CONTEXT_NAMES = frozenset({"SOUL.md", "USER.md", "MEMORY.md", "AGENTS.md"})
 _MAX_PROFILES = 32
 _MAX_DOCUMENT_CHARS = 16_000
+MAX_MEMORY_RETENTION_DAYS = 3650
 PROFILE_ID_PATTERN = r"^[a-z0-9][a-z0-9-]{0,63}$"
 _PROFILE_ID = re.compile(PROFILE_ID_PATTERN)
 
@@ -68,12 +69,12 @@ class AgentProfileStore:
                 raise ProfileConflict("Agent profile changed; reload before saving")
             bank = row.get("_memory_bank")
             directory = self._memory_directory(owner, bank) if bank is not None else None
-            return action(directory, bool(row.get("memory_enabled")))
+            return action(directory, bool(row.get("memory_enabled")), row.get("memory_max_age_days"))
 
         return run()
 
-    def set_memory_enabled(
-        self, owner: str, profile_id: str, *, enabled: bool, expected_revision: str,
+    def _edit_memory_settings(
+        self, owner: str, profile_id: str, expected_revision: str, edit: Callable,
     ) -> dict:
         path = self._path(owner)
         self._prepare_directory()
@@ -86,15 +87,53 @@ class AgentProfileStore:
                 raise ProfileNotFound("Agent profile not found")
             if row["revision"] != expected_revision:
                 raise ProfileConflict("Agent profile changed; reload before saving")
-            if bool(row.get("memory_enabled")) != enabled:
-                if enabled and "_memory_bank" not in row:
-                    row["_memory_bank"] = secrets.token_hex(16)
-                row["memory_enabled"] = enabled
+            if edit(row):
                 row["revision"] = secrets.token_hex(32)
                 atomic_write_json(str(path), state, indent=2)
             return public_profile(row)
 
         return save()
+
+    def set_memory_enabled(
+        self, owner: str, profile_id: str, *, enabled: bool, expected_revision: str,
+    ) -> dict:
+        def edit(row):
+            if bool(row.get("memory_enabled")) == enabled:
+                return False
+            if enabled and "_memory_bank" not in row:
+                row["_memory_bank"] = secrets.token_hex(16)
+            row["memory_enabled"] = enabled
+            return True
+
+        return self._edit_memory_settings(owner, profile_id, expected_revision, edit)
+
+    def set_memory_retention(
+        self, owner: str, profile_id: str, *, max_age_days: int | None, expected_revision: str,
+    ) -> dict:
+        if max_age_days is not None and (
+            type(max_age_days) is not int or not 1 <= max_age_days <= MAX_MEMORY_RETENTION_DAYS
+        ):
+            raise ValueError("Invalid private profile memory retention")
+
+        def edit(row):
+            previous = row.get("memory_max_age_days")
+            if previous == max_age_days:
+                return False
+            if previous is not None and row.get("_memory_bank") is not None:
+                # Don't revive expired items by loosening or clearing a
+                # policy before that bank has been accessed again.
+                from src.profile_memory import purge_expired_profile_memory
+
+                purge_expired_profile_memory(
+                    self._memory_directory(owner, row["_memory_bank"]), owner, previous,
+                )
+            if max_age_days is None:
+                row.pop("memory_max_age_days", None)
+            else:
+                row["memory_max_age_days"] = max_age_days
+            return True
+
+        return self._edit_memory_settings(owner, profile_id, expected_revision, edit)
 
     def _read(self, path: Path) -> dict:
         try:
@@ -196,6 +235,8 @@ class AgentProfileStore:
             if current is not None and "_memory_bank" in current:
                 row["_memory_bank"] = current["_memory_bank"]
                 row["memory_enabled"] = bool(current.get("memory_enabled"))
+            if current is not None and "memory_max_age_days" in current:
+                row["memory_max_age_days"] = current["memory_max_age_days"]
             # An opaque revision identifies this write, not just its text.
             # An old delete/edit must not apply to a recreated identical row.
             row["revision"] = secrets.token_hex(32)
