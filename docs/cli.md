@@ -56,6 +56,9 @@ mnerys --help
 mnerys connect --endpoint https://gateway.example.com
 mnerys chat "message" [--session ID] [--mode chat|agent] [--json]
 mnerys sessions search "search phrase" [--limit 1–50] [--json]
+mnerys sessions archived [--json]
+mnerys sessions archive SESSION_ID [--expected-revision REV] [--json]
+mnerys sessions restore SESSION_ID [--expected-revision REV] [--json]
 mnerys agents list
 mnerys models list
 mnerys reasoning [auto|off|low|medium|high|max] [--json]
@@ -206,6 +209,15 @@ history command is read-only; add your own quoted message to send a turn.
 
 The list and history use the same account's persisted conversations.
 The list excludes archived, internal, and unclaimed legacy conversations.
+Use `sessions archived` to find the archived conversations available to
+your account. `sessions archive ID` and `sessions restore ID` change the
+same saved state as the Web Archive, without deleting the transcript or
+calling a model. Archiving removes the conversation from the active list and
+blocks new chat input until restoration. Repeating the same action without
+an intervening edit does not increment the revision. Use
+`--expected-revision REV` to require an exact reviewed version; a conflict
+does not overwrite the other client's change.
+
 If saved storage is temporarily unavailable, the Gateway reports an
 error rather than falling back to an incomplete list.
 `new` starts an empty conversation without generating a reply or reusing

@@ -217,8 +217,8 @@ def _cmd_sessions_search(args: argparse.Namespace) -> int:
 def cmd_sessions(args: argparse.Namespace) -> int:
     if args.view == "search":
         return _cmd_sessions_search(args)
-    if (args.view not in {"list", "new"}) != (args.session_id is not None):
-        raise UsageError("Only show, settings, edit, export and link take a conversation ID")
+    if (args.view not in {"list", "new", "archived"}) != (args.session_id is not None):
+        raise UsageError("Only show, settings, edit, export, link, archive and restore take a conversation ID")
     if args.session_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.session_id):
         raise UsageError("Invalid conversation ID")
     if args.view != "show" and (args.limit is not None or args.offset is not None):
@@ -240,6 +240,9 @@ def cmd_sessions(args: argparse.Namespace) -> int:
         ):
             if value is not None and (not value.strip() or len(value) > maximum):
                 raise UsageError(f"{option} requires a nonblank value of at most {maximum} characters")
+    elif args.view in {"archive", "restore"}:
+        if patch or (args.expected_revision is not None and args.expected_revision < 0):
+            raise UsageError("Provide only the conversation ID and an optional reviewed revision")
     elif args.view != "edit" and (patch or args.expected_revision is not None):
         raise UsageError("Changes are only supported by 'mnerys sessions edit' or 'mnerys sessions new'")
     if args.view == "edit" and (not patch or args.expected_revision is not None and args.expected_revision < 0):
@@ -267,10 +270,17 @@ def cmd_sessions(args: argparse.Namespace) -> int:
             if revision is not None:
                 patch["expected_revision"] = revision
             result = client.edit_session(args.session_id, **patch)
+        elif args.view in {"archive", "restore"}:
+            revision = args.expected_revision
+            if revision is None:
+                revision = client.session_settings(args.session_id).get("revision")
+            result = client.set_session_archived(
+                args.session_id, archived=args.view == "archive", expected_revision=revision,
+            )
         elif args.view == "show":
             result = client.session_history(args.session_id, limit=limit, offset=offset)
         else:
-            sessions = client.sessions()
+            sessions = client.sessions(archived=True) if args.view == "archived" else client.sessions()
             if not isinstance(sessions, list):
                 raise MnerysCliError("Gateway returned an invalid conversation list")
             result = {"sessions": [
@@ -285,6 +295,8 @@ def cmd_sessions(args: argparse.Namespace) -> int:
     elif args.view == "new":
         print("Created conversation: " + result["id"])
         print("Continue with: mnerys chat --session " + result["id"] + " MESSAGE")
+    elif args.view in {"archive", "restore"}:
+        print(("Archived conversation: " if result["archived"] else "Restored conversation: ") + result["id"])
     elif args.view in {"settings", "edit"}:
         for key, value in result.items():
             print(_terminal_text(f"{key}: {value if value is not None else 'not set'}"))
@@ -301,7 +313,7 @@ def cmd_sessions(args: argparse.Namespace) -> int:
         for row in result["sessions"]:
             print(_terminal_text(f"{row['id']}  {row.get('name') or ''}  {row.get('model') or ''}").rstrip())
         if not result["sessions"]:
-            print("No saved conversations.")
+            print("No archived conversations." if args.view == "archived" else "No saved conversations.")
     return 0
 
 

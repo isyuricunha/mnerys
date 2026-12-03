@@ -1106,56 +1106,15 @@ def setup_session_routes(
             db.close()
 
     def _change_archive_state(request: Request, sid: str, archived: bool):
-        """An archive transition changes the reviewed conversation revision."""
-        admission = _verify_session_owner(request, sid)
-        owner = admission.principal.owner_id
-        db = SessionLocal()
-        try:
-            scope = db.query(DbSession).filter(DbSession.id == sid)
-            if owner is not None:
-                scope = scope.filter(DbSession.owner == owner)
-            stored = scope.with_entities(
-                DbSession.owner, DbSession.incarnation_id, DbSession.revision,
-                DbSession.archived, DbSession.updated_at,
-            ).first()
-            if stored is None:
-                raise HTTPException(404, f"Session {sid} not found")
-            stored_owner, incarnation, revision, old_flag, updated_at = stored
-            confirmed_revision = revision
-            if old_flag is not archived:
-                values = {DbSession.archived: archived, DbSession.updated_at: utcnow_naive()}
-                guard = scope.filter(
-                    DbSession.owner == stored_owner, DbSession.incarnation_id == incarnation,
-                    DbSession.revision == revision, DbSession.archived == old_flag,
-                )
-                if type(revision) is int:
-                    confirmed_revision = revision + 1
-                    values[DbSession.revision] = confirmed_revision
-                else:
-                    # Older rows do not yet have a revision; don't claim a
-                    # new fence on their behalf, but reject a competing edit.
-                    guard = guard.filter(DbSession.updated_at == updated_at)
-                if guard.update(values, synchronize_session=False) != 1:
-                    raise HTTPException(409, "Session changed; reload before changing its archive state")
-                db.commit()
-        except HTTPException:
-            raise
-        except Exception as error:
-            db.rollback()
-            logger.error("Failed to persist session archive transition: %s", type(error).__name__)
-            raise HTTPException(500, "Failed to change session archive state") from None
-        finally:
-            db.close()
+        from src.gateway_session_store import SessionStoreError, set_session_archived
 
-        cached = session_manager.sessions.get(sid)
-        if (cached is not None and getattr(cached, "owner", None) == stored_owner
-                and getattr(cached, "incarnation_id", None) == incarnation):
-            cached_revision = getattr(cached, "revision", None)
-            if type(cached_revision) is not int or (
-                type(confirmed_revision) is int and cached_revision <= confirmed_revision
-            ):
-                cached.archived = archived
-                cached.revision = confirmed_revision
+        admission = _verify_session_owner(request, sid)
+        try:
+            set_session_archived(
+                session_manager, admission, archived=archived,
+            )
+        except SessionStoreError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from exc
         return {"status": "archived" if archived else "unarchived"}
 
     @router.post("/session/{sid}/archive")

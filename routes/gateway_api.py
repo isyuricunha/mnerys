@@ -367,13 +367,13 @@ async def approval_decision(
 
 
 @router.get("/sessions")
-def list_sessions(request: Request, response: Response) -> dict:
+def list_sessions(request: Request, response: Response, archived: bool = False) -> dict:
     """Read the account's visible, durable conversations; never return stale cache rows."""
     from src.gateway_session_store import SessionStoreError, list_owner_sessions
 
     owner = _require_owner(request)
     try:
-        items = list_owner_sessions(owner)
+        items = list_owner_sessions(owner, archived=archived)
     except SessionStoreError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
     response.headers["Cache-Control"] = "private, no-store"
@@ -669,6 +669,33 @@ async def update_session(
         "reasoning_effort": getattr(session, "reasoning_effort", None),
         "revision": getattr(session, "revision", None),
     }
+
+
+class SessionArchiveBody(BaseModel):
+    archived: bool = Field(strict=True)
+    expected_revision: int | None = Field(default=None, strict=True, ge=0)
+
+
+@router.post("/sessions/{session_id}/archive")
+def archive_session(session_id: str, body: SessionArchiveBody, request: Request, response: Response) -> dict:
+    """Reversibly archive or restore the named conversation without touching history."""
+    from core import database
+    from src.gateway_session_store import SessionStoreError, set_session_archived
+    from src.session_repository import SqlSessionOwnershipLookup
+
+    _require_owner(request)
+    manager = _session_manager(request)
+    if manager is None:
+        raise HTTPException(503, "Session manager unavailable")
+    lookup = SqlSessionOwnershipLookup(database.SessionLocal, database.Session)
+    try:
+        admission = GatewayAdmission().admit(principal_for_chat_request(request), session_id, lookup)
+        response.headers["Cache-Control"] = "private, no-store"
+        return set_session_archived(
+            manager, admission, archived=body.archived, expected_revision=body.expected_revision,
+        )
+    except (AdmissionDenied, SessionStoreError) as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/yolo")

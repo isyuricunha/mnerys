@@ -13,6 +13,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
+from src.gateway_admission import AdmittedSession, AdmissionDenied, require_admitted_session
 from src.saved_history_visibility import displayable_history_metadata
 
 from core import database as core_database
@@ -57,11 +58,11 @@ def _db():
     return core_database.SessionLocal()
 
 
-def list_owner_sessions(owner: str) -> list[dict]:
-    """Return only durable, active, explicitly owned conversation metadata."""
+def list_owner_sessions(owner: str, *, archived: bool = False) -> list[dict]:
+    """Return durable active or archived, explicitly owned conversation metadata."""
     statement = (
         select(DbSession.id, DbSession.name, DbSession.model, DbSession.mode)
-        .where(DbSession.owner == owner, DbSession.archived.is_(False))
+        .where(DbSession.owner == owner, DbSession.archived.is_(archived))
         .order_by(DbSession.is_important.desc(), DbSession.updated_at.desc())
     )
     try:
@@ -348,6 +349,65 @@ def set_session_yolo_state(
         return bool(enabled)
     finally:
         db.close()
+
+
+def set_session_archived(
+    manager: Any, admission: AdmittedSession, *, archived: bool, expected_revision: int | None = None,
+) -> dict:
+    """Change an already admitted conversation's state once per transition.
+
+    A standalone Web principal may not have an owner ID. The update still
+    fences the actual stored owner and incarnation. The Gateway requires
+    an explicit owner before it enters this store.
+    """
+    try:
+        session_id = require_admitted_session(admission)
+    except AdmissionDenied as exc:
+        raise SessionStoreError(exc.detail, status_code=exc.status_code) from exc
+    owner = admission.principal.owner_id
+    changed = "Session changed; reload before changing its archive state"
+    try:
+        with _db() as db:
+            scope = db.query(DbSession).filter(DbSession.id == session_id)
+            if owner is not None:
+                scope = scope.filter(DbSession.owner == owner)
+            stored = scope.with_entities(
+                DbSession.owner, DbSession.incarnation_id, DbSession.revision,
+                DbSession.archived, DbSession.updated_at,
+            ).first()
+            if stored is None:
+                raise SessionStoreError("Session not found", status_code=404)
+            stored_owner, incarnation, revision, old_flag, updated_at = stored
+            if expected_revision is not None and expected_revision != revision:
+                raise SessionStoreError(changed, status_code=409)
+            confirmed_revision = revision
+            if old_flag is not archived:
+                values = {DbSession.archived: archived, DbSession.updated_at: utcnow_naive()}
+                guard = scope.filter(
+                    DbSession.owner == stored_owner, DbSession.incarnation_id == incarnation,
+                    DbSession.revision == revision, DbSession.archived == old_flag,
+                )
+                if type(revision) is int:
+                    confirmed_revision = revision + 1
+                    values[DbSession.revision] = confirmed_revision
+                else:
+                    guard = guard.filter(DbSession.updated_at == updated_at)
+                if guard.update(values, synchronize_session=False) != 1:
+                    raise SessionStoreError(changed, status_code=409)
+                db.commit()
+    except SQLAlchemyError as exc:
+        raise SessionStoreError("Failed to change session archive state", status_code=500) from exc
+
+    cached = manager.sessions.get(session_id) if hasattr(manager, "sessions") else None
+    if (cached is not None and getattr(cached, "owner", None) == stored_owner
+            and getattr(cached, "incarnation_id", None) == incarnation):
+        cached_revision = getattr(cached, "revision", None)
+        if type(cached_revision) is not int or (
+            type(confirmed_revision) is int and cached_revision <= confirmed_revision
+        ):
+            cached.archived = archived
+            cached.revision = confirmed_revision
+    return {"id": session_id, "archived": archived, "revision": confirmed_revision}
 
 
 def update_owner_session(

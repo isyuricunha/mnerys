@@ -313,8 +313,9 @@ class GatewayClient:
         except (KeyError, ValueError):
             raise MnerysCliError("Gateway returned invalid conversation search results") from None
 
-    def sessions(self) -> list[dict]:
-        response = self._request("GET", "/api/v1/sessions")
+    def sessions(self, *, archived: bool = False) -> list[dict]:
+        params = {"archived": "true"} if archived else None
+        response = self._request("GET", "/api/v1/sessions", params=params)
         try:
             data = response.json()
             rows = data.get("sessions") if isinstance(data, dict) else None
@@ -381,6 +382,25 @@ class GatewayClient:
     def session_settings(self, session_id: str) -> dict:
         path = "/api/v1/sessions/" + quote(session_id, safe="") + "/settings"
         return self._require_session_settings(self._request("GET", path), session_id)
+
+    def set_session_archived(self, session_id: str, *, archived: bool, expected_revision: int | None) -> dict:
+        path = "/api/v1/sessions/" + quote(session_id, safe="") + "/archive"
+        response = self._request("POST", path, json_body={
+            "archived": archived, "expected_revision": expected_revision,
+        })
+        try:
+            result = response.json()
+            if (response.status_code != 200 or not isinstance(result, dict)
+                    or result.get("id") != session_id or result.get("archived") is not archived):
+                raise ValueError
+            revision = result["revision"]
+            if revision is not None and (type(revision) is not int or revision < 0):
+                raise ValueError
+            if expected_revision is not None and revision not in (expected_revision, expected_revision + 1):
+                raise ValueError
+        except (KeyError, ValueError):
+            raise MnerysCliError("Gateway did not confirm the requested archive state") from None
+        return {"id": session_id, "archived": archived, "revision": revision}
 
     def edit_session(self, session_id: str, **patch) -> dict:
         path = "/api/v1/sessions/" + quote(session_id, safe="")
