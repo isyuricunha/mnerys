@@ -125,8 +125,9 @@ def test_session_patch_and_unrelated_rename_preserve_binding(state, monkeypatch)
     patch = [r.endpoint for r in router.routes if r.path == "/api/session/{sid}" and "PATCH" in r.methods][-1]
     request = SimpleNamespace(state=SimpleNamespace(current_user="alice"))
     kwargs = dict(request=request, sid="s", name=None, folder=None, cwd=None)
-    patch(**kwargs, model="gpt-5.5", endpoint_url=BASE, endpoint_id="a")
-    assert sess.endpoint_id == "a"
+    saved = patch(**kwargs, model="gpt-5.5", endpoint_url=BASE, endpoint_id="a")
+    assert saved["endpoint_id"] == sess.endpoint_id == "a"
+    assert saved["endpoint_url"] == sess.endpoint_url
     with factory() as db:
         assert db.get(cdb.Session, "s").endpoint_id == "a"
     with pytest.raises(HTTPException):

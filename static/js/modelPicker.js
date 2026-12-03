@@ -662,91 +662,66 @@ function _initModelPickerDropdown() {
   }
 
 async function _pick(m) {
+    if (window.__odysseusModelSwitchPromise) return;
     _defaultPendingSeq++;
-    try {
-      window.__odysseusLastPickedRoute = {
-        model: m.mid || '',
-        endpoint_url: m.url || '',
-        endpoint_id: m.endpointId || '',
-        display: m.display || m.mid || '',
-        picked_at: Date.now(),
-        session_id: _deps.getCurrentSessionId() || null,
-      };
-    } catch (_) {}
     let switchDone = null;
     const switchPromise = new Promise(resolve => { switchDone = resolve; });
-    try { window.__odysseusModelSwitchPromise = switchPromise; } catch (_) {}
-    const finishSwitch = () => {
-      try {
-        if (switchDone) switchDone();
-        if (window.__odysseusModelSwitchPromise === switchPromise) delete window.__odysseusModelSwitchPromise;
-      } catch (_) {}
-    };
+    window.__odysseusModelSwitchPromise = switchPromise;
     const currentSessionId = _deps.getCurrentSessionId();
-    const _pendingChat = _deps.getPendingChat();
-
-    // Remember this pick so it surfaces under "Recent" next time the picker
-    // opens — the whole point of quick-switch.
-    if (m && m.mid) _pushRecent(_pickerModelKey(m) || m.mid);
-
-    // Broadcast immediately so listeners (e.g. the tour) can advance without
-    // waiting for the async session-create/PATCH that follows.
-    try { document.dispatchEvent(new CustomEvent('odysseus:model-picked', { detail: m })); } catch {}
-
-    // Blur search input before closing to dismiss keyboard on mobile
-    if (document.activeElement) document.activeElement.blur();
-    _close();
-    // Refocus main textarea — skip on mobile to avoid keyboard bounce
-    if (window.innerWidth >= 768) {
-      const _ta = document.getElementById('message');
-      if (_ta) setTimeout(() => _ta.focus(), 50);
-    }
-    if (!currentSessionId && _pendingChat) {
-      // Already have a deferred session — just update the model
-      _deps.setPendingChat({ url: m.url, modelId: m.mid, endpointId: m.endpointId, source: 'manual' });
-      // Header stays as session name — model switch only updates picker
-      updateModelPicker();
-      uiModule.showToast(`Using ${m.display}`);
-      finishSwitch();
-      return;
-    } else if (!currentSessionId) {
-      // No session yet — create one with this model
-      try {
-        await _deps.createDirectChat(m.url, m.mid, m.endpointId);
-      } catch (e) {
-        uiModule.showError('Failed to start chat: ' + e);
-        finishSwitch();
-        return;
+    const pending = _deps.getPendingChat();
+    const confirmPick = () => {
+      if (m && m.mid) _pushRecent(_pickerModelKey(m) || m.mid);
+      try { document.dispatchEvent(new CustomEvent('odysseus:model-picked', { detail: m })); } catch {}
+    };
+    try {
+      // Close before doing network work; don't bounce the mobile keyboard.
+      if (document.activeElement) document.activeElement.blur();
+      _close();
+      if (window.innerWidth >= 768) {
+        const ta = document.getElementById('message');
+        if (ta) setTimeout(() => ta.focus(), 50);
       }
-    } else {
-      // Existing session with no model — PATCH it
-      const sessions = _deps.getSessions();
-      const s = sessions.find(x => x.id === currentSessionId);
-      if (s) { s.model = m.mid; s.endpoint_url = m.url; s.endpoint_id = m.endpointId || ''; s.endpoint_name = m.epName || ''; }
-      updateModelPicker();
-      const fd = new FormData();
-      fd.append('model', m.mid);
-      fd.append('endpoint_url', m.url);
-      if (m.endpointId) fd.append('endpoint_id', m.endpointId);
-      try {
-        const res = await fetch(`${API_BASE}/api/session/${currentSessionId}`, { method: 'PATCH', body: fd });
-        if (!res.ok) {
-          uiModule.showError('Failed to set model');
-          finishSwitch();
-          return;
+      if (!currentSessionId) {
+        if (pending) {
+          _deps.setPendingChat({ url: m.url, modelId: m.mid, endpointId: m.endpointId, source: 'manual' });
+        } else {
+          await _deps.createDirectChat(m.url, m.mid, m.endpointId);
         }
-        // Header stays as session name — model info shown in picker only
-      } catch (e) {
-        uiModule.showError('Failed to set model: ' + e);
-        finishSwitch();
-        return;
+        window.__odysseusLastPickedRoute = {
+          model: m.mid || '', endpoint_url: m.url || '', endpoint_id: m.endpointId || '',
+          display: m.display || m.mid || '', picked_at: Date.now(), session_id: null,
+        };
+      } else {
+        const fd = new FormData();
+        fd.append('model', m.mid);
+        fd.append('endpoint_url', m.url);
+        if (m.endpointId) fd.append('endpoint_id', m.endpointId);
+        const res = await fetch(`${API_BASE}/api/session/${currentSessionId}`, { method: 'PATCH', body: fd });
+        if (!res.ok) throw new Error('The server rejected the selection.');
+        const saved = await res.json();
+        if (typeof saved.model !== 'string' || typeof saved.endpoint_url !== 'string') {
+          throw new Error('The server did not confirm the selected model. Reload the session to check.');
+        }
+        const s = _deps.getSessions().find(x => x.id === currentSessionId);
+        if (s) {
+          s.model = saved.model;
+          s.endpoint_url = saved.endpoint_url;
+          s.endpoint_id = saved.endpoint_id || '';
+          s.endpoint_name = saved.endpoint_id && saved.endpoint_id === m.endpointId ? (m.epName || '') : '';
+        }
       }
+      confirmPick();
+      if (_deps.getCurrentSessionId() === currentSessionId) {
+        updateModelPicker();
+        if (window.refreshChatContextHeader) window.refreshChatContextHeader('model-pick');
+        uiModule.showToast(`Using ${m.display}`);
+      }
+    } catch (e) {
+      uiModule.showError((currentSessionId ? 'Failed to set model: ' : 'Failed to start chat: ') + e.message);
+    } finally {
+      switchDone();
+      if (window.__odysseusModelSwitchPromise === switchPromise) delete window.__odysseusModelSwitchPromise;
     }
-    // Update picker visibility — model is now set
-    updateModelPicker();
-    if (window.refreshChatContextHeader) window.refreshChatContextHeader('model-pick');
-    uiModule.showToast(`Using ${m.display}`);
-    finishSwitch();
   }
 
   document.addEventListener('odysseus:auto-select-model', async (e) => {

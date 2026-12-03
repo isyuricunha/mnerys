@@ -875,6 +875,7 @@ def setup_session_routes(
                 db.close()
             result["model"] = model
             result["endpoint_url"] = endpoint_url
+            result["endpoint_id"] = session.endpoint_id
         return result
     
     @router.post("/session/{sid}/inject_messages")

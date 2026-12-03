@@ -2232,6 +2232,10 @@ import { invalidateSettings } from './appConfig.js';
       await _adoptOpenedSessionBeforeAutoCreate();
     }
 
+    // Pending chats need their creation-time route snapshot. An existing
+    // session already has an authoritative route on the server: echoing a
+    // stale tab's selection can overwrite a newer CLI or Web change.
+    const openedSessionForSend = sessionModule.getCurrentSessionId?.() || null;
     const selectedRouteForSend = (() => {
       try {
         const lastPicked = window.__odysseusLastPickedRoute || null;
@@ -2761,9 +2765,11 @@ import { invalidateSettings } from './appConfig.js';
           _pendingToolApproval = null;
         }
       }
-      if (selectedRouteForSend.model) fd.append('selected_model', selectedRouteForSend.model);
-      if (selectedRouteForSend.endpoint_url) fd.append('selected_endpoint_url', selectedRouteForSend.endpoint_url);
-      if (selectedRouteForSend.endpoint_id) fd.append('selected_endpoint_id', selectedRouteForSend.endpoint_id);
+      if (!openedSessionForSend && selectedRouteForSend.source) {
+        if (selectedRouteForSend.model) fd.append('selected_model', selectedRouteForSend.model);
+        if (selectedRouteForSend.endpoint_url) fd.append('selected_endpoint_url', selectedRouteForSend.endpoint_url);
+        if (selectedRouteForSend.endpoint_id) fd.append('selected_endpoint_id', selectedRouteForSend.endpoint_id);
+      }
       if (ids.length) fd.append('attachments', JSON.stringify(ids));
       // Auto-save & send active doc ID so the backend sees latest content
       if (documentModule && activeDocIdForSend && shouldSaveActiveDoc) {
