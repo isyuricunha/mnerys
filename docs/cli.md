@@ -175,6 +175,12 @@ mnerys sessions link SESSION_ID
 mnerys chat --session SESSION_ID 'Continue this conversation.'
 ```
 
+In a saved Web conversation, open **More tools → Continue in CLI**.
+The panel verifies the visible conversation and shows the exact history
+and continuation commands without embedding a Gateway URL or credentials.
+Use a CLI profile signed in to the same server and account. Copying the
+history command is read-only; add your own quoted message to send a turn.
+
 The list and history use the same account's persisted conversations.
 The list excludes archived, internal, and unclaimed legacy conversations.
 If saved storage is temporarily unavailable, the Gateway reports an

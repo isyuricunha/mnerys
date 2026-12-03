@@ -2942,6 +2942,9 @@ details a:hover {
 #onboarding-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 #onboarding-actions button[hidden] { display: none; }
 
+.session-cli-dialog code { overflow-wrap: anywhere; user-select: text; }
+.session-cli-dialog button[hidden] { display: none; }
+
 .web-reminder-dialog h3 { font-size: 0.95rem; }
 .web-reminder-dialog ul { padding-inline-start: 0; list-style: none; }
 .web-reminder-dialog li {

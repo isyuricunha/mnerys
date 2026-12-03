@@ -181,7 +181,6 @@ export function initOnboarding(apiBase) {
     if (dialog.open) return;
     focusTarget = launcher.id === 'overflow-onboarding-btn'
       ? document.getElementById('overflow-plus-btn') : launcher;
-    document.getElementById('overflow-menu')?.classList.add('hidden');
     ++generation;
     dialog.showModal();
     void load();

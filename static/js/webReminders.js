@@ -273,7 +273,6 @@ export function initWebReminders(apiBase) {
   reload.addEventListener('click', () => void refresh());
   launch.addEventListener('click', () => {
     if (dialog.open) return;
-    document.getElementById('overflow-menu')?.classList.add('hidden');
     dialog.showModal();
     void refresh();
   });

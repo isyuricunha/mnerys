@@ -51,6 +51,44 @@ test('installed CLI link selects exactly one Web conversation and a stale handof
     }
     assert.equal(await matching.locator('#current-meta').textContent(), 'Created in installed CLI');
     assert.equal(new URL(matching.url()).hash, link.hash);
+
+    async function openCliHandoff(page) {
+      await page.getByRole('button', {name: 'More tools', exact: true}).click();
+      const launcher = page.getByRole('button', {name: 'Continue in CLI', exact: true});
+      assert.equal(await launcher.count(), 1);
+      await launcher.click();
+      return page.getByRole('dialog', {name: 'Continue in CLI'});
+    }
+    const prompt = await openCliHandoff(matching);
+    const exactCli = 'mnerys sessions show ' + sessionId;
+    await prompt.getByText(exactCli, {exact: true}).waitFor();
+    await prompt.getByText('mnerys chat --session ' + sessionId, {exact: true}).waitFor();
+    assert.ok(!(await prompt.textContent()).includes(link.origin), 'no Gateway credential or URL in the command');
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], {origin: link.origin});
+    await prompt.getByRole('button', {name: 'Copy history command'}).click();
+    await prompt.getByText('History command copied.').waitFor();
+    const copied = await matching.evaluate(() => navigator.clipboard.readText());
+    assert.equal(copied, exactCli);
+    console.log('Verified history command: ' + copied);
+    await matching.keyboard.press('Escape');
+    await prompt.waitFor({state: 'hidden'});
+    await matching.waitForFunction(() => document.activeElement?.id === 'overflow-plus-btn');
+
+    // The source conversation may disappear after the normal page loaded.
+    const staleSettings = url => url.pathname === '/api/v1/sessions/' + sessionId + '/settings';
+    await matching.route(staleSettings, route => route.fulfill({status: 404, json: {detail: 'missing'}}));
+    const stalePrompt = await openCliHandoff(matching);
+    await stalePrompt.getByText('Could not verify this saved conversation.').waitFor();
+    assert.equal(await stalePrompt.getByText(exactCli, {exact: true}).count(), 0);
+    await matching.keyboard.press('Escape');
+    await matching.unroute(staleSettings);
+    await matching.route(staleSettings, route => route.fulfill({status: 200, json: {id: 'different-session'}}));
+    const mismatchedPrompt = await openCliHandoff(matching);
+    await mismatchedPrompt.getByText('Could not verify this saved conversation.').waitFor();
+    assert.equal(await mismatchedPrompt.getByText(exactCli, {exact: true}).count(), 0);
+    await matching.keyboard.press('Escape');
+    await matching.unroute(staleSettings);
+
     const geometry = await matching.evaluate(async () => {
       const input = document.getElementById('message');
       const { autoResize } = await import('/static/js/ui.js?v=20260916largetoolscroll1');
@@ -82,6 +120,10 @@ test('installed CLI link selects exactly one Web conversation and a stale handof
       window.sessionModule.savedConversationSubmitBlocked() === true);
     assert.deepEqual(missingHistory, []);
     assert.equal(await missing.locator('#message').isDisabled(), true);
+    const missingPrompt = await openCliHandoff(missing);
+    await missingPrompt.getByText('Open a saved conversation first.').waitFor();
+    assert.equal(await missingPrompt.getByRole('button', {name: 'Copy history command'}).count(), 0);
+    await missing.keyboard.press('Escape');
     await missing.evaluate(async () => {
       document.getElementById('message').value = 'Must not be sent';
       await window.chatModule.handleChatSubmit(new Event('submit', { cancelable: true }));

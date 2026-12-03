@@ -731,6 +731,12 @@ socket.getaddrinfo = checked_resolve
                     capture_output=True, text=True, timeout=45,
                 )
                 assert checked.returncode == 0, checked.stdout + checked.stderr
+                prefix = "# Verified history command: "
+                copied = next(line.removeprefix(prefix) for line in checked.stdout.splitlines()
+                              if line.startswith(prefix))
+                assert copied == f"mnerys sessions show {cli_session_id}"
+                copied_result = json.loads(cli(*copied.split()[1:], "--json"))
+                assert copied_result["session"]["id"] == cli_session_id and copied_result["history"] == []
             assert len(provider_calls) == 1  # Creating or opening a session does not generate a reply.
             # The normal composer did not explicitly select private context.
             assert private_documents["SOUL.md"] not in json.dumps(provider_calls)
