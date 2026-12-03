@@ -97,6 +97,27 @@ systemctl --user is-active "$EDGE_UNIT"
 
 The preview login page was actually rendered in a headless Chromium browser at **desktop and mobile viewports** without displaying personal conversation data. Full authenticated chat/agent workflows and Tailscale connectivity from the owner's separate client device have **not** yet been end-to-end tested.
 
+### Isolated native installation check
+
+On Linux AMD64 with Python 3.11 and `uv` available, the native acceptance
+test can be run from a new virtual environment with no inherited
+site packages:
+
+```bash
+python3.11 -m venv /path/to/isolated-venv
+uv pip install --python /path/to/isolated-venv/bin/python --requirement requirements.txt
+uv pip check --python /path/to/isolated-venv/bin/python
+/path/to/isolated-venv/bin/python -m pytest -q tests/test_mnerys_cli_live_gateway.py -k fresh_native_app
+```
+
+The test builds and installs the client wheel separately, uses a temporary
+home, starts the native app on loopback, and connects through the normal
+login and chat-token flow. A loopback simulated provider supplies one Web
+text turn; the CLI checks the same reply after a native restart and after an
+archive restore into a new data directory. The test does not require live
+credentials, change a preview service, or exercise Docker, ARM or a freshly
+provisioned OS. This is a local check, not a deployment step.
+
 ## Deployment policy: validation and rollback
 
 **Decision:** Use a native **deploy with validation and rollback**. A brief, controlled interruption when restarting the application is acceptable; prioritize data integrity, repeatability and reliable recovery. The private Tailscale gateway and its fixed port remain configured independently of application releases.
