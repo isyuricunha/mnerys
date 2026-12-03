@@ -231,6 +231,9 @@ _SCENARIO = textwrap.dedent("""
         projected = list(records.iter_events(turn_id=normal_id, owner=creds["username"]))
         terminal = next(event for event in projected if event["kind"] == "turn.completed")
         response_id = terminal["payload"]["assistant_receipt"]
+        replay = http.get(f"/api/v1/turns/{normal_id}/events")
+        assert replay.status_code == 200 and '"kind":"turn.completed","payload":{}' in replay.text
+        assert "assistant_receipt" not in replay.text
         with SessionLocal.begin() as db:
             normal_message = db.get(ChatMessage, response_id)
             assert normal_message.session_id == "web-origin-fixture"

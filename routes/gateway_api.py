@@ -1456,6 +1456,11 @@ async def _replay_records(records: Any, turn_id: str, owner: str, after_seq: int
         for item in records.iter_events(
             turn_id=turn_id, owner=owner, after_sequence=after_seq, limit=limit,
         ):
+            if item["kind"] == "turn.completed" and "assistant_receipt" in item["payload"]:
+                # Internal row reference for saved-view; not part of public SSE.
+                payload = dict(item["payload"])
+                payload.pop("assistant_receipt")
+                item = {**item, "payload": payload}
             yield f'data: {json.dumps(item, separators=(",", ":"))}\n\n'
         yield "data: [DONE]\n\n"
     except TurnRecordError:
