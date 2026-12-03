@@ -19,6 +19,7 @@ from sqlalchemy.orm import sessionmaker
 import uvicorn
 
 from core import database
+from routes import gateway_api
 from routes.task import task_routes
 from src import task_scheduler
 from src.gateway_reminders import GatewayReminders
@@ -46,6 +47,7 @@ def test_private_reminder_renders_without_os_notification_or_duplicate(tmp_path,
     monkeypatch.setattr(task_scheduler, "_utcnow", lambda: instant)
     asyncio.run(scheduler._check_due_tasks())
     app = FastAPI()
+    app.state.gateway_reminders = service
     app.state.auth_manager = SimpleNamespace(users={owner: {"created": epoch}})
 
     @app.middleware("http")
@@ -61,6 +63,24 @@ def test_private_reminder_renders_without_os_notification_or_duplicate(tmp_path,
           tasks.startNotificationPolling();
         </script></html>"""
 
+    asset = (ROOT / "static/index.html").read_text(encoding="utf-8")
+    reminder_panel = asset.split('<dialog id="web-reminder-dialog"', 1)[1].split("</dialog>", 1)[0]
+
+    @app.get("/reminders", response_class=HTMLResponse)
+    def reminders_page():
+        return """<!doctype html><html lang="en">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <link rel="stylesheet" href="/static/css/03-agent-chat.css">
+        <body style="--fg:#eee;--bg:#151515;--border:#777">
+        <button id="overflow-plus-btn">More tools</button>
+        <button id="overflow-web-reminder-btn">Private reminders</button>
+        <dialog id="web-reminder-dialog" """ + reminder_panel + """</dialog>
+        <script type="module">
+          import { initWebReminders } from '/static/js/webReminders.js';
+          initWebReminders('');
+        </script></body></html>"""
+
+    app.include_router(gateway_api.router)
     app.include_router(task_routes.setup_task_routes(scheduler))
     app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
 

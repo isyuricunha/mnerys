@@ -990,7 +990,9 @@ expires a notice missed by more than 24 hours. Real SQLite/PostgreSQL 17
 tests cover competing dispatchers, write failure and restart; the
 browser renders the in-app toast without creating a second log row or
 an operating-system notification. Installed CLI tests exercise
-schedule, repeat, list and cancel. General workflow definitions, longer
+schedule, repeat, list and cancel. Web supports the same operations;
+Chromium verified local-time conversion, a deliberately lost response,
+retry without duplication, and cancellation on mobile. General workflow definitions, longer
 resumable runs and Telegram notification delivery remain open.
 
 - Deliver shared workflow definitions, scheduled/conditional jobs,

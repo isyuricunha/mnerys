@@ -168,6 +168,10 @@ Replace the example date with a future instant within 366 days. Reuse
 the same key and request after a lost response; it will not schedule a
 second reminder. A different reminder needs a new key. Pending reminders
 can be cancelled, and reminders missed by more than 24 hours expire.
+You can also schedule or cancel from **More tools → Private reminders**
+in Web. Web shows the device time and the exact UTC instant before you
+submit, and retries the exact request if the result was unconfirmed.
+
 The existing scheduler produces one local receipt. It can show a toast
 inside a signed-in browser and is retained in Web notification history;
 it does not call a provider, create a desktop notification, or send

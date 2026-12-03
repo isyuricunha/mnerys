@@ -2941,3 +2941,19 @@ details a:hover {
 .onboarding-dialog .is-reviewed { font-weight: 600; }
 #onboarding-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 #onboarding-actions button[hidden] { display: none; }
+
+.web-reminder-dialog h3 { font-size: 0.95rem; }
+.web-reminder-dialog ul { padding-inline-start: 0; list-style: none; }
+.web-reminder-dialog li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.35rem 0.7rem;
+  padding-block: 0.5rem;
+  border-block-start: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.web-reminder-dialog li span { grid-column: 1; }
+.web-reminder-dialog li button { grid-column: 2; grid-row: 1 / span 2; }
+.web-reminder-dialog textarea { font-family: inherit; }
+.web-reminder-dialog button[hidden] { display: none; }
