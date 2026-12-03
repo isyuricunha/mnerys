@@ -45,6 +45,10 @@ observed in that state is set aside rather than sent. Restore makes the
 same link active again for fresh inputs; ignored inputs and replies
 already set aside are not replayed. This does not recall a response already
 sent. Pairing cannot begin or finish while the conversation is archived.
+The Web panel labels an exact archived link as paused, rather than
+indistinguishable from a stale link. For an archived selection, it
+disables creation of a pairing link but keeps owner unlinking available.
+Restoring the conversation does not require pairing again.
 Recognized
 Telegram bot-command messages are kept out of model input unless a native
 handler explicitly supports them. At present, only enrollment uses a

@@ -61,14 +61,18 @@ async def test_archived_telegram_link_drops_updates_without_deleting_the_link(sq
 
     _archived(sqlite, True)
     assert enrollment.get(key) is None
-    assert enrollment.list_links(_owner())[0]["active"] is False
+    state = enrollment.link_overview(_owner())
+    assert state["pairing_allowed"] is False
+    assert state["links"][0]["active"] is False and state["links"][0]["state"] == "archived"
     with sqlite() as db:
         assert db.get(TelegramSessionLink, (BOT, ACTOR, ACTOR, 0)).link_id == original.link_id
     assert await run() == TelegramPollCycle(1, 0, 0, paused=False)
 
     _archived(sqlite, False)
     assert enrollment.get(key) == original
-    assert enrollment.list_links(_owner())[0]["active"] is True
+    state = enrollment.link_overview(_owner())
+    assert state["pairing_allowed"] is True
+    assert state["links"][0]["active"] is True and state["links"][0]["state"] == "active"
     assert await run() == TelegramPollCycle(1, 1, 0, paused=False)
     assert await run() == TelegramPollCycle(0, 0, 0, paused=False)
     assert launched == [21]

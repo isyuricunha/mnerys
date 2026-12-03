@@ -47,6 +47,17 @@ test('Browser links and unlinks Telegram without retaining codes', {skip: !origi
       const persistedSecrets = await page.evaluate(() => JSON.stringify({local: {...localStorage}, session: {...sessionStorage}}));
       assert.ok(!persistedSecrets.includes(start) && !persistedSecrets.includes(verifier));
       await modal.getByRole('button', {name: 'Close'}).click();
+      assert.equal((await page.request.post(origin + '/fixture/archive?value=true')).status(), 200);
+      await entrance.click();
+      await modal.getByText('Paused: linked conversation is archived.', {exact: false}).waitFor();
+      assert.equal(await modal.getByRole('button', {name: 'Create pairing link'}).isEnabled(), false);
+      assert.equal(await modal.getByRole('button', {name: 'Unlink chat ' + (width + 2000)}).isEnabled(), true);
+      await modal.getByRole('button', {name: 'Close'}).click();
+      assert.equal((await page.request.post(origin + '/fixture/archive?value=false')).status(), 200);
+      await entrance.click();
+      await modal.getByText('Chat ' + (width + 2000) + ' · This conversation', {exact: true}).waitFor();
+      assert.equal(await modal.getByRole('button', {name: 'Create pairing link'}).isEnabled(), true);
+      await modal.getByRole('button', {name: 'Close'}).click();
       const previousReviews = (await (await page.request.get(origin + '/fixture/reviews')).json()).length;
       await page.getByText('Review on Telegram', {exact: true}).click();
       const picker = page.getByLabel('Private Telegram chat');

@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 import pytest
 import uvicorn
 
+from core.database import Session
 from routes import gateway_api
 from src.gateway_admission import Principal
 from src.telegram_bot_api import TelegramBotApi
@@ -59,6 +60,12 @@ def test_link_telegram_dialog_on_desktop_and_mobile(database, monkeypatch):
         runtime.username = "fixture_mnerys_bot" if mark_ready else None
         runtime.notes_reviews = SimpleNamespace(send_review=record_review) if mark_ready else None
         return {"ready": mark_ready}
+
+    @app.post("/fixture/archive")
+    def archived(value: bool):
+        with database.begin() as db:
+            db.get(Session, "chat").archived = value
+        return {"archived": value}
 
     @app.post("/fixture/claim")
     async def fake_bot_claim(request: Request):

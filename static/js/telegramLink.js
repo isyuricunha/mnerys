@@ -8,7 +8,7 @@ export function initTelegramLink(apiBase, getSessionId, returnFocus) {
   const list = byId('list'), empty = byId('empty'), start = byId('start');
   const form = byId('confirm'), code = byId('code'), link = byId('deep-link');
   const base = apiBase + '/api/v1/telegram';
-  let sessionId = null, offer = null, busy = false, loaded = false;
+  let sessionId = null, offer = null, busy = false, loaded = false, pairingAllowed = false;
   const say = message => { status.textContent = message; };
 
   async function request(path, data) {
@@ -48,13 +48,17 @@ export function initTelegramLink(apiBase, getSessionId, returnFocus) {
 
   async function loadLinks() {
     const data = await request('/links?session_id=' + encodeURIComponent(sessionId));
+    if (!Array.isArray(data.links) || typeof data.pairing_allowed !== 'boolean') {
+      throw new Error('Invalid Telegram link overview');
+    }
+    pairingAllowed = data.pairing_allowed;
     list.replaceChildren();
     for (const row of data.links) {
       const item = document.createElement('li');
       const label = document.createElement('span');
       label.textContent = 'Chat ' + row.chat_id + (row.active
         ? row.session_id === sessionId ? ' · This conversation' : ' · Another conversation'
-        : ' · Inactive');
+        : row.state === 'archived' ? ' · Paused: linked conversation is archived.' : ' · Inactive');
       const revoke = document.createElement('button');
       revoke.type = 'button';
       revoke.textContent = 'Unlink';
@@ -78,7 +82,10 @@ export function initTelegramLink(apiBase, getSessionId, returnFocus) {
 
   async function refreshAfterWrite(message) {
     try { await loadLinks(); say(message); }
-    catch { say(message + ' Reopen this panel to refresh your links.'); }
+    catch {
+      loaded = pairingAllowed = false;
+      say(message + ' Reopen this panel to refresh your links.');
+    }
   }
 
   async function run(action) {
@@ -103,6 +110,7 @@ export function initTelegramLink(apiBase, getSessionId, returnFocus) {
     } finally {
       busy = close.disabled = false;
       fields.disabled = !loaded;
+      start.disabled = !loaded || !pairingAllowed;
     }
   }
 
@@ -114,7 +122,7 @@ export function initTelegramLink(apiBase, getSessionId, returnFocus) {
     run(async () => {
       say('Loading Telegram links…');
       await loadLinks();
-      say('');
+      say(pairingAllowed ? '' : 'Restore this conversation before pairing. You can still unlink chats.');
     });
   });
 
@@ -125,13 +133,14 @@ export function initTelegramLink(apiBase, getSessionId, returnFocus) {
     list.replaceChildren();
     empty.hidden = true;
     fields.disabled = true;
-    loaded = false;
+    loaded = pairingAllowed = false;
     sessionId = null;
     say('');
     returnFocus?.focus();
   });
 
   start.addEventListener('click', () => run(async () => {
+    if (!loaded || !pairingAllowed) return;
     clearOffer();
     const data = await request('/pairing/start', {session_id: sessionId});
     link.href = safeLink(data.start_url);
@@ -142,7 +151,7 @@ export function initTelegramLink(apiBase, getSessionId, returnFocus) {
 
   form.addEventListener('submit', event => {
     event.preventDefault();
-    if (!offer) return;
+    if (!loaded || !pairingAllowed || !offer) return;
     const verifier = code.value;
     code.value = '';
     run(async () => {

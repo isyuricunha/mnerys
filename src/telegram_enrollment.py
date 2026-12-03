@@ -165,12 +165,12 @@ class SqlTelegramEnrollment:
         return result
 
     @staticmethod
-    def _current_link(db, row: TelegramSessionLink) -> bool:
+    def _link_state(db, row: TelegramSessionLink) -> str:
         session = db.get(Session, row.session_id)
-        return bool(
-            session is not None and session.archived is not True
-            and session.owner == row.owner and session.incarnation_id == row.incarnation_id
-        )
+        if (session is None or session.owner != row.owner
+                or session.incarnation_id != row.incarnation_id):
+            return "inactive"
+        return "archived" if session.archived is True else "active"
 
     def get(self, key: tuple[int, int, int | None]) -> TelegramBinding | None:
         sender, chat, topic = key
@@ -182,23 +182,31 @@ class SqlTelegramEnrollment:
             return None
         with self._sessions() as db:
             row = db.get(TelegramSessionLink, (self._bot, sender, chat, topic or 0))
-            if row is None or not self._current_link(db, row):
+            if row is None or self._link_state(db, row) != "active":
                 return None
             if self._owner_active is not None and not self._owner_active(row.owner):
                 return None
             return TelegramBinding(row.owner, row.session_id, row.incarnation_id, row.linked_at, row.link_id)
 
     def list_links(self, owner_proof: AdmittedSession) -> list[dict]:
+        return self.link_overview(owner_proof)["links"]
+
+    def link_overview(self, owner_proof: AdmittedSession) -> dict:
+        """Describe the existing routes without touching or re-enabling them."""
         with self._sessions() as db:
             session = self._owner_session(db, owner_proof)
             rows = db.query(TelegramSessionLink).filter(
                 TelegramSessionLink.bot_id == self._bot, TelegramSessionLink.owner == session.owner,
                 TelegramSessionLink.thread_key == 0, TelegramSessionLink.sender_id == TelegramSessionLink.chat_id,
             ).order_by(TelegramSessionLink.chat_id).all()
-            return [{
-                "chat_id": row.chat_id, "session_id": row.session_id, "incarnation_id": row.incarnation_id,
-                "link_id": row.link_id, "active": self._current_link(db, row),
-            } for row in rows]
+            links = []
+            for row in rows:
+                state = self._link_state(db, row)
+                links.append({
+                    "chat_id": row.chat_id, "session_id": row.session_id, "incarnation_id": row.incarnation_id,
+                    "link_id": row.link_id, "active": state == "active", "state": state,
+                })
+            return {"links": links, "pairing_allowed": session.archived is not True}
 
     def revoke(
         self, owner_proof: AdmittedSession, sender: int, *,

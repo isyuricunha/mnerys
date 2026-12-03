@@ -1227,7 +1227,7 @@ async def telegram_links(request: Request, response: Response, session_id: str) 
     admission, runtime = _telegram_browser_context(request, session_id, write=False)
     try:
         return {
-            "links": runtime.enrollment.list_links(admission),
+            **runtime.enrollment.link_overview(admission),
             "notes_reviews_enabled": runtime.notes_reviews is not None,
         }
     except TelegramEnrollmentDenied as exc:
