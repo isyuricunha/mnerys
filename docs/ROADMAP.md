@@ -912,8 +912,10 @@ from SQLite after restart and does not export running or pending-approval
 contents. The [opt-in connector](architecture/TELEGRAM_CLIENT.md) runs
 these loops only after schema, bot identity and transport checks; owner
 HTTP endpoints and the Web composer support same-origin enrollment
-and revocation, tested in the desktop and mobile browser. Progress
-edits, approvals, group links and live acceptance remain open. Keep turn and reply receipts at least as long as the
+and revocation, tested in the desktop and mobile browser. Active turns
+send Telegram's native typing indicator without exporting draft text
+or tool events. Streaming edits, approvals, group links and live
+acceptance remain open. Keep turn and reply receipts at least as long as the
 24-hour Telegram update window. The active-turn
 guard is in-process; a multi-worker deployment needs a shared session
 writer fence before enabling this connector.

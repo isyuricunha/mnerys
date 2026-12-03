@@ -52,6 +52,12 @@ class SqlTelegramReplyTargets:
 
     def ready_turn_ids(self, *, bot_id: int, limit: int = 8) -> list[str]:
         """Select only final (not awaiting approval) targets for this bot."""
+        return self._turn_ids(bot_id, ("completed", "failed", "cancelled", "interrupted"), limit)
+
+    def running_turn_ids(self, *, bot_id: int, limit: int = 8) -> list[str]:
+        return self._turn_ids(bot_id, ("running",), limit)
+
+    def _turn_ids(self, bot_id: int, states: tuple[str, ...], limit: int) -> list[str]:
         if type(limit) is not int or not 1 <= limit <= 32:
             raise ValueError("Invalid Telegram reply batch size")
         with self._sessions() as db:
@@ -60,7 +66,7 @@ class SqlTelegramReplyTargets:
             ).filter(
                 TelegramReplyTarget.bot_id == bot_id,
                 TelegramReplyTarget.delivery_status == "pending",
-                GatewayTurn.status.in_(("completed", "failed", "cancelled", "interrupted")),
+                GatewayTurn.status.in_(states),
             ).order_by(TelegramReplyTarget.message_date, TelegramReplyTarget.turn_id).limit(limit)
             return [row.turn_id for row in rows]
 

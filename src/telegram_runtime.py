@@ -18,6 +18,7 @@ from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryError, Telegram
 from src.telegram_enrollment import SqlTelegramEnrollment
 from src.telegram_poll import run_telegram_poll_cycle
 from src.telegram_poll_cursor import SqlTelegramPollCursor
+from src.telegram_progress import notify_telegram_progress
 from src.telegram_reply_delivery import SqlTelegramReplyDelivery
 from src.telegram_reply_target import SqlTelegramReplyTargets
 from src.telegram_reply_worker import run_telegram_reply_batch
@@ -67,6 +68,7 @@ class TelegramRuntime:
         tasks = [
             asyncio.create_task(self._poll_updates(), name="telegram-inbound"),
             asyncio.create_task(self._deliver_replies(), name="telegram-outbound"),
+            asyncio.create_task(self._show_progress(), name="telegram-progress"),
         ]
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -120,6 +122,25 @@ class TelegramRuntime:
             else:
                 backoff = 1
                 await asyncio.sleep(1)
+
+
+    async def _show_progress(self) -> None:
+        import time
+
+        while True:
+            try:
+                await asyncio.to_thread(
+                    notify_telegram_progress, api=self._api, bindings=self.enrollment,
+                    records=self._services.gateway_turn_records, targets=self._targets, now=int(time.time()),
+                )
+            except TelegramRateLimited as exc:
+                await asyncio.sleep(exc.retry_after)
+                continue
+            except Exception:
+                # Progress is ephemeral. Its failure must never stop the
+                # durable conversation or retry a visible message.
+                pass
+            await asyncio.sleep(4)
 
 
 def configured_telegram_runtime(

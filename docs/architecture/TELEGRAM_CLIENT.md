@@ -37,7 +37,8 @@ generation identifier, and revocation must specify the reviewed
 generation; it never takes over someone else's route.
 
 Linked messages become turns in the selected conversation. Only final
-assistant text goes back to Telegram; private profile configuration,
+assistant text goes back to Telegram. An active turn can show Telegram's
+ephemeral typing indicator without sending draft text. Private profile configuration,
 automatic tool approval and intermediate tool/approval outputs are not
 sent. A saved reply and certain historical context may be visible to any
 client the owner has deliberately linked to the same conversation.

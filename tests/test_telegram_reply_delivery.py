@@ -229,3 +229,34 @@ async def test_background_pass_resumes_only_ready_unsettled_replies(transport):
     with factory() as db:
         assert db.get(TelegramReplyTarget, ready_id).delivery_status == "unknown"
         assert db.get(TelegramReplyTarget, running_id).delivery_status == "sent"
+
+
+def test_native_typing_uses_only_active_verified_private_routes(transport):
+    from src.telegram_progress import notify_telegram_progress
+
+    factory, records = transport
+    active, bindings = _update(update_id=1)
+    completed, _ = _update(update_id=2)
+    awaiting, _ = _update(update_id=3)
+    active_id = _record(records, active, "private draft never sent", status="running")
+    _record(records, completed, "completed")
+    _record(records, awaiting, "approval content", status="awaiting_approval")
+    posts = []
+
+    def post(path, raw):
+        posts.append((path.rsplit("/", 1)[-1], json.loads(raw)))
+        return 200, b'{"ok":true,"result":true}'
+
+    api = TelegramBotApi(f"{BOT}:synthetic", transport=post)
+
+    def idle(links):
+        return notify_telegram_progress(
+            api=api, bindings=links, records=records, targets=SqlTelegramReplyTargets(factory), now=NOW,
+        )
+
+    assert idle(bindings) == 1
+    assert posts == [("sendChatAction", {"chat_id": CHAT, "action": "typing"})]
+    assert idle({}) == 0  # Revoked or unlinked.
+    records.finalize_turn(turn_id=active_id, owner="alice", status="completed")
+    assert idle(bindings) == 0
+    assert len(posts) == 1

@@ -206,6 +206,12 @@ class TelegramBotApi:
             payload["reply_parameters"] = {"message_id": _numeric_id(reply_to)}
         return self._message_receipt(self._request("sendMessage", payload), chat_id, thread_id)
 
+    def show_typing(self, chat_id: int) -> None:
+        if self._request("sendChatAction", {
+            "chat_id": _numeric_id(chat_id), "action": "typing",
+        }, result_type=bool) is not True:
+            raise TelegramDeliveryUnknown("Telegram did not confirm the typing indicator")
+
     def edit_text(self, receipt: TelegramMessageReceipt, text: str) -> TelegramMessageReceipt:
         if not isinstance(receipt, TelegramMessageReceipt) or receipt.bot_id != self.bot_id:
             raise ValueError("A message receipt from this Telegram bot is required")
