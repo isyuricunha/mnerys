@@ -28,8 +28,15 @@ checkout:
 uv tool install https://github.com/isyuricunha/mnerys/releases/download/vX.Y.Z/mnerys_cli-X.Y.Z-py3-none-any.whl
 ```
 
-Upgrade: run the same install command again after a new release; upgrades
-preserve profiles, stored tokens and server data.
+Upgrade by installing the newer wheel. For a client-only rollback, reinstall
+the previous trusted wheel without removing the local configuration directory.
+The CLI installer does not migrate server data. A local Linux/Python 3.11 drill
+built the v0.19.0 tag and a development wheel from source, upgraded and rolled
+back one installation, and verified that the old client continued the exact
+conversation created after upgrade. The saved profile and its token stayed
+unchanged. The drill used a loopback Gateway fixture, not published binaries,
+a production server, or a real model.
+
 Uninstall:
 
 ```bash
