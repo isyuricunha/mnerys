@@ -1054,6 +1054,19 @@ foundation.** Capability-level parity is required throughout M5; M6
 focuses on closing remaining UX and compatibility gaps rather than
 building parallel engines.
 
+**Web/CLI acceptance:** compare behavior under the same owner, session,
+Gateway state and permission. Similar button or command names alone
+do not establish parity. Do not give bearer tokens more authority just
+to make the two clients look the same.
+
+| Capability | Evidence and remaining scope |
+| --- | --- |
+| Setup checklist | Shared progress, skip/resume, a stale revision check, and restart verified. Full configuration and provider testing are still separate. |
+| Private Web reminders | Shared create/list/cancel and the same committed receipt. Web renders the notice; CLI can inspect its receipt metadata. Telegram delivery is not part of this proof. |
+| Saved conversations | CLI list/history use owner-scoped persisted Gateway data. Sharing a read path is not evidence of parity for editing, attachments, or recovery. |
+| Models, agent profiles, permissions and approvals | Discovery alone is not parity. Still verify selection, configuration and allowed/denied decisions through each applicable client. |
+| General workflows and resume | Existing Web scheduler functionality and CLI summaries are not the same lifecycle. The one-time reminder is the proven subset. |
+
 - Align Web, CLI, TUI and Telegram authentication, permissions, agent
   selection, model/account profiles, CWD, approval policy, YOLO state,
   tool status, streaming/replay, errors and session recovery.

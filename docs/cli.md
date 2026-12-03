@@ -142,6 +142,19 @@ use `finish` after reviewing them all or `restart` to clear their marks.
 does not edit your models, memory settings, permissions or Telegram
 links and does not run inference.
 
+## Saved conversations
+
+```bash
+mnerys sessions list
+mnerys sessions show SESSION_ID --limit 50 --offset 0
+mnerys chat --session SESSION_ID 'Continue this conversation.'
+```
+
+The list and history use the same account's persisted conversations.
+`show` reads a page of message text without calling a model. Use
+`--json` for the page metadata and avoid forwarding output that contains
+private conversation text.
+
 ## Workflow history
 
 ```bash

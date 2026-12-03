@@ -88,6 +88,13 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--idempotency-key", default=None)
     chat.add_argument("--json", action="store_true", help="structured output")
 
+    sessions = _common_parser(subparsers, "sessions", "list or read saved conversations")
+    sessions.add_argument("view", nargs="?", default="list", choices=("list", "show"))
+    sessions.add_argument("session_id", nargs="?", help="conversation ID for the show view")
+    sessions.add_argument("--limit", type=int, help="history page size, 1–500")
+    sessions.add_argument("--offset", type=int, help="history page offset")
+    sessions.add_argument("--json", action="store_true", help="structured output")
+
     agents = _common_parser(
         subparsers, "agents", "list authorized agents",
     )
@@ -211,6 +218,8 @@ def main(argv: list[str] | None = None) -> int:
             return commands.cmd_connect(args)
         if args.command == "chat":
             return commands.cmd_chat(args)
+        if args.command == "sessions":
+            return commands.cmd_sessions(args)
         if args.command == "agents":
             return commands._discover(args, "agents")
         if args.command == "models":

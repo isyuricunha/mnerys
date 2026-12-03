@@ -136,6 +136,32 @@ class GatewayClient:
         response = self._request("GET", "/api/v1/sessions")
         return (response.json() or {}).get("sessions", [])
 
+    def session_history(self, session_id: str, *, limit: int = 50, offset: int = 0) -> dict:
+        response = self._request(
+            "GET", "/api/v1/sessions/" + quote(session_id, safe=""),
+            params={"limit": limit, "offset": offset},
+        )
+        try:
+            payload = response.json()
+            if response.status_code != 200 or not isinstance(payload, dict):
+                raise ValueError
+            session, history = payload.get("session"), payload.get("history")
+            if not isinstance(session, dict) or session.get("id") != session_id or not isinstance(history, list):
+                raise ValueError
+            if not all(type(payload.get(key)) is int and payload[key] >= 0 for key in ("offset", "limit", "total")):
+                raise ValueError
+            if not all(type(payload.get(key)) is bool for key in ("has_more_before", "has_more_after")):
+                raise ValueError
+        except ValueError:
+            raise MnerysCliError("Gateway returned an invalid conversation history") from None
+        return {
+            "session": {key: session.get(key) for key in ("id", "name", "model", "mode")},
+            "history": [{"role": row["role"], "content": row["content"]} for row in history
+                        if isinstance(row, dict) and isinstance(row.get("role"), str)
+                        and isinstance(row.get("content"), str)],
+            **{key: payload[key] for key in ("offset", "limit", "total", "has_more_before", "has_more_after")},
+        }
+
     def create_session(
         self, *, name: str = "", endpoint_id: str | None = None,
         model: str | None = None,

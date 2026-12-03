@@ -172,6 +172,52 @@ def cmd_reasoning(args: argparse.Namespace) -> int:
 # onboarding — account progress, not a provider or permission test
 # ---------------------------------------------------------------------------
 
+def _terminal_text(value: str, *, multiline: bool = False) -> str:
+    return "".join(char for char in value if char.isprintable() or (multiline and char in "\n\t"))
+
+
+def cmd_sessions(args: argparse.Namespace) -> int:
+    if (args.view == "show") != (args.session_id is not None):
+        raise UsageError("Only 'mnerys sessions show' takes a conversation ID")
+    if args.session_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.session_id):
+        raise UsageError("Invalid conversation ID")
+    if args.view == "list" and (args.limit is not None or args.offset is not None):
+        raise UsageError("History pagination is only for 'sessions show'")
+    limit, offset = 50 if args.limit is None else args.limit, 0 if args.offset is None else args.offset
+    if not 1 <= limit <= 500 or offset < 0:
+        raise UsageError("History requires a limit from 1–500 and a nonnegative offset")
+    _require_profile(args)
+    with _client_for(args) as client:
+        if args.view == "show":
+            result = client.session_history(args.session_id, limit=limit, offset=offset)
+        else:
+            sessions = client.sessions()
+            if not isinstance(sessions, list):
+                raise MnerysCliError("Gateway returned an invalid conversation list")
+            result = {"sessions": [
+                {key: row.get(key) for key in ("id", "name", "model", "mode")}
+                for row in sessions if isinstance(row, dict) and isinstance(row.get("id"), str)
+            ]}
+    if args.json:
+        print(json.dumps(result, ensure_ascii=True, indent=2))
+        return 0
+    if args.view == "show":
+        entry = result["session"]
+        print(_terminal_text(str(entry.get("name") or entry.get("id"))))
+        for row in result["history"]:
+            role = _terminal_text(row["role"])
+            content = _terminal_text(row["content"], multiline=True)
+            print(f"{role}: {content}")
+        if result["has_more_after"]:
+            print(f"More history: use --offset {result['offset'] + result['limit']}.")
+    else:
+        for row in result["sessions"]:
+            print(_terminal_text(f"{row['id']}  {row.get('name') or ''}  {row.get('model') or ''}").rstrip())
+        if not result["sessions"]:
+            print("No saved conversations.")
+    return 0
+
+
 def cmd_onboarding(args: argparse.Namespace) -> int:
     if (args.action == "review") != (args.step is not None):
         raise UsageError("Only 'mnerys onboarding review' takes a checklist step")

@@ -323,3 +323,16 @@ def test_live_installed_cli_schedules_replays_and_cancels_private_reminder(live_
     cancelled = json.loads(_cli(live_env, "reminders", "cancel", created["id"], "--json").stdout)
     assert cancelled["status"] == "cancelled"
     assert add() == cancelled
+
+
+
+def test_live_installed_cli_lists_and_reads_existing_saved_conversation(live_env):
+    import json
+
+    result = json.loads(_cli(live_env, "sessions", "list", "--json").stdout)
+    assert "session-1" in {row["id"] for row in result["sessions"]}
+    page = json.loads(_cli(live_env, "sessions", "show", "session-1", "--limit", "5", "--json").stdout)
+    assert page["session"]["name"] == "Acceptance"
+    assert page["limit"] == 5
+    assert page["history"] == [{"role": "user", "content": "Saved conversation text."}]
+    assert "owner" not in page["session"]

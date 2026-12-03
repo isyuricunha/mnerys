@@ -179,6 +179,12 @@ with factory() as db:
     db.add(ScheduledTask(id="reminder", owner="alice", name="Example reminder", status="paused", schedule="once"))
     db.add(ScheduledTask(id="foreign", owner="bob", name="Hidden from Alice", status="paused", schedule="once"))
     db.flush()
+    if os.environ.get("FIXTURE_SEED_SESSION", "1") != "0":
+        db.add(DbSession(id="session-1", name="Acceptance", owner="alice", model="m1",
+                         endpoint_url="http://127.0.0.1:9/v1", incarnation_id="epoch-a"))
+        db.flush()
+        db.add(DbChatMessage(id="saved-message", session_id="session-1", role="user",
+                             content="Saved conversation text.", meta_data='{"internal": "fixture"}'))
     db.add(TaskRun(id="fixture-run", task_id="reminder", status="success"))
     db.add(NotificationLog(id="fixture-notice", owner="alice", task_id="reminder", task_name="Example reminder", status="success"))
     db.commit()

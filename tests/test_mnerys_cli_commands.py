@@ -259,3 +259,33 @@ def test_connect_verify_checks_v1_before_replacing_profile(
         assert "no inference run" in output.out
     else:
         assert resolve_endpoint(load_profiles(), "work") == ("https://original.invalid", "old-fixture")
+
+
+def test_cli_session_history_pages_and_keeps_internal_metadata_out(monkeypatch, capsys, tmp_path):
+    from mnerys_cli.cli import main
+
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        if request.url.path == "/api/v1/sessions":
+            return _ok_json({"sessions": [{"id": "session-1", "name": "Saved chat", "owner": "private"}]})
+        return _ok_json({
+            "session": {"id": "session-1", "name": "Saved chat", "model": "fixture", "cwd": "private"},
+            "history": [{"role": "user", "content": "Plain chat text", "metadata": {"private": True}}],
+            "limit": 10, "offset": 4, "total": 20, "has_more_before": True, "has_more_after": True,
+        })
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token, **kwargs: GatewayClient(
+        endpoint, token, transport=_transport(respond), **kwargs,
+    ))
+
+    assert main(["sessions", "--json"]) == 0
+    listed = json.loads(capsys.readouterr().out)["sessions"]
+    assert listed[0]["id"] == "session-1" and "owner" not in listed[0]
+    assert main(["sessions", "show", "session-1", "--limit", "10", "--offset", "4", "--json"]) == 0
+    page = json.loads(capsys.readouterr().out)
+    assert page["history"] == [{"role": "user", "content": "Plain chat text"}]
+    assert "cwd" not in page["session"] and page["has_more_after"] is True
+    assert requests[-1].method == "GET" and dict(requests[-1].url.params) == {"limit": "10", "offset": "4"}
