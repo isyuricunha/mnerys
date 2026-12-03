@@ -217,12 +217,12 @@ class AsyncGatewayClient:
         return GatewayClient._require_model_limits(response, session_id)
 
     async def reasoning(self) -> dict:
-        return (await self._request("GET", "/api/v1/reasoning")).json()
+        response = await self._request("GET", "/api/v1/reasoning")
+        return GatewayClient._require_reasoning_preference(response)
 
     async def set_reasoning(self, effort: str) -> dict:
-        return (await self._request(
-            "PUT", "/api/v1/reasoning", json_body={"effort": effort},
-        )).json()
+        response = await self._request("PUT", "/api/v1/reasoning", json_body={"effort": effort})
+        return GatewayClient._require_reasoning_preference(response, requested=effort)
 
     async def models(self) -> list[dict]:
         response = await self._request("GET", "/api/v1/models")

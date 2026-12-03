@@ -173,7 +173,7 @@ def cmd_reasoning(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
-        print("Reasoning effort: " + str(result.get("effort", "auto")))
+        print("Reasoning effort: " + result["effort"])
         print("Scope: account · Chat, Utility, Research · Web, CLI, TUI")
         print("Unsupported provider levels are omitted or mapped only when documented.")
     return 0

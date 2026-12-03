@@ -15,6 +15,8 @@ import httpx
 from mnerys_cli.errors import AuthError, MnerysCliError
 
 EVENTS_URL = "/api/v1/turns/{turn_id}/events"
+_ACCOUNT_REASONING_LEVELS = frozenset({"auto", "off", "low", "medium", "high", "max"})
+_ACCOUNT_REASONING_ALIASES = {"": "auto", "default": "auto", "none": "off", "xhigh": "max", "ultra": "max"}
 
 
 class GatewayClient:
@@ -620,15 +622,29 @@ class GatewayClient:
             summary["revision"] = revision
         return summary
 
+    @staticmethod
+    def _require_reasoning_preference(response: httpx.Response, *, requested: str | None = None) -> dict:
+        try:
+            result = response.json()
+        except ValueError:
+            raise MnerysCliError("Gateway returned an invalid reasoning preference") from None
+        effort = result.get("effort") if isinstance(result, dict) else None
+        if not isinstance(effort, str) or effort not in _ACCOUNT_REASONING_LEVELS:
+            raise MnerysCliError("Gateway returned an invalid reasoning preference")
+        if requested is not None:
+            normalized = requested.strip().lower()
+            if effort != _ACCOUNT_REASONING_ALIASES.get(normalized, normalized):
+                raise MnerysCliError("Gateway did not confirm the requested reasoning preference")
+        return result
+
     def reasoning(self) -> dict:
         """Read the account-global Chat/Utility/Research reasoning preference."""
-        return self._request("GET", "/api/v1/reasoning").json()
+        return self._require_reasoning_preference(self._request("GET", "/api/v1/reasoning"))
 
     def set_reasoning(self, effort: str) -> dict:
         """Change the same authenticated Gateway setting used by Web/TUI."""
-        return self._request(
-            "PUT", "/api/v1/reasoning", json_body={"effort": effort},
-        ).json()
+        response = self._request("PUT", "/api/v1/reasoning", json_body={"effort": effort})
+        return self._require_reasoning_preference(response, requested=effort)
 
     def models(self) -> list[dict]:
         response = self._request("GET", "/api/v1/models")
