@@ -57,12 +57,14 @@ def test_precached_helper_imports_offline_in_a_fresh_page_and_panels_stay_lazy()
           const helper = await import('/static/js/actionMenuOrder.js');
           const again = await import('./actionMenuOrder.js');
           const panels = await import(shell.panels);
+          const diagnostics = await import('/static/js/settings/providerHealth.js');
           const styles = await Promise.all(shell.styles.map(async (url) => {
             const response = await fetch(url);
             return response.ok && (response.headers.get('Content-Type') || '').includes('text/css');
           }));
           return {
             styles,
+            diagnosticsAvailable: typeof diagnostics.bindProviderHealth === 'function',
             sameModule: helper === again,
             unrelatedAssetRejected: await fetch('/static/js/unrelated-cache-fixture.js')
               .then(() => false, () => true),
@@ -73,6 +75,7 @@ def test_precached_helper_imports_offline_in_a_fresh_page_and_panels_stay_lazy()
         }, shell);
         assert.deepEqual(result.styles, shell.styles.map(() => true));
         assert.equal(result.sameModule, true);
+        assert.equal(result.diagnosticsAvailable, true);
         assert.equal(result.unrelatedAssetRejected, true);
         assert.deepEqual(result.order, ['Rename', 'Delete']);
         assert.ok(result.panels.includes('editor'));
