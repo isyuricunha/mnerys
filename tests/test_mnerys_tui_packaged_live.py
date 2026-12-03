@@ -27,35 +27,49 @@ import mnerys_cli
 assert Path(mnerys_cli.__file__).is_relative_to(Path(sys.prefix))
 
 
-async def wait_until(predicate):
-    async with asyncio.timeout(6):
-        while not predicate():
-            await asyncio.sleep(0.02)
+async def wait_until(predicate, phase):
+    try:
+        async with asyncio.timeout(6):
+            while not predicate():
+                await asyncio.sleep(0.02)
+    except TimeoutError:
+        raise AssertionError("Packaged TUI did not reach " + phase) from None
+
+
+def focused_chat(screen):
+    return isinstance(screen, ChatScreen) and any(widget.has_focus for widget in screen.query(ChatInput))
+
+
+def one_search_result(screen):
+    return any(len(view) == 1 for view in screen.query(ListView))
 
 
 async def main():
     async with AsyncGatewayClient(os.environ["MNERYS_ENDPOINT"], os.environ["MNERYS_TOKEN"]) as client:
         app = MnerysTui(client, os.environ["MNERYS_ENDPOINT"])
         async with app.run_test(size=(84, 24)) as pilot:
-            await wait_until(lambda: isinstance(app.screen, ChatScreen) and app.screen.query_one(ChatInput).has_focus)
+            await wait_until(lambda: focused_chat(app.screen), "focused conversation composer")
             original = app.screen
             assert original.session_id == "image-session"
             selector = original.query_one("#reasoning-choice", Select)
-            assert selector.value == "high"
+            await wait_until(lambda: selector.value == "high", "saved account reasoning")
             async with httpx.AsyncClient(base_url=os.environ["MNERYS_ENDPOINT"], trust_env=False,
                                          cookies={"odysseus_session": "owner-cookie"}) as web:
                 saved = await web.put("/api/v1/reasoning", json={"effort": "low"})
                 assert saved.status_code == 200 and saved.json()["effort"] == "low"
             await pilot.press("ctrl+r")
-            await wait_until(lambda: selector.value == "low" and not selector.disabled)
+            await wait_until(lambda: selector.value == "low" and not selector.disabled, "reasoning changed in Web")
             await pilot.press("ctrl+f", "tab", "space", "shift+tab", "s", "a", "v", "e", "d", "enter")
-            await wait_until(lambda: len(app.screen.query_one(ListView)) == 1)
+            await wait_until(lambda: one_search_result(app.screen), "single archived search result")
             await pilot.press("down", "enter")
-            await wait_until(lambda: isinstance(app.screen, ChatScreen) and app.screen.session_id == "session-1")
+            await wait_until(lambda: (
+                isinstance(app.screen, ChatScreen) and app.screen.session_id == "session-1"
+                and any(widget.disabled for widget in app.screen.query(ChatInput))
+            ), "read-only archived conversation")
             assert app.screen.query_one(ChatInput).disabled
             assert (await client.session_detail("session-1"))["session"]["archived"] is True
             await pilot.press("escape")
-            await wait_until(lambda: app.screen is original)
+            await wait_until(lambda: app.screen is original and focused_chat(original), "returned composer focus")
             assert original.query_one(ChatInput).has_focus
 
 
