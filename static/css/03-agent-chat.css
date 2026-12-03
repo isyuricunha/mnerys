@@ -2912,3 +2912,26 @@ details a:hover {
 }
 .telegram-link-dialog ul { padding-inline-start: 0; }
 .telegram-link-dialog a { display: inline-block; margin-block-end: 0.5rem; }
+
+.telegram-notes-review {
+  margin-top: 0.75rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border);
+}
+.telegram-notes-review summary { cursor: pointer; }
+.telegram-notes-review p { margin-block: 0.5rem; }
+.telegram-notes-review-controls:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.telegram-notes-review-controls :is(select, button) {
+  min-height: 2.5rem;
+  max-width: 100%;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  padding: 0.35rem 0.6rem;
+  font: inherit;
+}

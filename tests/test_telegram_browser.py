@@ -40,6 +40,16 @@ def test_link_telegram_dialog_on_desktop_and_mobile(database, monkeypatch):
         TelegramBotApi("42:synthetic", transport=lambda *_: pytest.fail("Browser test never calls Telegram")),
     )
     app.state.telegram_runtime = runtime
+    sent_reviews = []
+
+    async def record_review(admission, approval_id, *, chat_id, link_id):
+        sent_reviews.append({"session_id": admission.session_id, "approval_id": approval_id,
+                             "chat_id": chat_id, "link_id": link_id})
+
+    @app.get("/fixture/reviews")
+    def reviews():
+        return sent_reviews
+
     monkeypatch.setattr(gateway_api, "principal_for_chat_request", lambda _: Principal("alice", "browser"))
     asset = (ROOT / "static/index.html").read_text()
     dialog = asset.split('<dialog id="telegram-link-dialog"', 1)[1].split("</dialog>", 1)[0]
@@ -47,6 +57,7 @@ def test_link_telegram_dialog_on_desktop_and_mobile(database, monkeypatch):
     @app.post("/fixture/ready")
     def ready(mark_ready: bool = True):
         runtime.username = "fixture_mnerys_bot" if mark_ready else None
+        runtime.notes_reviews = SimpleNamespace(send_review=record_review) if mark_ready else None
         return {"ready": mark_ready}
 
     @app.post("/fixture/claim")
@@ -69,10 +80,14 @@ def test_link_telegram_dialog_on_desktop_and_mobile(database, monkeypatch):
         <body style="--fg:#eee;--bg:#151515;--border:#777">
         <button id="overflow-plus-btn">More tools</button>
         <button id="overflow-telegram-btn">Link Telegram</button>
+        <div id="fixture-notes-card">Synthetic Notes input stays on this page.</div>
         <dialog id="telegram-link-dialog" """ + dialog + """</dialog>
         <script type="module">
-          import {initTelegramLink} from '/static/js/telegramLink.js';
+          import {appendTelegramNotesReview, initTelegramLink} from '/static/js/telegramLink.js';
           initTelegramLink('', () => 'chat', document.getElementById('overflow-plus-btn'));
+          appendTelegramNotesReview(document.getElementById('fixture-notes-card'), {
+            apiBase:'', sessionId:'chat', approvalId:'a'.repeat(43), getSessionId:() => 'chat',
+          });
         </script></body></html>"""
 
     address = socket.socket()

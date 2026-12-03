@@ -245,7 +245,7 @@ test('actual application markup and chat submit handler dispatch notes review', 
   expect(initialized.disabledComposerButton).toBe(true);
   const card = page.locator('#chat-history .ask-user-card');
   await expect(card).toBeVisible();
-  await card.locator('.ask-user-option').first().click();
+  await card.locator('.ask-user-option').filter({hasText: 'Allow once'}).click();
 
   await expect.poll(async () => {
     const current = await (await request.get('/__fixture/state')).json();
@@ -259,7 +259,7 @@ test('actual application markup and chat submit handler dispatch notes review', 
   expect(observedApproval).toHaveLength(1);
   expect(observedApproval[0]).toMatchObject({
     gateway_profile: 'notes_v1',
-    decision: 'approve_task',
+    decision: 'allow_once',
   });
   expect(observedPosts).toEqual([200]);
   const after = await (await request.get('/__fixture/state')).json();

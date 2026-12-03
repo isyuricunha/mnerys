@@ -152,3 +152,95 @@ export function initTelegramLink(apiBase, getSessionId, returnFocus) {
     });
   });
 }
+
+// The review stays in Mnerys. Only the opaque one-use controls go to Telegram.
+export function appendTelegramNotesReview(card, { apiBase, sessionId, approvalId, getSessionId }) {
+  if (!card || typeof sessionId !== 'string' || !sessionId
+      || !/^[A-Za-z0-9_-]{43}$/.test(approvalId ?? '')) return;
+  const region = document.createElement('details');
+  region.className = 'telegram-notes-review';
+  const summary = document.createElement('summary');
+  summary.textContent = 'Review on Telegram';
+  const status = document.createElement('p');
+  status.setAttribute('role', 'status');
+  const destinations = document.createElement('select');
+  destinations.setAttribute('aria-label', 'Private Telegram chat');
+  const send = document.createElement('button');
+  send.type = 'button';
+  send.textContent = 'Send this exact review';
+  const controls = document.createElement('div');
+  controls.className = 'telegram-notes-review-controls';
+  controls.hidden = true;
+  controls.append(destinations, send);
+  region.append(summary, status, controls);
+  card.append(region);
+  const base = apiBase + '/api/v1/telegram';
+  const current = () => card.isConnected && getSessionId() === sessionId;
+  let rows = [], busy = false, sentOrUncertain = false;
+
+  region.addEventListener('toggle', async () => {
+    if (!region.open || busy || sentOrUncertain) return;
+    controls.hidden = true;
+    if (!current()) { status.textContent = 'Open this conversation to use its Telegram links.'; return; }
+    busy = true;
+    try {
+      status.textContent = 'Checking private Telegram links…';
+      const response = await fetch(base + '/links?session_id=' + encodeURIComponent(sessionId), {
+        cache: 'no-store', credentials: 'same-origin',
+      });
+      const data = response.ok ? await response.json() : {};
+      if (!current()) return;
+      if (!data.notes_reviews_enabled) { status.textContent = 'Telegram reviews are not enabled.'; return; }
+      rows = (Array.isArray(data.links) ? data.links : []).filter(row =>
+        row.active === true && row.session_id === sessionId && Number.isSafeInteger(row.chat_id)
+        && row.chat_id > 0 && /^[a-f0-9]{32}$/.test(row.link_id ?? '')
+      );
+      if (rows.length === 0) {
+        status.textContent = 'Link a private Telegram chat to this conversation first.';
+        return;
+      }
+      destinations.replaceChildren(new Option('Choose a Telegram chat', ''), ...rows.map(
+        row => new Option('Chat ' + String(row.chat_id), row.link_id)
+      ));
+      send.disabled = true;
+      status.textContent = 'Review the full Notes action above. Telegram will receive buttons only; the result stays in Mnerys.';
+      controls.hidden = false;
+    } catch {
+      status.textContent = 'Could not load Telegram destinations.';
+    } finally {
+      busy = false;
+    }
+  });
+
+  destinations.addEventListener('change', () => { send.disabled = busy || !destinations.value || sentOrUncertain; });
+  send.addEventListener('click', async () => {
+    const row = rows.find(item => item.link_id === destinations.value);
+    if (!row || !current() || busy || sentOrUncertain) return;
+    busy = send.disabled = destinations.disabled = true;
+    try {
+      const response = await fetch(base + '/notes-review', {
+        method: 'POST', cache: 'no-store', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          session_id: sessionId, approval_id: approvalId,
+          chat_id: row.chat_id, link_id: row.link_id,
+        }),
+      });
+      if (response.ok && (await response.json()).sent === true) {
+        sentOrUncertain = true;
+        status.textContent = 'Review sent. Choose Allow once or Deny in the selected private Telegram chat.';
+      } else if (response.status === 502) {
+        sentOrUncertain = true;
+        status.textContent = 'Telegram delivery was not confirmed. This card will not be sent again.';
+      } else {
+        status.textContent = 'This review could not be sent. Check that it is still pending.';
+      }
+    } catch {
+      sentOrUncertain = true;
+      status.textContent = 'Delivery could not be confirmed. This card will not be sent again.';
+    } finally {
+      busy = false;
+      send.disabled = destinations.disabled = sentOrUncertain;
+    }
+  });
+}

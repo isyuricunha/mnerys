@@ -6,7 +6,7 @@
 // ES6 module — IIFE removed
 
 import Storage from './storage.js';
-import { initTelegramLink } from './telegramLink.js?v=20261203telegram1';
+import { appendTelegramNotesReview, initTelegramLink } from './telegramLink.js?v=20261203telegram2';
 import { appendAgentProfileSelection, initAgentProfiles } from './agentProfiles.js?v=20261203profilememory2';
 import { tokenCount, sourceLabel, outputSliderSpec } from './contextLimitsPresentation.mjs';
 import uiModule from './ui.js?v=20260916largetoolscroll1';
@@ -281,7 +281,7 @@ import { invalidateSettings } from './appConfig.js';
       typeof sessionId !== 'string' || !sessionId.trim()
       || approval?.gateway_profile !== 'notes_v1'
       || typeof id !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(id)
-      || !['approve', 'approve_task', 'deny'].includes(decision)
+      || !['allow_once', 'approve', 'approve_task', 'deny'].includes(decision)
     ) {
       throw new TypeError('Invalid notes review submission');
     }
@@ -306,14 +306,14 @@ import { invalidateSettings } from './appConfig.js';
     ) {
       return chatRenderer.renderAskUserCard(payload, options);
     }
-    return chatRenderer.renderAskUserCard(payload, {
+    const card = chatRenderer.renderAskUserCard(payload, {
       ...options,
       onSubmit: (selection) => {
         const decision = String(selection?.decision || '').toLowerCase();
         if (
           selection?.kind !== 'tool_approval'
           || selection.approval_id !== payload.approval_id
-          || !['approve', 'approve_task', 'deny'].includes(decision)
+          || !['allow_once', 'approve', 'approve_task', 'deny'].includes(decision)
         ) return false;
         document.dispatchEvent(new CustomEvent('odysseus:tool-approval', {
           detail: {
@@ -325,6 +325,13 @@ import { invalidateSettings } from './appConfig.js';
         return true;
       },
     });
+    appendTelegramNotesReview(card, {
+      apiBase: API_BASE,
+      sessionId: payload.session_id,
+      approvalId: payload.approval_id,
+      getSessionId: () => sessionModule.getCurrentSessionId?.(),
+    });
+    return card;
   }
 
   // ── YOLO indicator (M5.3 increment 4): persistent, visible warning that

@@ -914,8 +914,11 @@ these loops only after schema, bot identity and transport checks; owner
 HTTP endpoints and the Web composer support same-origin enrollment
 and revocation, tested in the desktop and mobile browser. Active turns
 send Telegram's native typing indicator without exporting draft text
-or tool events. Streaming edits, approvals, group links and live
-acceptance remain open. Keep turn and reply receipts at least as long as the
+or tool events. A separately opted-in Notes review can be transferred
+from the browser to one private Telegram chat, then approved once or
+denied through the original durable Gateway fence. Notes contents and
+results stay in Mnerys. Broader approval surfaces, streaming edits,
+group links and live acceptance remain open. Keep turn and reply receipts at least as long as the
 24-hour Telegram update window. The active-turn
 guard is in-process; a multi-worker deployment needs a shared session
 writer fence before enabling this connector.

@@ -70,8 +70,10 @@ Gateway continuation for an exact allow-once or denial.
 This stays off unless both `MNERYS_TELEGRAM_NOTE_APPROVALS_ENABLED=1` and
 `MNERYS_M21_WEB_NATIVE_NOTES_ROUTING=1` are supplied. The existing native
 Notes decision fence and journal must already be installed. An
-authenticated owner sends an individually reviewed pending approval via
-the same-origin `POST /api/v1/telegram/notes-review` endpoint.
+authenticated owner expands **Review on Telegram** below the exact
+Notes action, selects one current link for that conversation, and sends
+the sealed review. The same-origin `POST /api/v1/telegram/notes-review`
+endpoint requires the original browser owner and pending approval.
 `Decision received` is only an acknowledgement of the click. The
 result stays in Mnerys; no Notes result or execution trace is sent back
 through Telegram. Connecting Telegram text does not enable approvals.
