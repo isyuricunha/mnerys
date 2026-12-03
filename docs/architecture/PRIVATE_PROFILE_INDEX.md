@@ -50,7 +50,20 @@ fixture. This is not acceptance against a live Hindsight installation.
    disabled consent, and local expiration. A missing local record must
    never become recallable again from a remote hit, and local success
    cannot be represented as confirmed remote deletion.
-4. Run a delete/restore/recall and restart test against a dedicated test
+4. For a version that supports caller-supplied async operation IDs, evaluate
+   the [retain replay contract](https://hindsight.ai/oss/1.2/developer/api/retain)
+   together with [bank-scoped operation status](https://hindsight.ai/oss/1.2/developer/api/operations).
+   Persist the opaque operation ID before the first send. After an uncertain
+   response or consent withdrawal, don't resend text just to discover whether
+   the job ran. A missing operation is not evidence of absence after the
+   server's operation retention window. Resolve outstanding retains before
+   confirming remote erasure so a late write cannot recreate the deleted
+   document. A `cancelled` status alone is not a fence: a processing
+   operation can still commit its current batch after cancellation.
+   Do not reconnect an old backup and replay external work by
+   default. This lifecycle is a design requirement, not a supported runtime
+   flow or an assertion about the installed Hindsight version.
+5. Run a delete/restore/recall and restart test against a dedicated test
    instance using only synthetic facts. Keep normal local recall
    available on outage, and verify that the owner's actual backup
    content can be restored without depending on the external index.
