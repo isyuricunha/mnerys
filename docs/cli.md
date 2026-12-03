@@ -222,7 +222,10 @@ mnerys approvals show APPROVAL_ID --session SESSION_ID
 
 The noninteractive CLI shows approval status and effects only. It does
 not print the raw action or allow a delegated token to approve it.
-Review the full action and decide in the signed-in Web conversation.
+Open **Approval history** from a saved turn in Web to see the same
+read-only history for the current conversation. Review the full action
+and decide only in the signed-in Web conversation, if it is still offered
+there. A history entry is not execution authority.
 
 ## Text and image attachments
 

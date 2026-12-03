@@ -212,6 +212,29 @@ _SCENARIO = textwrap.dedent("""
             assert web_turn.json() == {
                 "turn_id": originated_id, "status": "completed", "text": "Four, from the local Web fixture.",
             }
+            for review_id, review_turn, epoch in (
+                ("current-review", "saved-turn", "settings-epoch"),
+                ("retired-review", "retired-turn", "old-epoch"),
+            ):
+                records.record_approval(
+                    approval_id=review_id, owner=creds["username"], session_id="settings-fixture",
+                    incarnation_id=epoch, turn_id=review_turn, tool_name="manage_notes",
+                    operation_digest="native-private-digest", resource_identity=None, effective_authority=None,
+                    expires_at=datetime.now(timezone.utc) + timedelta(minutes=2),
+                )
+            reviews = remote.get("/api/v1/sessions/settings-fixture/approvals", headers={
+                "Authorization": "Bearer " + issued.json()["token"],
+            })
+            assert reviews.status_code == 200, (reviews.status_code, reviews.text)
+            assert [row["approval_id"] for row in reviews.json()["approvals"]] == ["current-review"]
+            view = http.get("/turns/saved-turn/approvals")
+            assert view.status_code == 200 and "current-review" in view.text
+            assert "retired-review" not in view.text and "native-private-digest" not in view.text
+            assert 'href="/turns/saved-turn/approvals"' in http.get("/turns/saved-turn").text
+            refused = remote.get("/turns/saved-turn/approvals", follow_redirects=False, headers={
+                "Authorization": "Bearer " + issued.json()["token"],
+            })
+            assert refused.status_code in (302, 401, 403) and "current-review" not in refused.text
         assert len(calls) == 1
         os.environ["MNERYS_M21_WEB_CORE_CUTOVER"] = "1"
         # The ordinary Web composer sends agent mode and no strict profile.

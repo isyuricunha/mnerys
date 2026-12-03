@@ -560,17 +560,17 @@ async def session_model_limits(session_id: str, request: Request, response: Resp
 @router.get("/sessions/{session_id}/approvals")
 async def session_approvals(session_id: str, request: Request, response: Response) -> dict:
     """Owner-scoped durable approval projections for one session."""
-    _admission, _session = _admit(request, session_id)
+    owner = _require_owner(request)
     records = _records_for(request)
     if records is None:
         raise HTTPException(status_code=503, detail="Durable approval records unavailable")
     try:
-        items = records.list_session_approvals(
-            owner=_require_owner(request), session_id=session_id,
-        )
-    except TurnRecordError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    response.headers["Cache-Control"] = "no-store"
+        items = records.list_current_session_approvals(owner=owner, session_id=session_id)
+    except TurnRecordError:
+        raise HTTPException(status_code=404, detail="Conversation not found") from None
+    if items is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    response.headers["Cache-Control"] = "private, no-store"
     return {"approvals": items}
 
 

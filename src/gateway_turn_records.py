@@ -649,6 +649,40 @@ class SqlTurnRecords:
                     "payload": json.loads(row.payload),
                 }
 
+    def list_current_session_approvals(
+        self, *, owner: str, session_id: str, incarnation_id: str | None = None, limit: int = 50,
+    ) -> list[dict] | None:
+        """Project bounded history for the exact current conversation without mutating it."""
+        from sqlalchemy import and_
+        from core.database import Session
+        from src.gateway_session_store import is_hidden_session_name
+
+        self._require_id_text("owner", owner)
+        self._require_id_text("session_id", session_id)
+        if type(limit) is not int or not 1 <= limit <= 200:
+            raise TurnRecordError("Invalid approval page limit")
+        approval = self.approval_model
+        with self.session_factory() as db:
+            query = db.query(Session.name, approval).select_from(Session).outerjoin(approval, and_(
+                approval.session_id == Session.id, approval.owner == Session.owner,
+                approval.incarnation_id == Session.incarnation_id,
+            )).filter(Session.id == session_id, Session.owner == owner, Session.incarnation_id != "")
+            if incarnation_id is not None:
+                query = query.filter(Session.incarnation_id == incarnation_id)
+            rows = query.order_by(approval.created_at.desc(), approval.approval_id.desc()).limit(limit).all()
+            if not rows or is_hidden_session_name(rows[0][0]) or (rows[0][0] or "").startswith("[CMP] "):
+                return None
+            now = _utcnow()
+            result = []
+            for _, row in rows:
+                if row is None:
+                    continue
+                item = self._approval_dict(row)
+                if row.status == "pending" and row.expires_at is not None and _as_utc_naive(row.expires_at) <= now:
+                    item["status"] = "expired"  # A read never settles or grants an approval.
+                result.append(item)
+        return result
+
     def list_session_approvals(
         self, *, owner: str, session_id: str, limit: int = 50,
     ) -> list[dict]:
