@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -48,7 +49,8 @@ from src.turn_service import TurnService
 def _principal(request):
     if request.headers.get("authorization") == "Bearer test-token":
         return Principal("alice", "bearer", frozenset({"chat"}))
-    return Principal(None, "browser", frozenset())
+    owner = {"owner-cookie": "alice", "other-cookie": "bob"}.get(request.cookies.get("odysseus_session"))
+    return Principal(owner, "browser", frozenset())
 
 
 gateway_api.principal_for_chat_request = _principal
@@ -139,6 +141,8 @@ class FakeComposer:
             deltas = [{"text": "Fixture image came through the CLI."}]
         if stuck:
             deltas = [{"text": "partial"}]
+        elif message == "wait-for-saved-view":
+            deltas = [{"text": "Olá, CLI! <em>literal</em>"}]
 
         async def frames():
             async def event(kind, payload):
@@ -150,6 +154,8 @@ class FakeComposer:
                     )
                 return TurnEvent(outcome.last_sequence, kind, payload)
 
+            if message == "wait-for-saved-view":
+                await asyncio.sleep(3.0)
             for delta in deltas:
                 yield await event("message.delta", delta)
                 if stuck:
@@ -246,6 +252,7 @@ app.state.tool_discovery = ["manage_notes"]
 app.state.gateway_turn_records = SqlTurnRecords(factory, GatewayTurn, GatewayTurnEvent, GatewayApproval)
 app.include_router(gateway_router)
 app.include_router(turn_view_router)
+app.mount("/static", StaticFiles(directory=Path(__file__).resolve().parents[2] / "static"), name="static")
 
 
 @app.get("/api/health")

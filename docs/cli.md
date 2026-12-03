@@ -225,6 +225,7 @@ that ID to check state or replay events without starting new inference:
 
 ```bash
 mnerys turns status TURN_ID
+mnerys turns watch TURN_ID --wait 120
 mnerys turns replay TURN_ID --after 0 --limit 100 --json
 mnerys turns link TURN_ID
 mnerys turns cancel TURN_ID --session SESSION_ID
@@ -239,9 +240,13 @@ turn and does not undo effects that might already have happened.
 contacting the server. Sign in to the same Mnerys account in a browser
 before following that URL. The page shows committed status and, when
 available, the saved completed reply as plain text. The URL does not grant
-access. Opening or reloading it does not start inference, accept a tool
-approval, or follow a live stream. Expired or removed sessions cannot be
-opened through it.
+access. Opening or reloading it does not start inference or accept a tool
+approval. Choose **Watch status** on the active Web page, or use
+`turns watch`, to check the same saved turn until it settles. Watching
+does not stream raw model deltas, and stopping or timing out in either
+client does not cancel the turn. Web waits for at most two minutes;
+CLI accepts 1–300 seconds and reports a timeout separately from a saved
+terminal state. Removed sessions cannot be opened through it.
 
 ## Workflow history
 

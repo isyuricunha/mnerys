@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import stat
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -265,6 +266,21 @@ def _turn_web_link(endpoint: str, turn_id: str) -> str:
     return endpoint.rstrip("/") + "/turns/" + turn_id
 
 
+def _watch_saved_turn(client: GatewayClient, turn_id: str, *, seconds: int) -> dict:
+    deadline = time.monotonic() + seconds
+    view = None
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 and view is not None:
+            return {**view, "timed_out": True}
+        view = client.saved_turn_view(turn_id, timeout=max(0.05, min(5.0, remaining)))
+        if view["status"] != "running":
+            return {**view, "timed_out": False}
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            time.sleep(min(2.0, remaining))
+
+
 def cmd_turns(args: argparse.Namespace) -> int:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.turn_id):
         raise UsageError("Invalid turn ID")
@@ -274,6 +290,11 @@ def cmd_turns(args: argparse.Namespace) -> int:
         raise UsageError("Cancellation requires the exact conversation ID with --session")
     if args.action != "replay" and (args.after is not None or args.limit is not None):
         raise UsageError("--after and --limit only apply to replay")
+    wait = getattr(args, "wait", None)
+    if args.action != "watch" and wait is not None:
+        raise UsageError("--wait only applies to watching a saved turn")
+    if wait is not None and not 1 <= wait <= 300:
+        raise UsageError("Use a watch duration from 1 to 300 seconds")
     after, limit = (args.after if args.after is not None else 0), (args.limit if args.limit is not None else 100)
     if not 0 <= after <= 10_000_000 or not 1 <= limit <= 500:
         raise UsageError("Use a valid replay cursor and a limit between 1 and 500")
@@ -282,7 +303,11 @@ def cmd_turns(args: argparse.Namespace) -> int:
         result = {"url": _turn_web_link(endpoint, args.turn_id)}
     else:
         with _client_for(args) as client:
-            if args.action == "replay":
+            if args.action == "watch":
+                if not args.json:
+                    print("Watching this saved turn (Ctrl-C stops watching only).", file=sys.stderr)
+                result = _watch_saved_turn(client, args.turn_id, seconds=wait or 120)
+            elif args.action == "replay":
                 result = client.replay_turn_page(args.turn_id, after=after, limit=limit)
             else:
                 if args.action == "cancel":
@@ -299,6 +324,12 @@ def cmd_turns(args: argparse.Namespace) -> int:
         print(json.dumps(result, ensure_ascii=True, indent=2))
     elif args.action == "link":
         print(result["url"])
+    elif args.action == "watch":
+        print(_terminal_text(f"Status: {result['status']}"))
+        if result["text"]:
+            print(_terminal_text(result["text"], multiline=True))
+        if result["timed_out"]:
+            print("Stopped watching. The turn was not cancelled.")
     elif args.action == "replay":
         for event in result["events"]:
             text = event["payload"].get("text") if event["kind"] in {"message.delta", "message.final"} else None

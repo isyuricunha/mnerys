@@ -42,10 +42,12 @@ class GatewayClient:
 
     def _request(
         self, method: str, path: str, *, json_body=None, params=None,
-        content: bytes | None = None, content_type: str | None = None,
+        content: bytes | None = None, content_type: str | None = None, timeout: float | None = None,
     ) -> httpx.Response:
         headers = self._headers()
         options: dict[str, Any] = {"json": json_body, "params": params}
+        if timeout is not None:
+            options["timeout"] = timeout
         if content_type:
             headers["Content-Type"] = content_type
             options["content"] = content
@@ -148,6 +150,24 @@ class GatewayClient:
         except ValueError:
             raise MnerysCliError("Gateway did not confirm the attachment") from None
         return identifier
+
+    def saved_turn_view(self, turn_id: str, *, timeout: float = 5) -> dict:
+        response = self._request("GET", "/api/v1/turns/" + quote(turn_id, safe="") + "/saved-view",
+                                 timeout=timeout)
+        try:
+            view = response.json()
+            states = {"running", "completed", "failed", "cancelled", "interrupted",
+                      "awaiting_approval", "approval_decided"}
+            if (
+                response.status_code != 200 or not isinstance(view, dict)
+                or view.get("turn_id") != turn_id or type(view.get("status")) is not str
+                or view["status"] not in states or "text" not in view
+                or (view["text"] is not None and (view["status"] != "completed" or not isinstance(view["text"], str)))
+            ):
+                raise ValueError
+        except ValueError:
+            raise MnerysCliError("Gateway did not confirm the saved turn status") from None
+        return {key: view[key] for key in ("turn_id", "status", "text")}
 
     def turn_snapshot(self, turn_id: str) -> dict:
         response = self._request("GET", f"/api/v1/turns/{turn_id}")

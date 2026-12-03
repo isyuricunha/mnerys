@@ -49,3 +49,13 @@ pre {
 .hint {
   font-size: .94rem;
 }
+
+button {
+  font: inherit;
+  padding: .4rem .8rem;
+}
+
+button:focus-visible {
+  outline: .15rem solid currentColor;
+  outline-offset: .2em;
+}

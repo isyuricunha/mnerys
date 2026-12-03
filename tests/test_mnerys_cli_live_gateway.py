@@ -52,7 +52,8 @@ def live_env(tmp_path_factory):
     venv = root / "venv"
     _run([sys.executable, "-m", "venv", str(venv)], root)
     bin_dir = venv / ("Scripts" if os.name == "nt" else "bin")
-    _run([str(bin_dir / "pip"), "install", str(wheels[0])], root)
+    wheel_python = bin_dir / ("python.exe" if os.name == "nt" else "python")
+    _run([uv, "pip", "install", "--python", str(wheel_python), str(wheels[0])], root)
     entry = bin_dir / ("mnerys" + (".exe" if os.name == "nt" else ""))
     assert entry.is_file()
 
@@ -584,3 +585,39 @@ def test_installed_cli_sends_only_selected_image_after_model_preflight(live_env,
     accepted = _cli(live_env, "chat", "Caption.", "--image", str(image), "--session", "image-session")
     assert "Fixture image came through the CLI." in accepted.stdout
     assert "private-filename" not in accepted.stdout + accepted.stderr
+
+
+def test_live_watch_is_read_only_and_reports_final_saved_response(live_env):
+    import json
+
+    import httpx
+
+    created = httpx.post(live_env["endpoint"] + "/api/v1/turns", headers={"Authorization": "Bearer test-token"},
+                         json={"session_id":"session-1", "message":"wait-for-saved-view"})
+    assert created.status_code == 201
+    turn = created.json()["turn_id"]
+    quick = json.loads(_cli(live_env, "turns", "watch", turn, "--wait", "1", "--json").stdout)
+    assert quick == {"turn_id": turn, "status": "running", "text": None, "timed_out": True}
+    terminal = json.loads(_cli(live_env, "turns", "watch", turn, "--wait", "8", "--json").stdout)
+    assert terminal == {"turn_id": turn, "status": "completed", "text": "Olá, CLI! <em>literal</em>", "timed_out": False}
+    forbidden = httpx.get(
+        live_env["endpoint"] + f"/api/v1/turns/{turn}/saved-view",
+        headers={"Cookie": "odysseus_session=other-cookie"},
+    )
+    assert forbidden.status_code == 404 and "literal" not in forbidden.text
+
+
+def test_real_browser_watches_same_saved_turn_without_mutations(live_env):
+    node = shutil.which("node")
+    if not node or not (REPO / "node_modules/playwright").is_dir():
+        pytest.skip("Playwright dependencies not installed")
+    result = subprocess.run(
+        [node, "--test", "tests/turnWatchBrowser.test.mjs"], cwd=REPO,
+        env={
+            **os.environ, **_profile_env(live_env["root"]),
+            "MNERYS_WATCH_BROWSER_FIXTURE": live_env["endpoint"],
+            "MNERYS_WATCH_CLI_FIXTURE": live_env["entry"],
+        },
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

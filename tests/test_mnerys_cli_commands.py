@@ -438,3 +438,33 @@ def test_turn_link_uses_only_profile_url_and_refuses_userinfo(monkeypatch, capsy
     assert main(["turns", "link", "fixture-turn"]) == 2
     out = capsys.readouterr()
     assert not out.out and "fixture-secret" not in out.err
+
+
+def test_watch_reads_exact_status_and_explicitly_reports_timeout(monkeypatch, capsys, tmp_path):
+    from mnerys_cli.cli import main
+
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    clock = [0.0]
+    monkeypatch.setattr(commands.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(commands.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    calls = []
+    states = ["running", "completed"]
+
+    def respond(request):
+        calls.append((request.method, request.url.path))
+        assert request.extensions["timeout"]["read"] <= 5.0
+        status = states.pop(0)
+        return _ok_json({"turn_id": "named-turn", "status": status, "text": "Saved." if status == "completed" else None})
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token: GatewayClient(
+        endpoint, token, transport=_transport(respond),
+    ))
+    assert main(["turns", "watch", "named-turn", "--wait", "9", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "turn_id": "named-turn", "status": "completed", "text": "Saved.", "timed_out": False,
+    }
+    states.append("running")
+    assert main(["turns", "watch", "named-turn", "--wait", "1", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["timed_out"] is True
+    assert calls == [("GET", "/api/v1/turns/named-turn/saved-view")] * 3

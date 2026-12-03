@@ -23,16 +23,7 @@ _STATUS = {
 }
 
 
-@router.get("/turns/{turn_id}", response_class=HTMLResponse)
-def turn_view(request: Request, turn_id: str) -> HTMLResponse:
-    """Read the exact saved result; never start, resume, or approve work."""
-    auth = getattr(request.app.state, "auth_manager", None)
-    lookup = getattr(auth, "get_username_for_token", None)
-    owner = None
-    if callable(lookup) and not is_delegated_credential(request):
-        owner = lookup(request.cookies.get(SESSION_COOKIE))
-    if not owner:
-        raise HTTPException(401, "Sign in to view this turn")
+def read_saved_turn(request: Request, turn_id: str, owner: str) -> dict:
     if not _TURN_ID.fullmatch(turn_id):
         raise HTTPException(404, "Turn not found")
     records = getattr(request.app.state, "gateway_turn_records", None)
@@ -43,15 +34,31 @@ def turn_view(request: Request, turn_id: str) -> HTMLResponse:
     if view is None:
         raise HTTPException(404, "Turn not found")
 
+    return {"turn_id": turn_id, "status": view["status"], "text": view["text"]}
+
+
+@router.get("/turns/{turn_id}", response_class=HTMLResponse)
+def turn_view(request: Request, turn_id: str) -> HTMLResponse:
+    """Read the exact saved result; never start, resume, or approve work."""
+    auth = getattr(request.app.state, "auth_manager", None)
+    lookup = getattr(auth, "get_username_for_token", None)
+    owner = None
+    if callable(lookup) and not is_delegated_credential(request):
+        owner = lookup(request.cookies.get(SESSION_COOKIE))
+    if not owner:
+        raise HTTPException(401, "Sign in to view this turn")
+    view = read_saved_turn(request, turn_id, owner)
     status = _STATUS.get(view["status"], "Unavailable")
     text = view["text"]
     result = (
-        f'<section aria-labelledby="answer"><h2 id="answer">Saved response</h2>'
-        f'<pre dir="auto">{escape(text)}</pre></section>'
-        if text else '<p>No completed response is available for this turn.</p>'
+        f'<section id="saved-turn-answer" aria-labelledby="answer"{" hidden" if not text else ""}>'
+        f'<h2 id="answer">Saved response</h2><pre dir="auto">{escape(text or "")}</pre></section>'
     )
     home = escape(with_asgi_root_path(request.scope, "/"), quote=True)
     css = escape(with_asgi_root_path(request.scope, "/static/css/turn-view.css"), quote=True)
+    script = escape(with_asgi_root_path(request.scope, "/static/js/turnView.js"), quote=True)
+    watch_url = escape(with_asgi_root_path(request.scope, f"/api/v1/turns/{turn_id}/saved-view"), quote=True)
+    can_watch = view["status"] == "running"
     return HTMLResponse(
         f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -59,14 +66,17 @@ def turn_view(request: Request, turn_id: str) -> HTMLResponse:
 <meta name="robots" content="noindex,nofollow">
 <title>Saved turn · Mnerys</title>
 <link rel="stylesheet" href="{css}">
-</head><body><main>
+</head><body><main data-turn-id="{turn_id}" data-status-url="{watch_url}">
 <a href="{home}">Back to Mnerys</a>
 <h1>Saved turn</h1>
-<p><strong>{status}</strong> · <span>Read only</span></p>
+<p><strong id="saved-turn-status" aria-live="polite">{status}</strong> · <span>Read only</span></p>
 <p class="turn-id"><span>Turn ID:</span> <code>{turn_id}</code></p>
 {result}
+<p id="saved-turn-empty"{" hidden" if text else ""}>No completed response is available for this turn.</p>
+<button id="saved-turn-watch" type="button" hidden>Watch status</button>
+<p id="saved-turn-watch-detail" class="hint" role="status"></p>
 <p class="hint">Reload to check the saved status. Viewing this page does not run the model.</p>
-</main></body></html>""",
+</main>{f'<script src="{script}" defer></script>' if can_watch else ''}</body></html>""",
         headers={
             "Cache-Control": "private, no-store",
             "Referrer-Policy": "no-referrer",
