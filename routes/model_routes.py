@@ -2981,12 +2981,9 @@ def setup_model_routes(model_discovery):
     def _clear_user_prefs_for_endpoint(ep_id: str) -> int:
         """Clear per-user endpoint selections and fallback chains."""
         try:
-            from routes.prefs_routes import _load as _load_prefs, _save as _save_prefs
-            all_prefs = _load_prefs()
-            cleared_users = _clear_user_pref_endpoint_refs(all_prefs, ep_id)
-            if cleared_users:
-                _save_prefs(all_prefs)
-            return cleared_users
+            from routes.prefs_routes import mutate_raw_preferences
+
+            return mutate_raw_preferences(lambda snapshot: _clear_user_pref_endpoint_refs(snapshot, ep_id))
         except Exception as e:
             logger.warning("Failed to clear user prefs for endpoint %s: %s", ep_id, e)
             return 0

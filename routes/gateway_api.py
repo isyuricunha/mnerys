@@ -10,6 +10,8 @@ turn records. Capability discovery never grants execution rights.
 
 import json
 import logging
+from collections.abc import Mapping
+from math import isfinite
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -19,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from routes.gateway_principal import principal_for_chat_request
 from src.agent_profiles import PROFILE_ID_PATTERN, public_profile
+from src.onboarding_progress import STEPS, OnboardingAction, OnboardingConflict, OnboardingStep
 from src.gateway_agent_profile_context import load_admitted_profile_context
 from src.gateway_admission import (
     AdmissionDenied, GatewayAdmission, SessionOwnership,
@@ -685,6 +688,63 @@ async def put_reasoning_preference(body: ReasoningPreferenceBody, request: Reque
     _save_for_user(owner, prefs)
     return {"effort": effort, "choices": list(CHOICES),
             "scope": "account", "roles": ["chat", "utility", "research"]}
+
+
+
+class OnboardingPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    action: OnboardingAction
+    revision: int = Field(ge=0, le=(1 << 53) - 1)
+    step: OnboardingStep | None = None
+
+
+def _onboarding_account(request: Request, *, write: bool) -> tuple[str, float]:
+    principal = principal_for_chat_request(request)
+    if not principal.owner_id or principal.credential_kind not in {"browser", "bearer"}:
+        raise HTTPException(401, "Onboarding requires an authenticated account")
+    if write and principal.credential_kind == "browser" and (
+        request.headers.get("origin") != str(request.base_url).rstrip("/")
+        or request.headers.get("sec-fetch-site") not in (None, "same-origin")
+    ):
+        raise HTTPException(403, "Onboarding requires a same-origin browser request")
+    users = getattr(getattr(request.app.state, "auth_manager", None), "users", None)
+    active = users.get(principal.owner_id) if isinstance(users, Mapping) else None
+    created = active.get("created") if isinstance(active, Mapping) else None
+    if active is None:
+        raise HTTPException(401, "Onboarding requires an active account")
+    if type(created) not in (int, float) or not isfinite(created) or created <= 0:
+        raise HTTPException(503, "Onboarding account lifetime is unavailable")
+    return principal.owner_id, created
+
+
+@router.get("/onboarding")
+def get_onboarding(request: Request, response: Response) -> dict:
+    from routes.prefs_routes import read_onboarding_for_owner
+
+    owner, created = _onboarding_account(request, write=False)
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        progress = read_onboarding_for_owner(owner, created)
+    except (OSError, ValueError):
+        raise HTTPException(503, "Onboarding progress is unavailable") from None
+    return {**progress.to_storage(), "steps": STEPS}
+
+
+@router.patch("/onboarding")
+def patch_onboarding(body: OnboardingPatch, request: Request, response: Response) -> dict:
+    from routes.prefs_routes import update_onboarding_for_owner
+
+    owner, created = _onboarding_account(request, write=True)
+    if (body.action == "review") != (body.step is not None):
+        raise HTTPException(422, "Only review requires a checklist step")
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        progress = update_onboarding_for_owner(owner, created, **body.model_dump())
+    except OnboardingConflict as exc:
+        raise HTTPException(409, str(exc)) from None
+    except (OSError, ValueError):
+        raise HTTPException(503, "Onboarding progress is unavailable") from None
+    return {**progress.to_storage(), "steps": STEPS}
 
 
 @router.get("/models")
