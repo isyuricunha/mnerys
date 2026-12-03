@@ -52,8 +52,11 @@ A local Linux AMD64 rehearsal installed the same source-built lightweight
 wheel in fresh CPython 3.12 and 3.13 environments. Both clients authenticated
 to the same native Gateway and read the exact conversation shown in its
 signed-in Web export; only one call reached the local fixture provider.
-This is remote-client evidence, not native server compatibility on these
-Python versions or a test of the Textual extra on them.
+Separate fresh installs of the Textual extra on both interpreters opened
+a saved conversation and read the latest Web reasoning preference using
+a headless terminal driver. This is remote-client evidence, not native
+server compatibility on these Python versions, published artifacts, or
+certification across different terminal applications.
 
 ## Native server
 
