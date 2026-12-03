@@ -11,7 +11,7 @@ from src.gateway_admission import AdmissionDenied
 from src.gateway_text_launch import GatewaySessionBusy
 from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryError
 from src.telegram_enrollment import SqlTelegramEnrollment, TelegramEnrollmentDenied
-from src.telegram_gateway import start_linked_telegram_text
+from src.telegram_gateway import start_linked_telegram_document, start_linked_telegram_text
 from src.telegram_ingress import TelegramInbound, TelegramIngressDenied, accept_polled_update, read_polled_pairing_claim
 from src.telegram_poll_cursor import SqlTelegramPollCursor
 
@@ -61,6 +61,11 @@ async def run_telegram_poll_cycle(
                     started = start_linked_telegram_text(
                         services, update, bot_id=api.bot_id, bindings=enrollment,
                         load_session=load_session, now=int(clock()),
+                    )
+                    launched += 0 if started.get("replayed") else 1
+                elif update is not None and update.kind == "document":
+                    started = await start_linked_telegram_document(
+                        services, update, api=api, bindings=enrollment, load_session=load_session, clock=clock,
                     )
                     launched += 0 if started.get("replayed") else 1
                 elif update is not None and update.kind == "callback" and on_approval_callback is not None:

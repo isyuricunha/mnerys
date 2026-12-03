@@ -187,7 +187,8 @@ def test_empty_poll_without_cursor_does_not_send_an_offset():
     assert TelegramBotApi(TOKEN, transport=poll).get_updates(next_offset=None) == ()
 
 
-def test_bounded_telegram_file_download_uses_only_the_fixed_native_path():
+@pytest.mark.parametrize("file_path", ["documents/file_1.txt", "another/nested/path.txt", "plain.txt"])
+def test_bounded_telegram_file_download_uses_only_the_fixed_native_path(file_path):
     from src.telegram_ingress import TelegramTextDocument
 
     content = "Small synthetic attachment 🐈".encode("utf-8")
@@ -196,7 +197,7 @@ def test_bounded_telegram_file_download_uses_only_the_fixed_native_path():
     def info(path, body):
         assert path == f"/bot{TOKEN}/getFile" and json.loads(body) == {"file_id": "opaque"}
         return _body({"ok": True, "result": {"file_unique_id": "same", "file_size": len(content),
-                                            "file_path": "documents/file_1.txt"}})
+                                            "file_path": file_path}})
 
     def download(path, limit):
         seen.append((path, limit))
@@ -204,7 +205,7 @@ def test_bounded_telegram_file_download_uses_only_the_fixed_native_path():
 
     api = TelegramBotApi(TOKEN, transport=info, download_transport=download)
     assert api.fetch_text_document(TelegramTextDocument("opaque", "same", len(content), ".txt")) == content
-    assert seen == [(f"/file/bot{TOKEN}/documents/file_1.txt", len(content))]
+    assert seen == [(f"/file/bot{TOKEN}/{file_path}", len(content))]
 
 
 @pytest.mark.parametrize("change", [
@@ -241,3 +242,40 @@ def test_telegram_file_bytes_are_not_trusted_from_a_mime_label(content):
     )
     with pytest.raises(TelegramDocumentRejected):
         api.fetch_text_document(TelegramTextDocument("opaque", "same", 4, ".txt"))
+
+
+def test_native_download_caps_success_and_closes_the_connection(monkeypatch):
+    from src import telegram_bot_api as bot
+
+    class Reply:
+        status = 200
+
+        def getheader(self, _name, default):
+            return default
+
+        def read1(self, size):
+            assert size == 5
+            return b"x" * size
+
+    class Connection:
+        closed = False
+
+        def request(self, method, path, body, _headers):
+            assert (method, path, body) == ("GET", f"/file/bot{TOKEN}/fixture.txt", None)
+
+        def getresponse(self):
+            return Reply()
+
+        def close(self):
+            self.closed = True
+
+    connection = Connection()
+
+    def connect(host, **_kwargs):
+        assert host == "api.telegram.org"
+        return connection
+
+    monkeypatch.setattr(bot, "HTTPSConnection", connect)
+    with pytest.raises(bot.TelegramDocumentRejected):
+        bot._download_https(f"/file/bot{TOKEN}/fixture.txt", 4)
+    assert connection.closed

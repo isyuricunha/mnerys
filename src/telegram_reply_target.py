@@ -22,7 +22,7 @@ class SavedTelegramTarget:
 def project_telegram_reply_target(update: TelegramInbound, turn_id: str):
     """Return a DB-only projection for a verified private Telegram turn."""
     require_telegram_inbound(update)
-    if update.kind != "text" or update.sender_id != update.chat_id or update.thread_id is not None or not update.binding.link_id:
+    if update.kind not in {"text", "document"} or update.sender_id != update.chat_id or update.thread_id is not None or not update.binding.link_id:
         raise ValueError("A verified private Telegram text route is required")
 
     def project(db):

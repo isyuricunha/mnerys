@@ -1,16 +1,22 @@
 """Admit a verified Telegram text update into the same Gateway as Web/CLI.
 
 No outbound transport, webhook registration, or callback execution is
-enabled here. The Telegram link grants only delegated text admission.
+enabled here. The Telegram link grants only delegated text and read-only text attachment admission.
 """
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Mapping
 from typing import Any
 import uuid
 
 from src.gateway_admission import AdmissionDenied, GatewayAdmission, Principal, SessionOwnership
-from src.gateway_text_launch import start_admitted_text_turn
+from src.gateway_text_launch import (
+    read_exact_transport_replay, require_idle_transport_session, start_admitted_text_turn,
+)
+from src.telegram_bot_api import (
+    TelegramBotApi, TelegramDeliveryRejected, TelegramDeliveryUnknown, TelegramDocumentRejected, TelegramRateLimited,
+)
 from src.telegram_ingress import TelegramBinding, TelegramBindingLookup, TelegramInbound, require_telegram_inbound
 from src.telegram_reply_target import project_telegram_reply_target
 
@@ -36,11 +42,11 @@ def current_private_delivery_route(
     return current
 
 
-def current_private_text_binding(
+def current_private_input_binding(
     update: TelegramInbound, *, bot_id: int, bindings: TelegramBindingLookup, now: int,
 ) -> TelegramBinding:
     require_telegram_inbound(update)
-    if update.bot_id != bot_id or update.kind != "text":
+    if update.bot_id != bot_id or update.kind not in {"text", "document"}:
         raise AdmissionDenied(403, "Telegram update is not eligible for text delivery")
     if update.chat_id != update.sender_id or update.thread_id is not None:
         raise AdmissionDenied(403, "Only verified private Telegram links can start text turns")
@@ -84,11 +90,11 @@ def require_telegram_chat_limits(services: Any, owner: str, session: Any) -> dic
         raise AdmissionDenied(exc.status_code, "The linked account cannot use this model or has reached its limit") from None
 
 
-def start_linked_telegram_text(
+def _prepare_linked_turn(
     services: Any, update: TelegramInbound, *, bot_id: int, bindings: TelegramBindingLookup,
     load_session: Callable[[str], Any], now: int,
-) -> dict:
-    current = current_private_text_binding(update, bot_id=bot_id, bindings=bindings, now=now)
+):
+    current = current_private_input_binding(update, bot_id=bot_id, bindings=bindings, now=now)
     try:
         session = load_session(current.session_id)
     except KeyError:
@@ -104,11 +110,90 @@ def start_linked_telegram_text(
         Principal(current.owner_id, "telegram", frozenset({"chat"})),
         current.session_id, lambda _: SessionOwnership(owner_id=session.owner),
     )
+    return admission, session
+
+
+def _start_prepared_linked_turn(services, update, admission, session, *, attachment_ids=()):
     # Stable across retries and owner changes so an already handled update
     # can't run as a new owner's prompt. A foreign duplicate reveals nothing.
     key, turn_id = telegram_turn_key(update)
     return start_admitted_text_turn(
         services, admission, session, update.content, mode="chat",
         idempotency_key=key, replay_turn_id=turn_id,
-        project_new=project_telegram_reply_target(update, turn_id),
+        project_new=project_telegram_reply_target(update, turn_id), attachment_ids=attachment_ids,
     )
+
+
+def start_linked_telegram_text(
+    services: Any, update: TelegramInbound, *, bot_id: int, bindings: TelegramBindingLookup,
+    load_session: Callable[[str], Any], now: int,
+) -> dict:
+    require_telegram_inbound(update)
+    if update.kind != "text":
+        raise AdmissionDenied(403, "Telegram update is not eligible for text delivery")
+    admission, session = _prepare_linked_turn(
+        services, update, bot_id=bot_id, bindings=bindings, load_session=load_session, now=now,
+    )
+    return _start_prepared_linked_turn(services, update, admission, session)
+
+
+def _store_owned_text_document(services, *, owner: str, bot_id: int, actor: int, suffix: str, payload: bytes) -> str:
+    from io import BytesIO
+    from fastapi import HTTPException
+    from starlette.datastructures import Headers, UploadFile
+
+    handler = getattr(getattr(services, "chat_handler", None), "upload_handler", None)
+    if not callable(getattr(handler, "save_upload", None)) or not callable(getattr(handler, "resolve_upload", None)):
+        raise AdmissionDenied(503, "The owner upload service is unavailable")
+    mime = "text/markdown" if suffix == ".md" else "text/plain"
+    with BytesIO(payload) as source:
+        uploaded = UploadFile(source, filename="telegram-attachment" + suffix, headers=Headers({"content-type": mime}))
+        try:
+            accepted = handler.save_upload(uploaded, f"telegram:{bot_id}:{actor}", owner=owner)
+        except HTTPException as exc:
+            status = 503 if exc.status_code == 429 else 422
+            raise AdmissionDenied(status, "The text document did not pass owner upload checks") from None
+    attachment_id = accepted.get("id") if isinstance(accepted, dict) else None
+    meta = handler.resolve_upload(attachment_id, owner=owner) if isinstance(attachment_id, str) else None
+    if not isinstance(meta, dict) or meta.get("owner") != owner:
+        raise AdmissionDenied(409, "Text upload ownership could not be confirmed")
+    return attachment_id
+
+
+async def start_linked_telegram_document(
+    services: Any, update: TelegramInbound, *, api: TelegramBotApi, bindings: TelegramBindingLookup,
+    load_session: Callable[[str], Any], clock: Callable[[], float],
+) -> dict:
+    require_telegram_inbound(update)
+    if update.kind != "document" or update.document is None:
+        raise AdmissionDenied(403, "Only a verified Telegram text document is accepted")
+    admission, session = _prepare_linked_turn(
+        services, update, bot_id=api.bot_id, bindings=bindings, load_session=load_session, now=int(clock()),
+    )
+    if getattr(services, "text_persistence", None) is None or getattr(services, "gateway_turn_records", None) is None:
+        raise AdmissionDenied(503, "Telegram documents require the persisted Gateway")
+    key, turn_id = telegram_turn_key(update)
+    previous = read_exact_transport_replay(
+        services.gateway_turn_records, owner=admission.principal.owner_id, session_id=session.id,
+        incarnation_id=session.incarnation_id, turn_id=turn_id, idempotency_key=key,
+    )
+    if previous is not None:
+        return previous
+    require_idle_transport_session(session.id)
+    try:
+        payload = await asyncio.to_thread(api.fetch_text_document, update.document)
+    except TelegramRateLimited:
+        raise
+    except (TelegramDocumentRejected, TelegramDeliveryRejected):
+        raise AdmissionDenied(422, "Telegram did not provide an eligible text document") from None
+    except TelegramDeliveryUnknown:
+        raise AdmissionDenied(503, "Telegram text download is temporarily unavailable") from None
+    current = current_private_input_binding(update, bot_id=api.bot_id, bindings=bindings, now=int(clock()))
+    attachment_id = await asyncio.to_thread(
+        _store_owned_text_document, services, owner=current.owner_id, bot_id=api.bot_id,
+        actor=update.sender_id, suffix=update.document.suffix, payload=payload,
+    )
+    admission, session = _prepare_linked_turn(
+        services, update, bot_id=api.bot_id, bindings=bindings, load_session=load_session, now=int(clock()),
+    )
+    return _start_prepared_linked_turn(services, update, admission, session, attachment_ids=(attachment_id,))

@@ -52,8 +52,20 @@ provider's deadline before it becomes eligible again.
 
 The connector's private text round-trip, restart and shared Gateway
 history were verified against disposable SQLite and PostgreSQL 17 with a
-synthetic Bot API transport. A live bot and approvals on Telegram remain
-separate acceptance steps.
+synthetic Bot API transport. A live bot remains a separate acceptance step.
+
+## Text attachments
+
+A linked private chat can send a UTF-8 `.txt` or `.md` document of up to
+32 KiB with its prompt in the caption. If there is no caption, Mnerys
+uses a generic request to summarize. The connector downloads bytes
+through the native [getFile](https://core.telegram.org/bots/api#getfile)
+API after checking the live link, owner, model limits and update record.
+The same owner-scoped upload mechanism as Web stores the file. The model
+receives the document as untrusted context with tools disabled; history
+keeps the caption and attachment reference, not a copy of its raw bytes.
+The final answer can quote or summarize the file. Images, voice, PDFs and
+other file formats are not supported by this Telegram path.
 
 ## Optional exact Notes review controls
 

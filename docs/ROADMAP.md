@@ -917,8 +917,11 @@ send Telegram's native typing indicator without exporting draft text
 or tool events. A separately opted-in Notes review can be transferred
 from the browser to one private Telegram chat, then approved once or
 denied through the original durable Gateway fence. Notes contents and
-results stay in Mnerys. Broader approval surfaces, streaming edits,
-group links and live acceptance remain open. Keep turn and reply receipts at least as long as the
+results stay in Mnerys. Linked private chats now accept bounded UTF-8
+`.txt`/`.md` documents as owner-scoped attachments with tools disabled.
+The synthetic Bot API round trip used the real upload pipeline and both
+SQLite and PostgreSQL 17. Broader approval surfaces, other file formats,
+voice, streaming edits, group links and live acceptance remain open. Keep turn and reply receipts at least as long as the
 24-hour Telegram update window. The active-turn
 guard is in-process; a multi-worker deployment needs a shared session
 writer fence before enabling this connector.

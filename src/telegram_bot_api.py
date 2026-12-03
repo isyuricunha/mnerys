@@ -113,6 +113,8 @@ def _request_https(
                 return reply.status, bytes(buffer)
             buffer.extend(part)
             if len(buffer) > limit:
+                if method == "GET" and reply.status == 200:
+                    raise TelegramDocumentRejected("Telegram returned an oversized text document")
                 raise TelegramDeliveryUnknown("Telegram returned an oversized response")
     except (HTTPException, OSError):
         raise TelegramDeliveryUnknown("Telegram delivery could not be confirmed") from None
@@ -149,6 +151,8 @@ class TelegramBotApi:
             else:
                 status, raw = self._transport(path, body)
             if len(raw) > _RESPONSE_LIMIT:
+                if method == "GET" and reply.status == 200:
+                    raise TelegramDocumentRejected("Telegram returned an oversized text document")
                 raise TelegramDeliveryUnknown("Telegram returned an oversized response")
             result = json.loads(raw)
         except (ValueError, RecursionError, HTTPException, OSError):
@@ -224,8 +228,8 @@ class TelegramBotApi:
             result.get("file_unique_id") != document.unique_id
             or (returned_size is not None and (type(returned_size) is not int or returned_size != document.size))
             or not isinstance(path, str) or len(path) > 256
-            or re.fullmatch(r"documents/[A-Za-z0-9_.-]+", path) is None
-            or path.rsplit("/", 1)[1] in {".", ".."}
+            or re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", path) is None
+            or any(part in {".", ".."} for part in path.split("/"))
         ):
             raise TelegramDocumentRejected("Telegram did not confirm this text document")
         try:

@@ -58,12 +58,37 @@ async def _finalize_on_terminal(
     _record_terminal()
 
 
+def require_idle_transport_session(session_id: str) -> None:
+    # The ordinary run manager may supersede a preceding turn. Remote
+    # transports must not interrupt an already active Web or CLI turn.
+    from routes.chat_routes import _active_streams
+
+    if agent_runs.is_active(session_id) or session_id in _active_streams:
+        raise GatewaySessionBusy()
+
+
+def read_exact_transport_replay(
+    records: Any, *, owner: str, session_id: str, incarnation_id: str,
+    turn_id: str, idempotency_key: str,
+) -> dict | None:
+    previous = records.read_turn(turn_id=turn_id, owner=owner)
+    if previous is None:
+        return None
+    if (
+        previous["session_id"] != session_id or previous["incarnation_id"] != incarnation_id
+        or previous["idempotency_key"] != idempotency_key
+    ):
+        raise AdmissionDenied(409, "This transport update can no longer be delivered")
+    return {"turn_id": turn_id, "session_id": session_id, "status": previous["status"], "replayed": True}
+
+
 def start_admitted_text_turn(
     services: Any, admission: AdmittedSession, session: Any, message: str, *,
     mode: str = "chat", idempotency_key: str | None = None,
     profile_context: AdmittedProfileContext | None = None,
     replay_turn_id: str | None = None,
     project_new: Callable[[Any], None] | None = None,
+    attachment_ids: tuple[str, ...] = (),
 ) -> dict:
     """Reserve one canonical record, then start the existing typed composer.
 
@@ -80,6 +105,8 @@ def start_admitted_text_turn(
         raise AdmissionDenied(403, "Incognito sessions are not gateway-turn eligible")
     records = getattr(services, "gateway_turn_records", None)
     incarnation_id = getattr(session, "incarnation_id", None) or ""
+    if attachment_ids and getattr(services, "text_persistence", None) is None:
+        raise AdmissionDenied(503, "Attachments require the trusted persisted text writer")
     if replay_turn_id is not None and (records is None or not incarnation_id or not idempotency_key):
         raise AdmissionDenied(503, "Replay-safe delivery requires durable turn records")
     turn_id = replay_turn_id or (
@@ -88,27 +115,16 @@ def start_admitted_text_turn(
     )
 
     def existing_turn() -> dict | None:
-        previous = records.read_turn(turn_id=turn_id, owner=owner)
-        if previous is None:
-            return None
-        if (
-            previous["session_id"] != session_id or previous["incarnation_id"] != incarnation_id
-            or previous["idempotency_key"] != idempotency_key
-        ):
-            raise AdmissionDenied(409, "This transport update can no longer be delivered")
-        return {"turn_id": turn_id, "session_id": session_id, "status": previous["status"], "replayed": True}
+        return read_exact_transport_replay(
+            records, owner=owner, session_id=session_id, incarnation_id=incarnation_id,
+            turn_id=turn_id, idempotency_key=idempotency_key,
+        )
 
     if replay_turn_id is not None:
         previous = existing_turn()
         if previous is not None:
             return previous
-        # The existing run manager replaces active runs by default. A remote
-        # delivery must not interrupt work in Web or CLI. This is an in-process
-        # check; deployments need a shared session writer fence for multiple workers.
-        from routes.chat_routes import _active_streams
-
-        if agent_runs.is_active(session_id) or session_id in _active_streams:
-            raise GatewaySessionBusy()
+        require_idle_transport_session(session_id)
 
     if records is not None:
         try:
@@ -129,10 +145,11 @@ def start_admitted_text_turn(
     if not callable(getattr(ports, "extract_preset", None)):
         ports = LegacyChatContextPorts()
     delivered = services.gateway_turns.open_composed_text_events(
-        admission, session, context_owner=owner, request=TextTurnRequest(message),
+        admission, session, context_owner=owner, request=TextTurnRequest(message, attachment_ids=attachment_ids),
         ports=ports, chat_handler=services.chat_handler, chat_processor=services.chat_processor,
         settings=TrustedTextTurnSettings(
             interaction_mode=mode, profile_context=profile_context, recall_profile_memory=True,
+            persist_verified_text_attachments=bool(attachment_ids),
         ),
         client_rendering=False, records=records, turn_id=turn_id,
         persistence=getattr(services, "text_persistence", None),
