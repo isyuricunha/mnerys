@@ -11,9 +11,14 @@ from src.gateway_admission import AdmissionDenied
 from src.gateway_text_launch import GatewaySessionBusy
 from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryError
 from src.telegram_enrollment import SqlTelegramEnrollment, TelegramEnrollmentDenied
-from src.telegram_gateway import start_linked_telegram_attachment, start_linked_telegram_text
+from src.telegram_gateway import (
+    is_current_telegram_owner, require_current_private_binding, require_telegram_delivery_window,
+    start_linked_telegram_attachment,
+    start_linked_telegram_text,
+)
 from src.telegram_ingress import (
     TELEGRAM_ATTACHMENT_KINDS, TelegramInbound, TelegramIngressDenied, accept_polled_update, read_polled_pairing_claim,
+    require_telegram_inbound,
 )
 from src.telegram_poll_cursor import SqlTelegramPollCursor
 
@@ -24,6 +29,37 @@ class TelegramPollCycle:
     started_turns: int
     pairing_replies_unconfirmed: int
     paused: bool
+
+
+def _reply_to_link_status(
+    services: Any, update: TelegramInbound, *, api: TelegramBotApi, enrollment: SqlTelegramEnrollment, now: int,
+) -> None:
+    require_telegram_inbound(update)
+    if (update.kind != "link_status" or update.bot_id != api.bot_id
+            or update.sender_id != update.chat_id or update.thread_id is not None):
+        return
+    try:
+        require_telegram_delivery_window(update.message_date, now)
+        status = enrollment.read_private_link_status((update.sender_id, update.chat_id, None))
+        if status is None:
+            return
+        current, state = status
+        require_current_private_binding(current, message_date=update.message_date, link_id=update.binding.link_id)
+    except AdmissionDenied:
+        return
+    if current != update.binding or not is_current_telegram_owner(services, current.owner_id):
+        return
+    if state == "archived":
+        message = "Telegram link paused: restore the conversation in Mnerys to continue."
+    elif state == "active":
+        message = "This Telegram chat is linked to an active Mnerys conversation."
+    else:
+        return
+    try:
+        api.send_text(update.chat_id, message)
+    except TelegramDeliveryError:
+        # This passive receipt is an at-most-once attempt; the owner can ask again.
+        pass
 
 
 async def run_telegram_poll_cycle(
@@ -58,7 +94,19 @@ async def run_telegram_poll_cycle(
                     # must not resend it; the owner can start a new pairing.
                     unconfirmed += 1
             else:
-                update = await asyncio.to_thread(accept_polled_update, item, bindings=enrollment)
+                update = await asyncio.to_thread(
+                    accept_polled_update, item, bindings=enrollment,
+                    private_status_binding=enrollment.private_status_binding,
+                )
+                if update is not None and update.kind == "link_status":
+                    # Record the command before sending any optional reply. A crash or lost
+                    # acknowledgement must not repeat a message after restart.
+                    position = await asyncio.to_thread(cursor.advance, position, item, now=int(clock()))
+                    handled += 1
+                    await asyncio.to_thread(
+                        _reply_to_link_status, services, update, api=api, enrollment=enrollment, now=int(clock()),
+                    )
+                    continue
                 if update is not None and update.kind == "text":
                     started = start_linked_telegram_text(
                         services, update, bot_id=api.bot_id, bindings=enrollment,

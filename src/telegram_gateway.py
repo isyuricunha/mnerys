@@ -30,19 +30,31 @@ _MAX_AGE = 24 * 60 * 60
 _CLOCK_SKEW = 30
 
 
-def current_private_delivery_route(
-    *, chat_id: int, message_date: int, link_id: str, bindings: TelegramBindingLookup, now: int,
-) -> TelegramBinding:
-    """Recheck an exact private route before starting or delivering work."""
+def require_telegram_delivery_window(message_date: int, now: int) -> None:
     if not now - _MAX_AGE <= message_date <= now + _CLOCK_SKEW:
         raise AdmissionDenied(403, "Telegram update is outside the delivery window")
-    current = bindings.get((chat_id, chat_id, None))
+
+
+def require_current_private_binding(
+    current: TelegramBinding | None, *, message_date: int, link_id: str,
+) -> TelegramBinding:
+    """Require the exact route generation and a message after its confirmation."""
     if (
         current is None or not current.incarnation_id or not current.link_id or current.link_id != link_id
         or type(current.linked_at) is not int or message_date <= current.linked_at
     ):
         raise AdmissionDenied(403, "Telegram update does not match a current private link")
     return current
+
+
+def current_private_delivery_route(
+    *, chat_id: int, message_date: int, link_id: str, bindings: TelegramBindingLookup, now: int,
+) -> TelegramBinding:
+    """Recheck an exact active private route before starting or delivering work."""
+    require_telegram_delivery_window(message_date, now)
+    return require_current_private_binding(
+        bindings.get((chat_id, chat_id, None)), message_date=message_date, link_id=link_id,
+    )
 
 
 def current_private_input_binding(

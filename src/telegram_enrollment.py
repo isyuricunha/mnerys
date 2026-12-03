@@ -172,7 +172,9 @@ class SqlTelegramEnrollment:
             return "inactive"
         return "archived" if session.archived is True else "active"
 
-    def get(self, key: tuple[int, int, int | None]) -> TelegramBinding | None:
+    def _lookup_link(
+        self, key: tuple[int, int, int | None], *, include_archived: bool = False,
+    ) -> tuple[TelegramBinding, str] | None:
         sender, chat, topic = key
         if (
             type(sender) is not int or not 1 <= sender <= TELEGRAM_MAX_ID
@@ -182,11 +184,30 @@ class SqlTelegramEnrollment:
             return None
         with self._sessions() as db:
             row = db.get(TelegramSessionLink, (self._bot, sender, chat, topic or 0))
-            if row is None or self._link_state(db, row) != "active":
+            if row is None:
+                return None
+            state = self._link_state(db, row)
+            if state != "active" and not (include_archived and state == "archived"):
                 return None
             if self._owner_active is not None and not self._owner_active(row.owner):
                 return None
-            return TelegramBinding(row.owner, row.session_id, row.incarnation_id, row.linked_at, row.link_id)
+            binding = TelegramBinding(row.owner, row.session_id, row.incarnation_id, row.linked_at, row.link_id)
+            return binding, state
+
+    def get(self, key: tuple[int, int, int | None]) -> TelegramBinding | None:
+        current = self._lookup_link(key)
+        return current[0] if current else None
+
+    def read_private_link_status(self, key: tuple[int, int, int | None]) -> tuple[TelegramBinding, str] | None:
+        """Inspect the exact private route without admitting archived input."""
+        sender, chat, topic = key
+        if sender != chat or topic is not None:
+            return None
+        return self._lookup_link(key, include_archived=True)
+
+    def private_status_binding(self, key: tuple[int, int, int | None]) -> TelegramBinding | None:
+        current = self.read_private_link_status(key)
+        return current[0] if current else None
 
     def list_links(self, owner_proof: AdmittedSession) -> list[dict]:
         return self.link_overview(owner_proof)["links"]

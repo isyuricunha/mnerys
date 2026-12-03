@@ -49,11 +49,14 @@ The Web panel labels an exact archived link as paused, rather than
 indistinguishable from a stale link. For an archived selection, it
 disables creation of a pairing link but keeps owner unlinking available.
 Restoring the conversation does not require pairing again.
-Recognized
-Telegram bot-command messages are kept out of model input unless a native
-handler explicitly supports them. At present, only enrollment uses a
-command; /cancel and /resume are not implemented. Only final
-assistant text goes back to Telegram. An active turn can show Telegram's
+Recognized Telegram bot-command messages stay out of model input. In a
+paired, private Telegram chat, send `/status` to check whether the link is
+active or paused by archiving. The response contains no conversation title,
+model, or history. An unlinked or retired account receives no status reply.
+It is an optional reply after the update is acknowledged locally: if delivery
+cannot be confirmed, send a fresh `/status` rather than expecting a retry.
+It does not start a turn. `/cancel` and `/resume` are not implemented.
+Normal turns send only final assistant text back to Telegram. An active turn can show Telegram's
 ephemeral typing indicator without sending draft text. Private profile configuration,
 automatic tool approval and intermediate tool/approval outputs are not
 sent. A saved reply and certain historical context may be visible to any

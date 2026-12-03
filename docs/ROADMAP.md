@@ -953,6 +953,10 @@ and live acceptance remain open. Keep turn and reply receipts at least as long a
 guard is in-process; a multi-worker deployment needs a shared session
 writer fence before enabling this connector.
 
+The native `/status` command reports the exact paired link as active or
+paused by archiving without exposing conversation metadata or starting a
+turn. Synthetic Bot API fixtures cover both states and at-most-once replies.
+
 - Use the **same** Agent Core, session contracts, personas, models,
   permissions and tool results as Web/CLI/TUI. Telegram bot onboarding
   is optional; link numeric user identity and enforce allowlists,

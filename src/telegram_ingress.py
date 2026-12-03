@@ -6,6 +6,7 @@ approvals. Its trusted bindings must come from owner-authorized enrollment.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from hmac import compare_digest
 import json
@@ -139,7 +140,7 @@ class TelegramInbound:
     thread_id: int | None
     message_id: int
     message_date: int
-    kind: Literal["text", "document", "photo", "callback"]
+    kind: Literal["text", "document", "photo", "callback", "link_status"]
     content: str = field(repr=False)
     callback_id: str | None = field(repr=False)
     binding: TelegramBinding
@@ -263,7 +264,10 @@ def _has_native_command_prefix(content: str, entities) -> bool:
     )
 
 
-def _accept_bot_update(update: dict, *, bot_id: int, bindings: TelegramBindingLookup) -> TelegramInbound | None:
+def _accept_bot_update(
+    update: dict, *, bot_id: int, bindings: TelegramBindingLookup,
+    private_status_binding: Callable[[tuple[int, int, int | None]], TelegramBinding | None] | None = None,
+) -> TelegramInbound | None:
     if type(update) is not dict:
         raise TelegramIngressDenied("Invalid Telegram update")
 
@@ -333,7 +337,16 @@ def _accept_bot_update(update: dict, *, bot_id: int, bindings: TelegramBindingLo
     thread_id = message.get("message_thread_id")
     if thread_id is not None:
         thread_id = _id(thread_id)
-    binding = bindings.get((sender_id, chat_id, thread_id))
+    command = kind == "text" and isinstance(content, str) and _has_native_command_prefix(content, message.get("entities"))
+    key = (sender_id, chat_id, thread_id)
+    if (
+        command and content == "/status" and private_status_binding is not None
+        and chat_kind == "private" and thread_id is None
+    ):
+        kind = "link_status"
+        binding = private_status_binding(key)
+    else:
+        binding = bindings.get(key)
     if (
         not isinstance(binding, TelegramBinding)
         or not isinstance(binding.owner_id, str) or not binding.owner_id.strip()
@@ -341,8 +354,8 @@ def _accept_bot_update(update: dict, *, bot_id: int, bindings: TelegramBindingLo
     ):
         raise TelegramIngressDenied("Telegram sender, chat or thread is not linked")
     message_id = _id(message.get("message_id"))
-    if kind == "text" and isinstance(content, str) and _has_native_command_prefix(content, message.get("entities")):
-        return None  # Other bot commands have no registered handler yet.
+    if command and kind == "text":
+        return None  # Other bot commands have no registered handler.
     if kind != "callback":
         if content is None:  # Unsupported media is not forwarded.
             return None
@@ -415,5 +428,11 @@ def read_polled_pairing_claim(value: TelegramPolledUpdate) -> TelegramPairingCla
     return _read_pairing_command(_unpack_poll_result(value), bot_id=value.bot_id)
 
 
-def accept_polled_update(value: TelegramPolledUpdate, *, bindings: TelegramBindingLookup) -> TelegramInbound | None:
-    return _accept_bot_update(_unpack_poll_result(value), bot_id=value.bot_id, bindings=bindings)
+def accept_polled_update(
+    value: TelegramPolledUpdate, *, bindings: TelegramBindingLookup,
+    private_status_binding: Callable[[tuple[int, int, int | None]], TelegramBinding | None] | None = None,
+) -> TelegramInbound | None:
+    return _accept_bot_update(
+        _unpack_poll_result(value), bot_id=value.bot_id, bindings=bindings,
+        private_status_binding=private_status_binding,
+    )
