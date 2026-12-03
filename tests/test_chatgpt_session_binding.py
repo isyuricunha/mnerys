@@ -161,3 +161,23 @@ def test_migration_is_additive_idempotent_and_repairs_missing_index(tmp_path, mo
     cdb._migrate_add_session_endpoint_id_column()
     assert [idx["name"] for idx in inspect(engine).get_indexes("sessions")] == ["ix_sessions_endpoint_id"]
     engine.dispose()
+
+
+def test_settings_from_another_client_refresh_existing_worker_metadata(state, monkeypatch):
+    from src.gateway_session_store import update_owner_session
+
+    factory, web_worker = state
+    monkeypatch.setattr(cdb, "SessionLocal", factory)
+    cached = _session(web_worker)
+    gateway_worker = sm.SessionManager.__new__(sm.SessionManager)
+    gateway_worker.sessions = {}
+    gateway_worker.upload_handler = None
+    gateway_session = gateway_worker.get_session("s")
+    assert gateway_session is not cached
+    saved = update_owner_session(gateway_worker, gateway_session, "alice", reasoning_effort="high")
+    assert cached.reasoning_effort != "high"
+    refreshed = web_worker.get_session("s")
+    assert refreshed is cached
+    assert (refreshed.reasoning_effort, refreshed.revision) == ("high", saved.revision)
+    update_owner_session(gateway_worker, gateway_session, "alice", reasoning_effort="")
+    assert web_worker.get_session("s").reasoning_effort is None

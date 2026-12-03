@@ -622,6 +622,8 @@ class SessionManager:
             session.owner = getattr(db_session, "owner", None)
             session.is_important = getattr(db_session, "is_important", False) or False
             session.cwd = getattr(db_session, "cwd", None) or None
+            session.thinking_mode = getattr(db_session, "thinking_mode", None) or "off"
+            session.reasoning_effort = getattr(db_session, "reasoning_effort", None)
             # Keep the cached fence in sync with the persisted lifetime.
             session.revision = getattr(db_session, "revision", None)
             session.incarnation_id = getattr(db_session, "incarnation_id", None)
