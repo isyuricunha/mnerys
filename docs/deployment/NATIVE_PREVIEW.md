@@ -84,6 +84,12 @@ On an authorized machine, check the private preview endpoint using:
 python3 scripts/check_native_preview.py --base-url "http://<TAILSCALE_HOST>:<PREVIEW_PORT>"
 ```
 
+The check connects directly to the selected preview and refuses redirects.
+Add `--expect-source <full Git commit>` to confirm the exact revision
+reported by that process. A successful unauthenticated smoke check
+confirms health, the login page, and that readiness requires authorization;
+it does not check readiness as a signed-in operator or run inference.
+
 The script checks health, branding on the login screen, and auth enforcement. It neither prints secrets nor needs credentials. Separately verify application readiness using the authenticated endpoint or a trusted local internal check. Do not turn off authentication to make an unauthenticated readiness probe work.
 
 User-service health is available using:
