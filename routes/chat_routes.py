@@ -2649,6 +2649,7 @@ def setup_chat_routes(
         workspace, workspace_rejected = _resolve_request_workspace(
             request, form_data.get("workspace") or form_data.get("cwd")
         )
+        explicit_workspace, explicit_workspace_rejected = workspace, workspace_rejected
         # Plan mode is a modifier on agent mode — it only makes sense with tools.
         if plan_mode:
             chat_mode = "agent"
@@ -3425,8 +3426,10 @@ def setup_chat_routes(
                 active_email_uid=active_email_uid,
                 selected_note_ids=selected_note_ids,
                 attachments=_strict_web_text_attachment_ids,
-                workspace=workspace,
-                workspace_rejected=workspace_rejected,
+                # A saved CWD is an agent preference, not a request for
+                # file/shell context. Strict text never receives that CWD.
+                workspace=explicit_workspace,
+                workspace_rejected=explicit_workspace_rejected,
                 client_runtime_context=client_runtime_context,
                 incognito=incognito,
                 compare_mode=compare_mode,

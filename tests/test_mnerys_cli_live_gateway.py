@@ -426,7 +426,9 @@ def test_live_installed_cli_opens_the_same_saved_turn_on_web(live_env):
 @pytest.mark.skipif(os.name != "posix", reason="Fixture uses POSIX process-group cleanup")
 def test_installed_cli_serves_fresh_native_app_and_reconnects_after_restart(live_env, tmp_path):
     from contextlib import contextmanager, suppress
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     import json
+    from threading import Event, Thread
 
     import httpx
 
@@ -475,9 +477,70 @@ socket.getaddrinfo = checked_resolve
         "DATABASE_URL": f"sqlite:///{data / 'app.db'}",
         "ODYSSEUS_DATA_DIR": str(data), "ODYSSEUS_INPROCESS_TASKS": "0",
         "ODYSSEUS_DISABLE_MCP": "1", "ODYSSEUS_STARTUP_WARMUPS": "0",
+        "MNERYS_M21_WEB_TEXT_ROUTING": "1", "MNERYS_M21_WEB_CORE_CUTOVER": "0",
         "PYTHON_DOTENV_DISABLED": "1", "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
         "CHROMADB_HOST": "127.0.0.1", "CHROMADB_PORT": "9", "CHROMADB_CONNECT_TIMEOUT": "0.01",
     }
+
+    @contextmanager
+    def loopback_provider():
+        seen = []
+        received_first_chunk, continue_answer = Event(), Event()
+
+        class Provider(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_args):
+                pass
+
+            def do_GET(self):
+                if self.path not in {"/", "/v1", "/v1/models", "/models"}:
+                    self.send_error(404)
+                    return
+                body = json.dumps({"object": "list", "data": [{"id": "native-text-fixture"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                if self.path != "/v1/chat/completions":
+                    self.send_error(404)
+                    return
+                data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append(data)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+
+                def send_chunk(chunk):
+                    self.wfile.write(f"{len(chunk):X}\r\n".encode() + chunk + b"\r\n")
+                    self.wfile.flush()
+
+                for text, finish in (("Local native", None), (" reply.", "stop")):
+                    frame = {"id": "local-test-completion", "object": "chat.completion.chunk",
+                             "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": finish}]}
+                    send_chunk(("data: " + json.dumps(frame) + "\n\n").encode())
+                    if finish is None:
+                        received_first_chunk.set()
+                        if not continue_answer.wait(timeout=20):
+                            self.close_connection = True
+                            return
+                send_chunk(b"data: [DONE]\n\n")
+                self.wfile.write(b"0\r\n\r\n")
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider:
+            thread = Thread(target=provider.serve_forever, daemon=True)
+            thread.start()
+            try:
+                yield f"http://127.0.0.1:{provider.server_port}/v1", seen, received_first_chunk, continue_answer
+            finally:
+                continue_answer.set()
+                provider.shutdown()
+                thread.join(timeout=5)
+                assert not thread.is_alive()
 
     @contextmanager
     def server(data_root=data):
@@ -539,8 +602,8 @@ socket.getaddrinfo = checked_resolve
     account = {"username": "native-owner-fixture", "password": "Fixture-Password-17!"}
     browser_headers = {"Origin": endpoint, "Sec-Fetch-Site": "same-origin"}
     checklist = "/api/v1/onboarding"
-    with server():
-        with httpx.Client(base_url=endpoint, headers=browser_headers, trust_env=False, timeout=8) as browser:
+    with loopback_provider() as (provider_base, provider_calls, first_chunk, continue_answer), server():
+        with httpx.Client(base_url=endpoint, headers=browser_headers, trust_env=False, timeout=12) as browser:
             assert browser.get(checklist).status_code == 401
             assert browser.post("/api/auth/setup", json=account).status_code == 200
             assert browser.post("/api/auth/login", json=account).status_code == 200
@@ -554,11 +617,51 @@ socket.getaddrinfo = checked_resolve
             progress = json.loads(cli("onboarding", "resume", "--json"))
             assert progress["status"] == "in_progress" and browser.get(checklist).json() == progress
 
+            registered = browser.post("/api/model-endpoints", data={
+                "name": "Loopback acceptance provider", "base_url": provider_base,
+                "endpoint_kind": "local", "skip_probe": "true",
+                "container_local": "true", "shared": "false",
+            })
+            assert registered.status_code == 200, registered.text
+            session = browser.post("/api/session", data={
+                "name": "Native Web-origin turn", "endpoint_id": registered.json()["id"],
+                "model": "native-text-fixture", "rag": "false", "skip_validation": "true",
+            })
+            assert session.status_code == 200, session.text
+            with browser.stream("POST", "/api/chat_stream", data={
+                "session": session.json()["id"], "message": "What is two plus two?",
+                "mode": "chat", "no_memory": "true", "use_rag": "false",
+                "gateway_profile": "text_v1", "active_doc_state": "none",
+            }) as origin:
+                assert origin.status_code == 200
+                shared_id = origin.headers["x-odysseus-run-id"]
+                try:
+                    assert first_chunk.wait(timeout=8), "The simulated provider did not send its first chunk"
+                    # The native completion gate intentionally holds raw model
+                    # text until it has validated it. Neither client may surface
+                    # an unchecked provider chunk, even for the exact run owner.
+                    early = json.loads(cli("turns", "watch", shared_id, "--wait", "1", "--json"))
+                    assert early == {"turn_id": shared_id, "status": "running", "text": None, "timed_out": True}
+                    saved_view = browser.get(f"/api/v1/turns/{shared_id}/saved-view?after_text=0")
+                    assert saved_view.json() == {
+                        "turn_id": shared_id, "status": "running", "text": None,
+                        "preview": "", "next_after_text": 0,
+                    }
+                finally:
+                    continue_answer.set()
+                expected_saved = {
+                    "turn_id": shared_id, "status": "completed", "text": "Local native reply.", "timed_out": False,
+                }
+                assert json.loads(cli("turns", "watch", shared_id, "--wait", "8", "--json")) == expected_saved
+                assert "Local native reply." in origin.read().decode()
+            assert len(provider_calls) == 1
+
     with server():
         with httpx.Client(base_url=endpoint, headers=browser_headers, trust_env=False, timeout=8) as browser:
             assert browser.post("/api/auth/login", json=account).status_code == 200
             loaded = json.loads(cli("onboarding", "--json"))
             assert loaded == browser.get(checklist).json() == progress
+            assert json.loads(cli("turns", "watch", shared_id, "--json")) == expected_saved
 
     archive = tmp_path / "native-backup.tar.gz"
     restored = tmp_path / "restored-data"
@@ -579,6 +682,7 @@ socket.getaddrinfo = checked_resolve
         with httpx.Client(base_url=endpoint, headers=browser_headers, trust_env=False, timeout=8) as browser:
             assert browser.post("/api/auth/login", json=account).status_code == 200
             assert json.loads(cli("onboarding", "--json")) == browser.get(checklist).json() == progress
+            assert json.loads(cli("turns", "watch", shared_id, "--json")) == expected_saved
 
 
 def test_installed_cli_sends_only_selected_image_after_model_preflight(live_env, tmp_path):

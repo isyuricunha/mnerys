@@ -359,6 +359,8 @@ async def test_actual_web_chat_route_dispatches_opted_in_strict_profile(
     {"field": ("allow_web_search", "true")},
     {"field": ("no_memory", "false")},
     {"field": ("active_doc_id", "forged")},
+    {"field": ("workspace", "/tmp")},
+    {"field": ("cwd", "/tmp")},
 ])
 async def test_actual_web_chat_route_preserves_legacy_for_unsupported_profile(
     monkeypatch, change,
