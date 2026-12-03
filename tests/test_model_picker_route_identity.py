@@ -41,7 +41,7 @@ def test_existing_session_picker_commits_only_a_confirmed_route():
       const window = {innerWidth: 320};
       const document = {dispatchEvent: x => events.push(x.type)};
       class CustomEvent { constructor(type) { this.type = type; } }
-      const session = {id:'chat', model:'initial', endpoint_url:'old-url', endpoint_id:'old'};
+      const session = {id:'chat', revision:4, model:'initial', endpoint_url:'old-url', endpoint_id:'old'};
       const _deps = {getCurrentSessionId: () => 'chat', getPendingChat: () => null,
         getSessions: () => [session]};
       const _pickerModelKey = m => m.mid;
@@ -51,7 +51,10 @@ def test_existing_session_picker_commits_only_a_confirmed_route():
       const API_BASE = '';
       const uiModule = {showError: x => banners.push(x), showToast: x => banners.push(x)};
       let response;
-      const fetch = () => response;
+      const fetch = (_url, options) => {
+        check(options.body.get('expected_revision') === '4', 'missing revision fence');
+        return response;
+      };
       function check(ok, label) { if (!ok) throw Error(label); }
       (async () => {
         const candidate = {mid:'selected', url:'supplied-url', endpointId:'requested', epName:'Registered'};
@@ -66,12 +69,13 @@ def test_existing_session_picker_commits_only_a_confirmed_route():
         check(events.length === 0 && recents.length === 0, 'failed response recorded successful pick');
         check(!window.__odysseusModelSwitchPromise, 'blocked future sends after failure');
         response = Promise.resolve({ok:true, json: async () => ({
-          model:'selected', endpoint_url:'canonical-url', endpoint_id:'requested'
+          model:'selected', endpoint_url:'canonical-url', endpoint_id:'requested', revision:5
         })});
         await _pick(candidate);
         check(session.model === 'selected' && session.endpoint_url === 'canonical-url',
               'ignored confirmed response');
         check(session.endpoint_id === 'requested' && session.endpoint_name === 'Registered', 'lost endpoint identity');
+        check(session.revision === 5, 'did not accept confirmed revision');
         check(events.length === 1 && recents.length === 1, 'missing successful pick');
       })().catch(err => { console.error(err); process.exitCode = 1; });
     '''], check=True, capture_output=True, text=True)

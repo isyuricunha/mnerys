@@ -692,11 +692,14 @@ async function _pick(m) {
           display: m.display || m.mid || '', picked_at: Date.now(), session_id: null,
         };
       } else {
+        const observed = _deps.getSessions().find(x => x.id === currentSessionId);
         const fd = new FormData();
+        if (Number.isInteger(observed?.revision)) fd.append('expected_revision', String(observed.revision));
         fd.append('model', m.mid);
         fd.append('endpoint_url', m.url);
         if (m.endpointId) fd.append('endpoint_id', m.endpointId);
         const res = await fetch(`${API_BASE}/api/session/${currentSessionId}`, { method: 'PATCH', body: fd });
+        if (res.status === 409) throw new Error('Conversation changed in another client. Reload before selecting.');
         if (!res.ok) throw new Error('The server rejected the selection.');
         const saved = await res.json();
         if (typeof saved.model !== 'string' || typeof saved.endpoint_url !== 'string') {
@@ -704,6 +707,7 @@ async function _pick(m) {
         }
         const s = _deps.getSessions().find(x => x.id === currentSessionId);
         if (s) {
+          if (Number.isInteger(saved.revision)) s.revision = saved.revision;
           s.model = saved.model;
           s.endpoint_url = saved.endpoint_url;
           s.endpoint_id = saved.endpoint_id || '';

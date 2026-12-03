@@ -8,6 +8,7 @@ endpoint URLs and API keys are never accepted on this surface.
 """
 
 import json
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from core import database as core_database
@@ -204,9 +205,15 @@ def validated_session_model(endpoint_row: Any, owner: str, model_hint: str | Non
         endpoint_url, timeout=3, headers=headers, owner=owner,
         endpoint_id=getattr(endpoint_row, "id", None),
     )
+    return _resolve_session_model(inventory, model_hint, empty_error="Cannot reach /v1/models")
+
+
+def _resolve_session_model(
+    inventory: Iterable[str] | None, model_hint: str | None, *, empty_error: str,
+) -> str:
     available = [model for model in inventory or () if isinstance(model, str) and model.strip()]
     if not available:
-        raise SessionStoreError("Cannot reach /v1/models", status_code=400)
+        raise SessionStoreError(empty_error)
     if model_hint:
         if model_hint in available:
             return model_hint
@@ -329,8 +336,14 @@ def update_owner_session(
     endpoint_id: str | None = None, model_hint: str | None = None,
     cwd: str | None = None, reasoning_effort: str | None = None,
     expected_revision: int | None = None,
+    configured_model_ids: Callable[[ModelEndpoint], Iterable[str]] | None = None,
 ) -> Any:
-    """Validate the entire patch, then commit one revision-checked update."""
+    """Validate the entire patch, then commit one revision-checked update.
+
+    The Web picker supplies its already configured registry projection; a
+    client that requests live inventory keeps the provider-backed contract.
+    The URL, binding, and credentials always come from the registered row.
+    """
     from src.endpoint_resolver import build_chat_url, build_headers, normalize_base
     from src.session_cwd import clearable_session_cwd
 
@@ -375,7 +388,13 @@ def update_owner_session(
     if model_hint or endpoint_id:
         endpoint_row = resolve_endpoint_row(owner, endpoint_id or current_endpoint_id)
         url = build_chat_url(normalize_base(endpoint_row.base_url or ""))
-        model = validated_session_model(endpoint_row, owner, model_hint)
+        model = (
+            _resolve_session_model(
+                configured_model_ids(endpoint_row), model_hint,
+                empty_error="No selectable models at this endpoint",
+            ) if configured_model_ids is not None
+            else validated_session_model(endpoint_row, owner, model_hint)
+        )
         changes.update(
             model=model, endpoint_url=url, endpoint_id=endpoint_row.id,
             headers=build_headers(endpoint_row.api_key, endpoint_row.base_url or "") if endpoint_row.api_key else {},

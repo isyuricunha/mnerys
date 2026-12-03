@@ -698,25 +698,50 @@ def setup_session_routes(
             raise HTTPException(404, f"Session {sid} not found")
         result = {"id": sid}
         account_settings = {"name": name, "cwd": cwd, "reasoning_effort": reasoning_effort}
-        if (
-            user and getattr(session, "owner", None) == user
-            and any(isinstance(value, str) for value in account_settings.values())
+        owned = bool(user and getattr(session, "owner", None) == user)
+        registered_pick = (
+            owned and isinstance(model, str) and bool(model.strip())
+            and isinstance(endpoint_id, str) and bool(endpoint_id.strip())
+        )
+        ordinary_settings = (
+            owned and any(isinstance(value, str) for value in account_settings.values())
             and all(value is None for value in (folder, model, endpoint_url, endpoint_id, yolo, yolo_confirm))
-        ):
+        )
+        if registered_pick or ordinary_settings:
             from src.gateway_session_store import SessionStoreError, update_owner_session
+
+            picker_inventory = None
+            if registered_pick:
+                from routes.model_routes import registered_picker_model_ids
+                from src.chatgpt_subscription import is_chatgpt_subscription_base
+
+                if any(isinstance(value, str) for value in (folder, yolo, yolo_confirm)):
+                    raise HTTPException(400, "Save folder and approval settings separately from the model.")
+
+                def picker_inventory(endpoint):
+                    if is_chatgpt_subscription_base(endpoint.base_url or "") and endpoint.owner != user:
+                        raise SessionStoreError("Model endpoint no longer exists")
+                    return registered_picker_model_ids(endpoint)
 
             try:
                 saved = update_owner_session(
                     session_manager, session, user,
-                    name=name, cwd=cwd.strip() if cwd is not None else None,
-                    reasoning_effort=reasoning_effort,
+                    name=name if isinstance(name, str) else None,
+                    cwd=cwd.strip() if isinstance(cwd, str) else None,
+                    reasoning_effort=reasoning_effort if isinstance(reasoning_effort, str) else None,
                     expected_revision=expected_revision if type(expected_revision) is int else None,
+                    endpoint_id=endpoint_id.strip() if registered_pick else None,
+                    model_hint=model.strip() if registered_pick else None,
+                    configured_model_ids=picker_inventory,
                 )
             except SessionStoreError as exc:
                 raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+            response_fields = {key for key, value in account_settings.items() if isinstance(value, str)}
+            if registered_pick:
+                response_fields.update(("model", "endpoint_url", "endpoint_id"))
             return {
                 **result, "revision": getattr(saved, "revision", None),
-                **{key: getattr(saved, key, None) for key, value in account_settings.items() if value is not None},
+                **{key: getattr(saved, key, None) for key in sorted(response_fields)},
             }
         if name is not None:
             session_manager.update_session_name(sid, name)

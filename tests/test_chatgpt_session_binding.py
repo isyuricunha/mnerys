@@ -21,7 +21,7 @@ def state(monkeypatch):
     engine = create_engine("sqlite:///:memory:")
     cdb.Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine)
-    for module in (sm, helpers, chat, sessions, endpoint_resolver):
+    for module in (cdb, sm, helpers, chat, sessions, endpoint_resolver):
         monkeypatch.setattr(module, "SessionLocal", factory)
     with factory() as db:
         for key, owner in (("a", "alice"), ("b", "alice"), ("c", "bob")):
@@ -163,11 +163,10 @@ def test_migration_is_additive_idempotent_and_repairs_missing_index(tmp_path, mo
     engine.dispose()
 
 
-def test_settings_from_another_client_refresh_existing_worker_metadata(state, monkeypatch):
+def test_settings_from_another_client_refresh_existing_worker_metadata(state):
     from src.gateway_session_store import update_owner_session
 
-    factory, web_worker = state
-    monkeypatch.setattr(cdb, "SessionLocal", factory)
+    _, web_worker = state
     cached = _session(web_worker)
     gateway_worker = sm.SessionManager.__new__(sm.SessionManager)
     gateway_worker.sessions = {}

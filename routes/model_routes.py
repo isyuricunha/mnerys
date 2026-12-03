@@ -1449,6 +1449,13 @@ def _picker_models_for_endpoint(ep, base_url: str, kind: str):
     ), pinned
 
 
+def registered_picker_model_ids(endpoint: ModelEndpoint) -> List[str]:
+    """Read the visible IDs for one registered endpoint without a provider request."""
+    base = _normalize_base(endpoint.base_url)
+    ids, _ = _picker_models_for_endpoint(endpoint, base, _effective_endpoint_kind(endpoint, base))
+    return ids
+
+
 def _chatgpt_endpoint_visible(ep: Any, request: Request) -> bool:
     from src.chatgpt_subscription import is_chatgpt_subscription_base
     if not is_chatgpt_subscription_base(getattr(ep, "base_url", "") or ""):

@@ -24,7 +24,7 @@ _SCENARIO = textwrap.dedent("""
     socket.create_connection = refuse_network
 
     from app import app
-    from core.database import Session, SessionLocal
+    from core.database import ModelEndpoint, Session, SessionLocal
 
     phase = sys.argv[1]
     http = TestClient(app, base_url="http://local-test")
@@ -63,6 +63,30 @@ _SCENARIO = textwrap.dedent("""
         stale = http.patch(web, headers=headers, data={"name": "Stale rename", "expected_revision": "0"})
         assert stale.status_code == 409
         assert http.get(shared + "/settings").json()["revision"] == 1
+        with SessionLocal.begin() as db:
+            db.add(ModelEndpoint(id="settings-registry", owner=creds["username"], name="Pinned test",
+                                 base_url="https://pinned.invalid/v1", endpoint_kind="api",
+                                 cached_models='["vendor/cached"]', pinned_models='["vendor/pinned"]',
+                                 is_enabled=True))
+        route = {"model": "vendor/pinned", "endpoint_id": "settings-registry",
+                 "endpoint_url": "https://ignored.invalid/v1", "expected_revision": "1"}
+        hidden_pick = http.patch(web, headers=headers, data={
+            **route, "model": "vendor/cached", "name": "must not stick",
+        })
+        assert hidden_pick.status_code == 400, hidden_pick.status_code
+        assert http.get(shared + "/settings").json()["name"] == "From browser"
+        saved_pick = http.patch(web, headers=headers, data=route)
+        assert saved_pick.status_code == 200, saved_pick.status_code
+        assert saved_pick.json()["endpoint_url"] == "https://pinned.invalid/v1/chat/completions"
+        assert saved_pick.json()["revision"] == 2
+        stale_pick = http.patch(web, headers=headers, data=route)
+        assert stale_pick.status_code == 409, stale_pick.status_code
+        stale_gateway = http.patch(shared, headers=headers, json={
+            "name": "must not stick through Gateway either", "expected_revision": 1,
+        })
+        assert stale_gateway.status_code == 409, stale_gateway.status_code
+        gateway_settings = http.get(shared + "/settings").json()
+        assert (gateway_settings["model"], gateway_settings["endpoint_id"]) == ("vendor/pinned", "settings-registry")
         text_import = http.post("/api/v1/attachments/text?format=md",
                                 headers={**headers, "Content-Type": "text/markdown"},
                                 content=b"Fixture text. No outbound model called.")
@@ -96,7 +120,7 @@ _SCENARIO = textwrap.dedent("""
         assert loaded.json()["status"] == "in_progress"
         assert loaded.json()["reviewed"] == ["identity"]
         settings = http.get("/api/v1/sessions/settings-fixture/settings").json()
-        assert (settings["name"], settings["revision"]) == ("From browser", 1)
+        assert (settings["name"], settings["revision"]) == ("From browser", 2)
         saved = http.get(reminders)
         assert saved.status_code == 200, saved.status_code
         records = saved.json()["reminders"]
