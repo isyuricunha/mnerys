@@ -47,6 +47,19 @@ export function savedConversationSubmitBlocked() {
   return !!currentSessionId && _failedSavedSelection === currentSessionId;
 }
 
+async function _confirmArchivedConversationLink(id) {
+  try {
+    const res = await fetch(`${API_BASE}/api/v1/sessions/${encodeURIComponent(id)}/archive-link`, {
+      credentials: 'same-origin', cache: 'no-store',
+    });
+    if (!res.ok) return false;
+    const receipt = await res.json();
+    return receipt?.id === id && receipt.archived === true;
+  } catch {
+    return false;
+  }
+}
+
 function _showConversationLinkUnavailable() {
   const message = 'This conversation is unavailable. Choose a conversation or start a new chat.';
   const input = document.getElementById('message');
@@ -1969,11 +1982,20 @@ export async function loadSessions() {
     const linkTarget = _conversationLinkTarget();
     if (linkTarget !== null) {
       // An explicit handoff never falls back to the remembered or newest chat.
-      if (!linkTarget || !_realSessions.some(s => s.id === linkTarget && !s.is_openclaw && s.id !== 'openclaw')) {
+      const canOpenActive = !!linkTarget
+        && _realSessions.some(s => s.id === linkTarget && !s.is_openclaw && s.id !== 'openclaw');
+      let archivePreview = false;
+      if (linkTarget && !canOpenActive) {
+        const navToken = _sessionNavToken;
+        archivePreview = await _confirmArchivedConversationLink(linkTarget);
+        if (navToken !== _sessionNavToken || _conversationLinkTarget() !== linkTarget) return true;
+      }
+      if (!canOpenActive && !archivePreview) {
         _verifiedConversationLink = null;
         _showConversationLinkUnavailable();
-      } else if (_verifiedConversationLink !== linkTarget || currentSessionId !== linkTarget) {
-        await selectSession(linkTarget, { keepSidebar: true, exactLink: true });
+      } else if (_verifiedConversationLink !== linkTarget || currentSessionId !== linkTarget
+          || archivePreview !== currentConversationIsArchiveReadOnly()) {
+        await selectSession(linkTarget, { keepSidebar: true, exactLink: true, archivePreview });
       }
       return true;
     }
@@ -2135,7 +2157,7 @@ export async function selectSession(
     // real conversation.
     const _meta = sessions.find(s => s.id === id);
     const _isTransientChat = !!_meta && (_meta.folder === 'Assistant' || _meta.folder === 'Tasks');
-    if (archivePreview && window.location.hash) {
+    if (archivePreview && !exactLink && window.location.hash) {
       // The archive is an explicit preview, not a new default active chat.
       history.replaceState(null, '', window.location.pathname + window.location.search);
     }
@@ -2440,7 +2462,7 @@ export async function selectSession(
       _failedSavedSelection = selectionReady ? null : id;
       if (exactLink && selectionReady && _conversationLinkTarget() === id) {
         _verifiedConversationLink = id;
-        Storage.set('lastSessionId', id);
+        if (!currentConversationIsArchiveReadOnly()) Storage.set('lastSessionId', id);
       }
       const msgInput = document.getElementById('message');
       if (msgInput) msgInput.disabled = savedConversationSubmitBlocked();

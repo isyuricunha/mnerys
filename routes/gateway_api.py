@@ -540,6 +540,19 @@ def list_session_turns(
     return {"session_id": session_id, "turns": turns}
 
 
+@router.get("/sessions/{session_id}/archive-link")
+def archive_link(session_id: str, request: Request, response: Response) -> dict:
+    """Confirm that a signed-in deep link may show this archive's history."""
+    from src.gateway_session_store import SessionStoreError, archived_conversation_link
+
+    owner = _require_owner(request)
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return archived_conversation_link(session_id, owner=owner)
+    except SessionStoreError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+
+
 @router.get("/sessions/{session_id}/settings")
 def conversation_settings(session_id: str, request: Request, response: Response) -> dict:
     from src.gateway_session_store import SessionStoreError, read_session_settings

@@ -241,6 +241,8 @@ empty-account shortcuts still work.
 `link` prints a URL for the same active conversation in the signed-in Web app.
 It doesn't include the CLI credential or send a message. If the linked
 conversation isn't available, Web stops instead of opening another chat.
+A link to an eligible archived conversation opens its saved history read-only
+without restoring it or selecting a different conversation.
 `show` reads a page of message text without calling a model. Use
 `--json` for the page metadata and avoid forwarding output that contains
 private conversation text.

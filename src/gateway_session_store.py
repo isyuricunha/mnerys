@@ -108,6 +108,21 @@ def _public_session_metadata(parent) -> dict:
     }
 
 
+def archived_conversation_link(session_id: str, *, owner: str) -> dict:
+    """Confirm an explicitly owned archive eligible for a user-facing link."""
+    try:
+        with _db() as db:
+            row = db.execute(select(DbSession.id, DbSession.name, DbSession.folder).where(
+                DbSession.id == session_id, DbSession.owner == owner, DbSession.archived.is_(True),
+            )).one_or_none()
+    except SQLAlchemyError as exc:
+        raise SessionStoreError("Archive lookup is temporarily unavailable", status_code=503) from exc
+    if (row is None or row.id == "openclaw" or is_hidden_session_name(row.name)
+            or row.folder in {"Assistant", "Tasks"}):
+        raise SessionStoreError("Conversation not found", status_code=404)
+    return {"id": row.id, "archived": True}
+
+
 def read_session_settings(session_id: str, *, owner: str) -> dict:
     """Metadata-only lookup; never hydrate or touch the conversation."""
     with _db() as db:
