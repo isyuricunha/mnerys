@@ -29,7 +29,11 @@ When an authorized request binds a directory and the session has no
 authoritative CWD yet, the first explicit bind persists as the session's
 working directory (first-bind-wins). Afterwards the session keeps its
 directory: changing it goes through the validated session API, never through
-a silent per-turn relocation.
+a silent per-turn relocation. On the signed-in Web stream, a successful
+initial bind advances the shared settings revision once, in addition to
+any revision changes from the chat messages. An archive or concurrent
+settings change refuses the stale bind; a request-only override does not
+change the stored directory or its revision.
 
 ## Selection and validation
 
@@ -95,6 +99,13 @@ selection, invalid refusal keeps the previous value, empty clears, cross-owner
 denied, non-admin gets no binding), approval workspace binding and one-use
 replay refusal, relative-path resolution, subprocess/search-root resolution,
 model-visible context, and deleted-directory handling.
+
+`tests/test_web_initial_workspace_revision.py` runs a signed-in native Web
+stream with an isolated text fixture and verifies the same saved directory
+and revision from the installed CLI. A later CLI edit is visible in Web.
+Separate SQLite and PostgreSQL 17 checks cover stale settings, archive
+and an already-set directory; the check does not grant, run, or test
+filesystem tools or a real provider.
 
 ## Remaining M5.3 work
 

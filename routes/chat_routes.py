@@ -2899,31 +2899,22 @@ def setup_chat_routes(
             # clients of the same session resume in it. The session keeps its
             # existing directory afterwards (no silent relocation); changing
             # it goes through the validated session API.
-            from src.tool_security import (
-                owner_is_admin_or_single_user as _owadmin,
-            )
+            from src.tool_security import owner_is_admin_or_single_user
+
+            owner = effective_user(request)
             if (
                 workspace
                 and not str(getattr(sess, "cwd", "") or "").strip()
-                and _owadmin(effective_user(request))
+                and owner_is_admin_or_single_user(owner)
             ):
-                _session_db = SessionLocal()
+                from src.gateway_session_store import SessionStoreError, update_owner_session
+
                 try:
-                    _session_row = (
-                        _session_db.query(DbSession)
-                        .filter(DbSession.id == sess.id)
-                        .first()
+                    update_owner_session(
+                        session_manager, sess, owner, cwd=workspace, require_unbound_cwd=True,
                     )
-                    if _session_row is not None and not str(
-                        _session_row.cwd or ""
-                    ).strip():
-                        _session_row.cwd = workspace
-                        _session_row.updated_at = utcnow_naive()
-                        _session_db.commit()
-                        sess.cwd = workspace
-                finally:
-                    _session_db.close()
-            owner = effective_user(request)
+                except SessionStoreError as exc:
+                    raise HTTPException(exc.status_code, str(exc)) from exc
             selected_notes = []
             if selected_note_ids:
                 notes_db = SessionLocal()

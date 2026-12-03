@@ -351,17 +351,20 @@ def set_session_yolo_state(
 
 
 def update_owner_session(
-    manager: Any, session: Any, owner: str, *, name: str | None = None,
+    manager: Any, session: Any, owner: str | None, *, name: str | None = None,
     endpoint_id: str | None = None, model_hint: str | None = None,
     cwd: str | None = None, reasoning_effort: str | None = None,
     expected_revision: int | None = None,
     allow_live_model_bootstrap: bool = True,
+    require_unbound_cwd: bool = False,
 ) -> Any:
     """Validate the entire patch, then commit one revision-checked update.
 
     The URL, binding, credentials, and visible choices come from the
     registered row. Only a client allowing bootstrap may query a provider
-    when no inventory has been configured.
+    when no inventory has been configured. The internal first-bind mode
+    requires an already authorized Web workspace and never relocates a
+    saved directory, even if another client binds one concurrently.
     """
     from src.endpoint_resolver import build_chat_url, build_headers, normalize_base
     from src.session_cwd import clearable_session_cwd
@@ -384,24 +387,32 @@ def update_owner_session(
         changes["reasoning_effort"] = clean_effort or None
 
     session_id = session.id
-    if not owner or getattr(session, "owner", None) != owner:
+    if (not owner and not require_unbound_cwd) or getattr(session, "owner", None) != owner:
         raise SessionStoreError("Session no longer exists", status_code=404)
+    if require_unbound_cwd and (
+        not changes.get("cwd") or set(changes) != {"cwd"} or endpoint_id or model_hint
+    ):
+        raise SessionStoreError("An initial workspace bind only sets a working directory")
     db = _db()
     try:
         snapshot = db.query(
             DbSession.incarnation_id, DbSession.revision, DbSession.updated_at, DbSession.thinking_mode,
-            DbSession.endpoint_id,
+            DbSession.endpoint_id, DbSession.cwd, DbSession.archived,
         ).filter(DbSession.id == session_id, DbSession.owner == owner).first()
     finally:
         db.close()
     if snapshot is None:
         raise SessionStoreError("Session no longer exists", status_code=404)
-    incarnation, revision, updated_at, thinking_mode, current_endpoint_id = snapshot
+    incarnation, revision, updated_at, thinking_mode, current_endpoint_id, current_cwd, archived = snapshot
     def changed() -> SessionStoreError:
         return SessionStoreError("Session changed since it was loaded; reload and retry", status_code=409)
     if getattr(session, "incarnation_id", None) != incarnation:
         raise changed()
     if expected_revision is not None and expected_revision != revision:
+        raise changed()
+    if require_unbound_cwd and (
+        archived or str(current_cwd or "").strip() or getattr(session, "revision", None) != revision
+    ):
         raise changed()
 
     if model_hint or endpoint_id:
@@ -435,6 +446,8 @@ def update_owner_session(
         )
         if revision is None:
             query = query.filter(DbSession.updated_at == updated_at)
+        if require_unbound_cwd:
+            query = query.filter(DbSession.cwd == current_cwd, DbSession.archived.is_not(True))
         if query.update(values, synchronize_session=False) != 1:
             raise changed()
         db.commit()

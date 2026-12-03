@@ -30,6 +30,15 @@ from src.session_repository import SqlSessionOwnershipLookup
 from routes.gateway_principal import principal_for_chat_request
 
 
+
+async def _session_cwd_form(request: Request, cwd: str | None = Form(None)) -> str | None:
+    # FastAPI treats an empty optional form string like a missing field.
+    # Clearing the saved directory and omitting a directory change differ.
+    if cwd is None and (await request.form()).get("cwd") == "":
+        return ""
+    return cwd
+
+
 def _sanitize_export_filename(name: str) -> str:
     """Return a conservative filename safe for Content-Disposition."""
     name = name if isinstance(name, str) else ""
@@ -686,7 +695,7 @@ def setup_session_routes(
         name: str = Form(None), folder: str = Form(None),
         model: str = Form(None), endpoint_url: str = Form(None),
         endpoint_id: str = Form(None),
-        cwd: str = Form(None),
+        cwd: str | None = Depends(_session_cwd_form),
         yolo: str = Form(None), yolo_confirm: str = Form(None),
         reasoning_effort: str = Form(None), expected_revision: int = Form(None),
     ):

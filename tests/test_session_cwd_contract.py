@@ -148,6 +148,7 @@ def client(tmp_path, monkeypatch):
     cdb.Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
     monkeypatch.setattr(sr, "SessionLocal", factory)
+    monkeypatch.setattr(core_database, "SessionLocal", factory)
 
     def _row(session_id):
         db = sr.SessionLocal()
@@ -169,13 +170,14 @@ def client(tmp_path, monkeypatch):
             return sr.SessionLocal()
 
         def create_session(self, session_id, name, endpoint_url, model, **kwargs):
+            incarnation = uuid4().hex
             db = self._db()
             try:
                 db.add(DbSession(
                     id=session_id, name=name, endpoint_url=endpoint_url,
                     model=model, owner=kwargs.get("owner"),
                     cwd=kwargs.get("cwd"), rag=kwargs.get("rag", False),
-                    revision=0, incarnation_id=uuid4().hex,
+                    revision=0, incarnation_id=incarnation,
                     created_at=utcnow_naive(), updated_at=utcnow_naive(),
                 ))
                 db.commit()
@@ -185,7 +187,7 @@ def client(tmp_path, monkeypatch):
                 id=session_id, name=name, endpoint_url=endpoint_url, model=model,
                 owner=kwargs.get("owner"), cwd=kwargs.get("cwd"), rag=False,
                 archived=False, headers={}, endpoint_id=None,
-                incarnation_id=uuid4().hex, incognito=False, thinking_mode="off",
+                incarnation_id=incarnation, revision=0, incognito=False, thinking_mode="off",
             )
             self.sessions[session_id] = session
             return session
@@ -289,11 +291,12 @@ def test_patch_refuses_an_invalid_directory_and_keeps_the_previous_one(client, m
     assert _row(created["id"]).cwd == previous
 
 
-def test_patch_empty_value_clears_the_selection(client, monkeypatch):
+@pytest.mark.parametrize("blank", ("", "   "))
+def test_patch_empty_value_clears_the_selection(client, blank):
     tc, _row = client
     created = tc.post("/api/session", data={"name": "s", "endpoint_url": "http://localhost/v1/chat/completions", "model": "m",
         "skip_validation": "true"}).json()
-    response = tc.patch(f"/api/session/{created['id']}", data={"cwd": "   "})
+    response = tc.patch(f"/api/session/{created['id']}", data={"cwd": blank})
     assert response.status_code == 200
     assert response.json()["cwd"] in (None, "")
     assert _row(created["id"]).cwd in (None, "")
