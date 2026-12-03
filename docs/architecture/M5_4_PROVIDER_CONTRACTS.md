@@ -128,14 +128,27 @@ non-ChatGPT reasoning models get documented levels from models.dev's
 charge, missing usage stays unknown, provider-reported cost wins. Evidence:
 `tests/test_native_reasoning_contract.py` (14) + the affected round (1213).
 
-## Remaining M5.4 work (subsequent increments)
+## M5.4 implementation and remaining live evidence
 
-Multi-account pools/rotation, provider health/cooldown scheduling and safe
-fallback (distinct from rotation; never blind retry of side-effecting
-operations), models.dev metadata cache with TTL/ETag + provenance + per-model
-overrides, pricing/context resolution UI, reasoning-effort configuration UI,
-Claude Code/Codex login-flow integration under permitted terms, and the hosted
-two-independent-provider acceptance (an authorized second provider).
+The subsequent increments added the owner-scoped
+[account pool and fallback contract](PROVIDER_ACCOUNT_POOLS.md), the
+bounded models.dev cache and per-field provenance, and
+[native reasoning and usage accounting](NATIVE_REASONING.md).
+The Gateway, Web, CLI and TUI use the same account reasoning preference
+and route-bound model limits. Unknown limits and usage are not treated
+as unlimited, free or zero.
+
+These are verified local contracts, not proof of provider availability or
+billing. Cooldowns are advisory for configured fallback chains and
+in-memory health is not durable policy. Provider quotas and cache behavior
+still need evidence from actual supported accounts. The official login
+flow boundaries remain the same; no integration or authorization is
+inferred from having a subscription.
+
+The open acceptance gate is a tested pair of independently authorized
+providers, an available local-compatible fallback where applicable, and
+confirmed usage, cache, reasoning effort and credential isolation across
+the versions used for those runs.
 
 ### Running the live tool matrix across independent providers
 
