@@ -864,6 +864,12 @@ class WebReminderCreate(BaseModel):
     scheduled_at: str = Field(min_length=20, max_length=40)
 
 
+class WebReminderReschedule(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    expected_revision: int = Field(ge=0, le=(1 << 53) - 1)
+    scheduled_at: str = Field(min_length=20, max_length=40)
+
+
 def _reminder_context(request: Request, *, write: bool):
     owner, epoch = _private_gateway_account(request, write=write)
     store = getattr(request.app.state, "gateway_reminders", None)
@@ -913,6 +919,31 @@ def schedule_reminder(body: WebReminderCreate, request: Request, response: Respo
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     response.status_code = 200 if replayed else 201
+    response.headers["Cache-Control"] = "no-store"
+    return record
+
+
+@router.patch("/workflows/reminders/{reminder_id}")
+def reschedule_reminder(
+    reminder_id: str, body: WebReminderReschedule, request: Request, response: Response,
+) -> dict:
+    from src.gateway_reminders import ReminderConflict
+
+    store, owner, epoch = _reminder_context(request, write=True)
+    if getattr(request.app.state, "gateway_reminders_scheduling", True) is not True:
+        raise HTTPException(503, "The private Web reminder runner is disabled")
+    try:
+        record = store.reschedule(
+            reminder_id, owner=owner, epoch=epoch, expected_revision=body.expected_revision,
+            scheduled_at=_utc_reminder_instant(body.scheduled_at),
+            now=datetime.now(timezone.utc).replace(tzinfo=None),
+        )
+    except ReminderConflict as exc:
+        raise HTTPException(409, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    if record is None:
+        raise HTTPException(404, "Reminder not found")
     response.headers["Cache-Control"] = "no-store"
     return record
 

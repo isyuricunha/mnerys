@@ -184,10 +184,23 @@ async def test_gateway_schedules_once_and_existing_web_notification_routes_recei
         assert replay.status_code == 200 and replay.json() == created.json()
         assert (await client.get(url, headers=bob)).json()["reminders"] == []
         assert (await client.post(f"{url}/{identifier}/cancel", headers=bob)).status_code == 404
+        patch = f"{url}/{identifier}"
+        new_time = due + timedelta(minutes=15)
+        reschedule = {"scheduled_at": new_time.isoformat(), "expected_revision": 0}
+        assert (await client.patch(patch, headers=bob, json=reschedule)).status_code == 404
+        assert (await client.patch(patch, headers=alice | {"Origin": "http://not-this-host"}, json=reschedule)).status_code == 403
+        moved = await client.patch(patch, headers=cli, json=reschedule)
+        assert moved.status_code == 200, moved.text
+        assert moved.json()["revision"] == 1
+        assert (await client.patch(patch, headers=alice, json=reschedule)).json() == moved.json()
+        assert (await client.patch(patch, headers=alice, json=reschedule | {"scheduled_at": due.isoformat()})).status_code == 409
         assert (await client.get(f"/api/tasks/{identifier}", headers=alice)).status_code == 404
         assert (await client.post(f"/api/tasks/{identifier}/run", headers=alice)).status_code == 404
 
         monkeypatch.setattr(scheduler_module, "_utcnow", lambda: due.replace(tzinfo=None))
+        await scheduler._check_due_tasks()
+        assert (await client.get("/api/tasks/notification-logs", headers=alice)).json()["notifications"] == []
+        monkeypatch.setattr(scheduler_module, "_utcnow", lambda: new_time.replace(tzinfo=None))
         await scheduler._check_due_tasks()
         await scheduler._check_due_tasks()
         assert (await client.get("/api/tasks/notifications", headers=bob)).json() == {"notifications": []}
@@ -272,3 +285,65 @@ def test_two_independent_worker_processes_publish_one_durable_receipt(service, t
     with factory() as db:
         assert db.query(NotificationLog).one().id == issued[0]
         assert db.get(ScheduledTask, receipt["id"]).status == "completed"
+
+
+
+def test_reschedule_is_revision_fenced_and_preserves_original_request(service):
+    adapter, factory, _, _ = service
+    original, _ = _create(adapter)
+    assert original["revision"] == 0
+    identifier = original["id"]
+    scheduled_at = NOW + timedelta(minutes=5)
+    args = {"owner": "alice", "epoch": 100.0, "expected_revision": 0, "scheduled_at": scheduled_at, "now": NOW}
+    assert adapter.reschedule(identifier, **(args | {"owner": "bob", "epoch": 200})) is None
+    assert adapter.reschedule(identifier, **(args | {"epoch": 101})) is None
+    with pytest.raises(ValueError, match="future"):
+        adapter.reschedule(identifier, **(args | {"scheduled_at": NOW}))
+    moved = adapter.reschedule(identifier, **args)
+    assert moved["revision"] == 1 and moved["id"] == identifier
+    assert adapter.reschedule(identifier, **args) == moved  # lost response
+    assert _create(adapter) == (moved, True)  # original create key still replays
+    with pytest.raises(ReminderConflict):
+        _create(adapter, scheduled_at=scheduled_at)  # cannot rebind the original key
+    with pytest.raises(ReminderConflict):
+        adapter.reschedule(identifier, **(args | {"scheduled_at": NOW + timedelta(minutes=8)}))
+    assert adapter.dispatch(NOW + timedelta(seconds=2)) == []
+    assert len(adapter.dispatch(scheduled_at)) == 1
+    assert adapter.dispatch(scheduled_at + timedelta(minutes=1)) == []
+    assert adapter.reschedule(identifier, **args)["status"] == "completed"
+    with pytest.raises(ReminderConflict):
+        adapter.reschedule(identifier, **(args | {"expected_revision": 1, "scheduled_at": scheduled_at + timedelta(days=1)}))
+    with factory() as db:
+        assert db.query(ScheduledTask).count() == db.query(TaskRun).count() == db.query(NotificationLog).count() == 1
+
+
+def test_reschedule_and_delivery_compete_for_same_exact_reminder(service):
+    adapter, factory, _, _ = service
+    original, _ = _create(adapter)
+    ready = Barrier(2)
+    previous = NOW + timedelta(seconds=2)
+    next_time = NOW + timedelta(minutes=2)
+
+    def move():
+        ready.wait(timeout=5)
+        try:
+            return adapter.reschedule(
+                original["id"], owner="alice", epoch=100, expected_revision=0, scheduled_at=next_time, now=NOW,
+            )
+        except ReminderConflict:
+            return None
+
+    def deliver():
+        ready.wait(timeout=5)
+        return adapter.dispatch(previous)
+
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        edit, delivery = threads.submit(move), threads.submit(deliver)
+        moved, immediately = edit.result(timeout=10), delivery.result(timeout=10)
+    if moved:
+        assert moved["revision"] == 1 and not immediately
+        assert len(adapter.dispatch(next_time)) == 1
+    else:
+        assert len(immediately) == 1 and adapter.dispatch(next_time) == []
+    with factory() as db:
+        assert db.query(TaskRun).count() == db.query(NotificationLog).count() == 1

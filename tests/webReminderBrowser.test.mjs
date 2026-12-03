@@ -83,6 +83,34 @@ test('mobile Web form preserves the exact idempotency key after a lost response'
     assert.equal(creates.length, 2);
     assert.deepEqual(creates[0], creates[1]);
     assert.equal(creates[0].scheduled_at, plan.utc);
+    const changes = [];
+    await page.route('**/api/v1/workflows/reminders/gwr-*', async route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      changes.push(route.request().postDataJSON());
+      const server = await route.fetch();
+      assert.equal(server.status(), 200);
+      if (changes.length === 1) return route.abort();
+      return route.fulfill({response: server});
+    });
+    await dialog.getByLabel('Change reminder time: CLI and Web fixture').click();
+    const later = await page.evaluate(original => {
+      const value = new Date(Date.parse(original) + 60 * 60_000);
+      const pad = n => String(n).padStart(2, '0');
+      return [value.getFullYear(), pad(value.getMonth() + 1), pad(value.getDate())].join('-') +
+        'T' + pad(value.getHours()) + ':' + pad(value.getMinutes());
+    }, plan.utc);
+    await dialog.getByLabel('New date and time on this device').fill(later);
+    await dialog.getByRole('button', {name: 'Save new time'}).click();
+    await dialog.getByText('New time not confirmed. Retry the same time or reload to check.').waitFor();
+    await dialog.getByRole('button', {name: 'Save new time'}).click();
+    await dialog.getByText(/Reminder moved to/).waitFor();
+    assert.deepEqual(changes, [changes[0], changes[0]]);
+    assert.equal(changes[0].expected_revision, 0);
+    assert.equal(Date.parse(changes[0].scheduled_at) - Date.parse(plan.utc), 60 * 60_000);
+    const persisted = await page.request.get(base + '/api/v1/workflows/reminders');
+    const entries = (await persisted.json()).reminders.filter(row => row.name === 'CLI and Web fixture');
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].revision, 1);
     await dialog.getByRole('button', {name: 'Cancel reminder: CLI and Web fixture'}).click();
     await dialog.getByText('Reminder cancelled.').waitFor();
     await dialog.getByText(/Cancelled ·/).waitFor();

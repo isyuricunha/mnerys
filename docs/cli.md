@@ -238,16 +238,24 @@ printf '%s\n' 'Water the plants.' | mnerys reminders add \
   --name 'Plants' --at 'YYYY-MM-DDT18:00:00-03:00' \
   --key plants-example-01 --message-stdin
 mnerys reminders list
+mnerys reminders reschedule REMINDER_ID --expected-revision REVISION \
+  --at 'YYYY-MM-DDT20:00:00-03:00'
 mnerys reminders cancel REMINDER_ID
 ```
 
 Replace the example date with a future instant within 366 days. Reuse
 the same key and request after a lost response; it will not schedule a
-second reminder. A different reminder needs a new key. Pending reminders
-can be cancelled, and reminders missed by more than 24 hours expire.
-You can also schedule or cancel from **More tools → Private reminders**
-in Web. Web shows the device time and the exact UTC instant before you
-submit, and retries the exact request if the result was unconfirmed.
+second reminder. A different reminder needs a new key. To change the
+time, use the revision shown in the list. A stale edit is refused; reload
+rather than overwriting a newer change. After an unconfirmed reply,
+repeat the exact ID, time and revision to retry the same edit. Rescheduling
+does not create a second reminder and cannot reopen a delivered reminder.
+Pending reminders can be cancelled, and reminders missed by more than
+24 hours expire.
+
+Use **More tools → Private reminders** in Web to schedule, change the
+time, or cancel. Web shows the device time and the exact UTC instant
+before you submit.
 
 The existing scheduler produces one local receipt. It can show a toast
 inside a signed-in browser and is retained in Web notification history;

@@ -320,6 +320,13 @@ def test_live_installed_cli_schedules_replays_and_cancels_private_reminder(live_
     assert add() == created
     listed = json.loads(_cli(live_env, "reminders", "list", "--json").stdout)
     assert listed["reminders"] == [created]
+    newer = (datetime.now(timezone.utc) + timedelta(hours=3)).isoformat()
+    move = ("reminders", "reschedule", created["id"], "--at", newer,
+            "--expected-revision", str(created["revision"]), "--json")
+    moved = json.loads(_cli(live_env, *move).stdout)
+    assert moved["id"] == created["id"] and moved["revision"] == 1
+    assert json.loads(_cli(live_env, *move).stdout) == moved
+    assert add() == moved
     cancelled = json.loads(_cli(live_env, "reminders", "cancel", created["id"], "--json").stdout)
     assert cancelled["status"] == "cancelled"
     assert add() == cancelled

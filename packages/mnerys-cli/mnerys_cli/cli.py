@@ -163,9 +163,10 @@ def build_parser() -> argparse.ArgumentParser:
     workflows.add_argument("--json", action="store_true", help="structured output")
 
     reminders = _common_parser(subparsers, "reminders", "schedule private one-time Web reminders")
-    reminders.add_argument("action", nargs="?", default="list", choices=("list", "add", "cancel"))
-    reminders.add_argument("reminder_id", nargs="?", help="reminder ID for cancellation")
+    reminders.add_argument("action", nargs="?", default="list", choices=("list", "add", "reschedule", "cancel"))
+    reminders.add_argument("reminder_id", nargs="?", help="reminder ID for rescheduling or cancellation")
     reminders.add_argument("--at", help="explicit-offset ISO instant, including seconds")
+    reminders.add_argument("--expected-revision", type=int, help="reviewed revision from reminders list")
     reminders.add_argument("--name", help="short reminder title")
     reminders.add_argument("--key", help="stable request key; reuse it if a response was lost")
     reminders.add_argument("--message-stdin", action="store_true", help="read reminder text from stdin")

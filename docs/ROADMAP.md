@@ -994,9 +994,11 @@ and restart. The real application startup delivers an overdue-but-still-
 eligible notice with network disabled; the
 browser renders the in-app toast without creating a second log row or
 an operating-system notification. Installed CLI tests exercise
-schedule, repeat, list and cancel. Web supports the same operations;
-Chromium verified local-time conversion, a deliberately lost response,
-retry without duplication, and cancellation on mobile. General workflow definitions, longer
+schedule, repeat, list, reschedule and cancel. Web supports the same
+operations. The same revision-checked time change refuses stale or
+delivered reminders and keeps the original creation key valid. Chromium
+verified local-time conversion, deliberately lost create and edit replies,
+retries without duplication, and cancellation on mobile. General workflow definitions, longer
 resumable runs and Telegram notification delivery remain open. On
 startup, an existing one-time workflow that began before a crash pauses
 for review instead of silently repeating potentially completed effects;
@@ -1062,7 +1064,7 @@ to make the two clients look the same.
 | Capability | Evidence and remaining scope |
 | --- | --- |
 | Setup checklist | Shared progress, skip/resume, a stale revision check, and restart verified. Full configuration and provider testing are still separate. |
-| Private Web reminders | Shared create/list/cancel and the same committed receipt. Web renders the notice; CLI can inspect its receipt metadata. Telegram delivery is not part of this proof. |
+| Private Web reminders | Shared create/list/reschedule/cancel and the same committed receipt. Web renders the notice; CLI can inspect its receipt metadata. Telegram delivery is not part of this proof. |
 | Saved conversations | CLI list/history read persisted Gateway data. Signed-in Web name and reasoning edits and noninteractive CLI edits share revision-checked storage; authenticated application and installed CLI tests cover rejection without partial changes. The Web model picker updates only after server confirmation, and existing-tab sends no longer reapply a cached route over a CLI change. Signed-in registered Web choices now use the same revision-checked write as the CLI and honor the Web's configured model inventory without requiring provider reachability. Registered choices use the same saved inventory on both surfaces. Only the CLI can probe a never-configured endpoint to bootstrap; unauthenticated/local legacy writes remain separate. |
 | Text attachments | Noninteractive CLI text imports and Web history use the same owner-checked upload and persisted chat flow. Synthetic provider plus real SQLite/PostgreSQL 17 verified ordinary message and attachment remain separate and tools stay blocked. Broader media parity is not verified. |
 | Models, agent profiles, permissions and approvals | The CLI lists the Web's configured visible model IDs and owner-scoped endpoints without probing providers or exposing credentials. Exact model IDs take precedence over short aliases. The CLI can inspect approval history and a pending-action summary. A regular bearer token does not gain decision authority. Continue validating setup, configuration and the interactive review path. |

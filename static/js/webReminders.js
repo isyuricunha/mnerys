@@ -55,7 +55,7 @@ export function initWebReminders(apiBase) {
     retry.hidden = !pending;
     retry.disabled = busy || !available;
     reload.disabled = busy;
-    for (const button of list.querySelectorAll('button')) button.disabled = busy || !available;
+    for (const control of list.querySelectorAll('button, input')) control.disabled = busy || !available;
   }
 
   async function request(path = '', method = 'GET', body) {
@@ -67,6 +67,75 @@ export function initWebReminders(apiBase) {
     const response = await fetch(endpoint + path, options);
     if (!response.ok) throw Object.assign(new Error('Reminder request failed'), {status: response.status});
     return response.json();
+  }
+
+  function rescheduleForm(row) {
+    const details = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = 'Change time';
+    summary.setAttribute('aria-label', 'Change reminder time: ' + row.name);
+    const form = document.createElement('form');
+    const label = document.createElement('label');
+    label.textContent = 'New date and time on this device';
+    const input = document.createElement('input');
+    input.type = 'datetime-local';
+    input.required = true;
+    label.append(input);
+    const preview = document.createElement('p');
+    preview.setAttribute('aria-live', 'polite');
+    const submit = document.createElement('button');
+    submit.type = 'submit';
+    submit.textContent = 'Save new time';
+    form.append(label, preview, submit);
+    details.append(summary, form);
+    input.addEventListener('input', () => {
+      const instant = reminderLocalInstant(input.value);
+      preview.textContent = instant ? 'On this device: ' + localLabel(instant) + ' · UTC: ' + instant : '';
+    });
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (busy || !available || !form.reportValidity()) return;
+      const instant = reminderLocalInstant(input.value);
+      if (!instant || Date.parse(instant) <= Date.now()) {
+        status.textContent = 'Choose a valid future time.';
+        input.focus();
+        return;
+      }
+      void reschedule(row, instant);
+    });
+    return details;
+  }
+
+  async function reschedule(row, instant) {
+    busy = true;
+    lock();
+    let replaced = false;
+    try {
+      const saved = await request('/' + encodeURIComponent(row.id), 'PATCH', {
+        scheduled_at: instant, expected_revision: row.revision,
+      });
+      if (!reminderPayload(saved) || saved.id !== row.id || Date.parse(saved.scheduled_at) !== Date.parse(instant)
+          || ![row.revision, row.revision + 1].includes(saved.revision)) {
+        throw new Error('Invalid reschedule confirmation');
+      }
+      status.textContent = saved.status === 'active' ? 'Reminder moved to ' + localLabel(saved.scheduled_at) + '.'
+        : 'The reminder is ' + LABEL[saved.status].toLowerCase() + '.';
+      try {
+        await readList();
+        replaced = true;
+      } catch {
+        available = false;
+        status.textContent += ' Reload the list to see it.';
+      }
+    } catch (error) {
+      status.textContent = error.status === 409 ? 'The reminder changed or is no longer pending. Reload the list.'
+        : error.status === 422 ? 'Choose a future time within 366 days.'
+          : 'New time not confirmed. Retry the same time or reload to check.';
+    } finally {
+      busy = false;
+      lock();
+      if (replaced && dialog.open) reload.focus();
+    }
   }
 
   function putList(rows, more) {
@@ -85,6 +154,7 @@ export function initWebReminders(apiBase) {
         button.setAttribute('aria-label', 'Cancel reminder: ' + row.name);
         button.addEventListener('click', () => void cancel(row.id));
         item.append(button);
+        if (Number.isSafeInteger(row.revision) && row.revision >= 0) item.append(rescheduleForm(row));
       }
       list.append(item);
     }

@@ -6,6 +6,7 @@ agent loop, and it never renders decisions for approvals.
 
 import json
 import re
+from datetime import datetime
 from typing import Any, Self
 from urllib.parse import quote
 
@@ -367,6 +368,21 @@ class GatewayClient:
             "POST", "/api/v1/workflows/reminders", json_body=payload,
         )))
 
+    def reschedule_reminder(self, identifier: str, *, scheduled_at: str, expected_revision: int) -> dict:
+        path = "/api/v1/workflows/reminders/" + quote(identifier, safe="")
+        result = self._reminder_summary(self._json_reminder(self._request(
+            "PATCH", path, json_body={"scheduled_at": scheduled_at, "expected_revision": expected_revision},
+        )))
+        try:
+            asked = datetime.fromisoformat(scheduled_at.replace("Z", "+00:00"))
+            confirmed = datetime.fromisoformat(result["scheduled_at"].replace("Z", "+00:00"))
+            if (result["id"] != identifier or asked.tzinfo is None or confirmed.tzinfo is None
+                    or asked != confirmed or result.get("revision") not in (expected_revision, expected_revision + 1)):
+                raise ValueError
+        except ValueError:
+            raise MnerysCliError("Gateway did not confirm the requested reminder time") from None
+        return result
+
     def cancel_reminder(self, identifier: str) -> dict:
         path = "/api/v1/workflows/reminders/" + quote(identifier, safe="") + "/cancel"
         return self._reminder_summary(self._json_reminder(self._request("POST", path)))
@@ -387,7 +403,13 @@ class GatewayClient:
         if (not all(isinstance(result.get(key), str) for key in keys)
                 or result["destination"] != "web" or result["delivery"] != "in_app_only"):
             raise MnerysCliError("Gateway did not confirm a private Web reminder")
-        return {key: result[key] for key in keys}
+        summary = {key: result[key] for key in keys}
+        if "revision" in result:
+            revision = result["revision"]
+            if type(revision) is not int or not 0 <= revision < (1 << 53):
+                raise MnerysCliError("Gateway returned an invalid reminder revision")
+            summary["revision"] = revision
+        return summary
 
     def reasoning(self) -> dict:
         """Read the account-global Chat/Utility/Research reasoning preference."""
