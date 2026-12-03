@@ -646,3 +646,28 @@ def test_export_does_not_disclose_foreign_or_oversized_conversations(v1_app, cli
     monkeypatch.setattr(gateway_session_export, "_MAX_EXPORT_BYTES", 120)
     too_big = client.get("/api/v1/sessions/owned-export/export")
     assert too_big.status_code == 413 and "aaa" not in too_big.text
+
+
+
+def test_settings_and_history_reads_need_no_session_hydration(v1_app, client, monkeypatch):
+    _auth(client)
+    manager = v1_app.state.session_manager
+    manager.create_session(session_id="read-only-meta", name="Owned", model="fixture",
+                           endpoint_url="http://127.0.0.1:9/v1", owner=OWNER)
+    with core_database.SessionLocal.begin() as db:
+        db.add_all([
+            DbChatMessage(id="discard-corrupt", session_id="read-only-meta", role="assistant",
+                          content="Should not display", meta_data='{"hidden":'),
+            DbChatMessage(id="good-history", session_id="read-only-meta", role="assistant",
+                          content="Saved response", meta_data='{}'),
+        ])
+    def do_not_hydrate(_session_id):
+        pytest.fail("A saved-session read must not hydrate the runtime")
+
+    monkeypatch.setattr(manager, "get_session", do_not_hydrate)
+    settings = client.get("/api/v1/sessions/read-only-meta/settings")
+    assert settings.status_code == 200 and settings.json()["name"] == "Owned"
+    page = client.get("/api/v1/sessions/read-only-meta")
+    assert page.status_code == 200 and page.headers["Cache-Control"] == "private, no-store"
+    assert page.json()["history"] == [{"role": "assistant", "content": "Saved response", "metadata": {}}]
+    assert page.json()["total"] == 2

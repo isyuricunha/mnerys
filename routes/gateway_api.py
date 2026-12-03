@@ -429,17 +429,17 @@ async def create_session(body: SessionCreateBody, request: Request) -> dict:
 
 
 @router.get("/sessions/{session_id}")
-async def session_detail(
-    session_id: str, request: Request, limit: int = 200, offset: int = 0,
+def session_detail(
+    session_id: str, request: Request, response: Response, limit: int = 200, offset: int = 0,
 ) -> dict:
     """Owner-scoped session metadata plus persisted, sanitized history."""
-    admission, session = _admit(request, session_id)
+    owner = _require_owner(request)
+    response.headers["Cache-Control"] = "private, no-store"
     from src.gateway_session_store import SessionStoreError, session_history_page
 
     try:
         return session_history_page(
-            session_id, owner=admission.principal.owner_id,
-            incarnation=getattr(session, "incarnation_id", None), limit=limit, offset=offset,
+            session_id, owner=owner, limit=limit, offset=offset,
         )
     except SessionStoreError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
@@ -460,15 +460,13 @@ def export_gateway_session(session_id: str, request: Request, response: Response
 
 
 @router.get("/sessions/{session_id}/settings")
-async def conversation_settings(session_id: str, request: Request, response: Response) -> dict:
+def conversation_settings(session_id: str, request: Request, response: Response) -> dict:
     from src.gateway_session_store import SessionStoreError, read_session_settings
 
-    admission, session = _admit(request, session_id)
+    owner = _require_owner(request)
     response.headers["Cache-Control"] = "no-store"
     try:
-        return read_session_settings(
-            session_id, owner=admission.principal.owner_id, incarnation=getattr(session, "incarnation_id", None),
-        )
+        return read_session_settings(session_id, owner=owner)
     except SessionStoreError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 

@@ -90,15 +90,17 @@ def list_owner_sessions(owner: str) -> list[dict]:
         db.close()
 
 
-def _read_session_metadata(db, session_id: str, owner: str, incarnation: str | None) -> dict:
+def _read_session_metadata(db, session_id: str, owner: str):
     parent = db.query(
         DbSession.id, DbSession.name, DbSession.model, DbSession.mode, DbSession.cwd, DbSession.endpoint_id,
-        DbSession.yolo_enabled, DbSession.reasoning_effort, DbSession.revision,
-    ).filter(
-        DbSession.id == session_id, DbSession.owner == owner, DbSession.incarnation_id == incarnation,
-    ).first()
+        DbSession.yolo_enabled, DbSession.reasoning_effort, DbSession.revision, DbSession.incarnation_id,
+    ).filter(DbSession.id == session_id, DbSession.owner == owner).first()
     if parent is None:
-        raise SessionStoreError("Session no longer exists", status_code=404)
+        raise SessionStoreError("Session not found", status_code=404)
+    return parent
+
+
+def _public_session_metadata(parent) -> dict:
     return {
         "id": parent.id, "name": parent.name, "model": parent.model,
         "mode": parent.mode or "chat", "cwd": parent.cwd, "endpoint_id": parent.endpoint_id,
@@ -107,13 +109,14 @@ def _read_session_metadata(db, session_id: str, owner: str, incarnation: str | N
     }
 
 
-def read_session_settings(session_id: str, *, owner: str, incarnation: str | None) -> dict:
+def read_session_settings(session_id: str, *, owner: str) -> dict:
+    """Metadata-only lookup; never hydrate or touch the conversation."""
     with _db() as db:
-        return _read_session_metadata(db, session_id, owner, incarnation)
+        return _public_session_metadata(_read_session_metadata(db, session_id, owner))
 
 
 def session_history_page(
-    session_id: str, *, owner: str, incarnation: str | None, limit: int, offset: int,
+    session_id: str, *, owner: str, limit: int, offset: int,
 ) -> dict:
     """One persisted, sanitized history page for an owner-checked session."""
     from routes.chat_helpers import strip_tui_local_context
@@ -121,11 +124,11 @@ def session_history_page(
 
     db = _db()
     try:
-        settings = _read_session_metadata(db, session_id, owner, incarnation)
+        parent = _read_session_metadata(db, session_id, owner)
         from sqlalchemy import exists
         current_parent = exists().where(
             DbSession.id == DbChatMessage.session_id, DbSession.owner == owner,
-            DbSession.incarnation_id == incarnation,
+            DbSession.incarnation_id == parent.incarnation_id,
         )
         messages = db.query(DbChatMessage).filter(DbChatMessage.session_id == session_id, current_parent)
         total = messages.count()
@@ -142,10 +145,10 @@ def session_history_page(
             meta: dict = {}
             if row.meta_data:
                 try:
-                    meta = json.loads(row.meta_data) or {}
-                except (ValueError, TypeError):
-                    meta = {}
-            if meta.get("hidden"):
+                    meta = json.loads(row.meta_data)
+                except (ValueError, TypeError, RecursionError):
+                    continue
+            if not isinstance(meta, dict) or meta.get("hidden"):
                 continue
             history.append({
                 "role": row.role,
@@ -153,7 +156,7 @@ def session_history_page(
                 "metadata": meta,
             })
         return {
-            "session": settings,
+            "session": _public_session_metadata(parent),
             "history": history,
             "total": total,
             "offset": page_offset,

@@ -192,6 +192,11 @@ _SCENARIO = textwrap.dedent("""
         assert saved_view.status_code == 200 and "literal reply" in saved_view.text
         exported = http.get("/api/v1/sessions/export-fixture/export")
         assert exported.status_code == 200 and len(exported.json()["messages"]) == 3
+        metadata_only = http.get("/api/v1/sessions/export-fixture/settings")
+        assert metadata_only.status_code == 200 and metadata_only.json()["name"] == "Export fixture"
+        read_after_restart = http.get("/api/v1/sessions/export-fixture")
+        assert read_after_restart.status_code == 200
+        assert "Unmarked corrupt metadata." not in read_after_restart.text
         saved = http.get(reminders)
         assert saved.status_code == 200, saved.status_code
         records = saved.json()["reminders"]
