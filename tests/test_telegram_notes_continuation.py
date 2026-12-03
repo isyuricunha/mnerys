@@ -110,6 +110,7 @@ async def test_exact_telegram_callback_uses_shared_durable_notes_continuation(mo
 async def test_browser_transfer_and_real_poll_callback_keep_tool_data_in_mnerys(monkeypatch, decision_index):
     import asyncio
     import json
+    from importlib import import_module
 
     from fastapi import FastAPI
     import httpx
@@ -149,12 +150,15 @@ async def test_browser_transfer_and_real_poll_callback_keep_tool_data_in_mnerys(
     monkeypatch.setattr("routes.gateway_notes_adapter.server_notes_decision_fence", lambda: fence)
     monkeypatch.setattr("routes.gateway_notes_adapter.server_notes_event_journal", lambda: journal)
     monkeypatch.setattr("routes.chat_routes._clear_orphaned_session_endpoint", lambda *a, **k: False)
-    monkeypatch.setattr("routes.chat_helpers.resolve_session_auth", lambda *a, **k: None)
+    # Patch the module the transport imports, not a stale package attribute
+    # that an import-isolation fixture may have temporarily changed.
+    chat_helpers = import_module("routes.chat_helpers")
+    monkeypatch.setattr(chat_helpers, "resolve_session_auth", lambda *a, **k: None)
 
     def save(current, _manager, _sid, text, _metrics, **_options):
         current.history.append(ChatMessage("assistant", text, {"_db_id": "telegram-poll-saved"}))
 
-    monkeypatch.setattr("routes.chat_helpers.save_assistant_response", save)
+    monkeypatch.setattr(chat_helpers, "save_assistant_response", save)
     events, published, answers = [], [], []
 
     def wire(path, raw):
@@ -232,7 +236,9 @@ async def test_browser_transfer_and_real_poll_callback_keep_tool_data_in_mnerys(
             assert fence.status(owner="alice", session_id=session.id, approval_id=original.approval_id).state != "completed"
         release_response.set()
         await asyncio.wait_for(asyncio.shield(run.task), timeout=10)
-        assert run.status == "done"
+        assert run.status == "done", (
+            run.outcome.state, run.outcome.failure_code, [event.type for event in run.buffer],
+        )
         target_state = "completed" if decision_index == 0 else "denied"
         assert fence.status(owner="alice", session_id=session.id, approval_id=original.approval_id).state == target_state
         assert [message.role for message in session.history] == ["user", "assistant"]

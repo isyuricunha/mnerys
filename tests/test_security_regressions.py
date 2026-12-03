@@ -18,6 +18,7 @@ import importlib
 from pathlib import Path
 
 import pytest
+from tests.helpers.import_state import clear_module, preserve_import_state
 from tests.helpers.js_modules import email_library_source
 
 
@@ -395,37 +396,37 @@ def test_build_user_content_skips_cross_owner_attachments(tmp_path):
 def test_chat_preprocess_does_not_surface_cross_owner_attachment(tmp_path, monkeypatch):
     import asyncio
     from types import SimpleNamespace
-    for mod_name in ("src.chat_handler", "routes.chat_helpers"):
-        sys.modules.pop(mod_name, None)
-    _stub_core_database_for_route_imports(monkeypatch)
-    from src.chat_handler import ChatHandler
-    from src.upload_handler import UploadHandler
-    from src import settings
+    modules = ("src.chat_handler", "routes.chat_helpers")
+    with preserve_import_state(*modules), monkeypatch.context() as isolated:
+        for name in modules:
+            clear_module(name)
+        _stub_core_database_for_route_imports(isolated)
+        from src.chat_handler import ChatHandler
+        from src.upload_handler import UploadHandler
+        from src import settings
 
-    upload_dir, _alice_id, bob_id = _make_upload_store(tmp_path)
-    handler = UploadHandler(str(tmp_path), str(upload_dir))
-    monkeypatch.setattr("src.chat_handler.UPLOAD_DIR", str(upload_dir))
-    monkeypatch.setattr(
-        settings,
-        "get_setting",
-        lambda key, default=None: False if key == "vision_enabled" else default,
-    )
-
-    chat_handler = ChatHandler(None, None, None, None, None, handler)
-    sess = SimpleNamespace(id="s1", owner="alice", model="text-model")
-
-    _enhanced, user_content, _text_ctx, _yt, attachment_meta = asyncio.run(
-        chat_handler.preprocess_message(
-            "hello",
-            [bob_id],
-            sess,
+        upload_dir, _alice_id, bob_id = _make_upload_store(tmp_path)
+        handler = UploadHandler(str(tmp_path), str(upload_dir))
+        isolated.setattr("src.chat_handler.UPLOAD_DIR", str(upload_dir))
+        isolated.setattr(
+            settings,
+            "get_setting",
+            lambda key, default=None: False if key == "vision_enabled" else default,
         )
-    )
 
-    assert attachment_meta == []
-    assert user_content == "hello"
-    for mod_name in ("src.chat_handler", "routes.chat_helpers"):
-        sys.modules.pop(mod_name, None)
+        chat_handler = ChatHandler(None, None, None, None, None, handler)
+        sess = SimpleNamespace(id="s1", owner="alice", model="text-model")
+
+        _enhanced, user_content, _text_ctx, _yt, attachment_meta = asyncio.run(
+            chat_handler.preprocess_message(
+                "hello",
+                [bob_id],
+                sess,
+            )
+        )
+
+        assert attachment_meta == []
+        assert user_content == "hello"
 
 
 def test_document_upload_lookup_rejects_cross_owner_marker(tmp_path, monkeypatch):
