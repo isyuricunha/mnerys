@@ -1498,6 +1498,19 @@ class GatewayTurns:
                 request=request, settings=settings,
                 persistence=persistence, approval_store=approval_store,
             )
+        shared_records = records if web_strict_text else None
+        if shared_records is not None:
+            from src.gateway_turn_records import SqlTurnRecords
+
+            if (
+                not isinstance(shared_records, SqlTurnRecords)
+                or turn_id is not None or client_rendering or not owner
+                or getattr(session, "incognito", False)
+                or settings.interaction_mode != "chat" or settings.offered_tools
+                or not require_trusted_text_persistence(persistence).emit_message_saved_events
+                or not getattr(session, "incarnation_id", None)
+            ):
+                raise AdmissionDenied(403, "Invalid shared Web text projection")
         delivery = self.open_composed_text_events(
             admission, session,
             context_owner=context_owner,
@@ -1508,18 +1521,35 @@ class GatewayTurns:
             approval_store=approval_store,
             persistence=persistence,
             client_rendering=client_rendering,
-            records=records,
+            records=None if shared_records is not None else records,
             turn_id=turn_id,
         )
+        journal = None
+        if shared_records is not None:
+            from src.gateway_web_recovery import SharedWebTextJournal
+
+            try:
+                journal = SharedWebTextJournal(
+                    shared_records, owner=owner, session_id=session_id,
+                    incarnation_id=session.incarnation_id,
+                )
+            except Exception:
+                raise AdmissionDenied(503, "Shared Web turn records are unavailable") from None
         # start_detached_typed creates the inherited drain task immediately.
         # ContextVars are copied into that task, sealing its approvals as
         # notes-origin without changing unrelated direct/legacy turns.
-        with bind_gateway_approval_origin("notes_v1" if web_native_notes else ""):
-            return self._turns.start_detached_typed(
-                session_id, delivery.events, delivery.outcome,
-                web_strict_text=web_strict_text,
-                web_native_notes=web_native_notes,
-            )
+        try:
+            with bind_gateway_approval_origin("notes_v1" if web_native_notes else ""):
+                return self._turns.start_detached_typed(
+                    session_id, journal.wrap(delivery.events) if journal else delivery.events, delivery.outcome,
+                    web_strict_text=web_strict_text,
+                    web_native_notes=web_native_notes,
+                    **({"run_id": journal.turn_id, "on_drained": journal.drained} if journal else {}),
+                )
+        except Exception:
+            if journal:
+                journal.drained("error")
+            raise
 
     def resume_composed_detached_text_events(
         self,

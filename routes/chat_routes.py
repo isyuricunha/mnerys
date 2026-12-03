@@ -3463,6 +3463,7 @@ def setup_chat_routes(
                     memory_manager=memory_manager,
                     memory_vector=memory_vector,
                     webhook_manager=webhook_manager,
+                    records=getattr(request.app.state, "gateway_turn_records", None),
                     after_user_saved=lambda: fire_message_event(
                         request, webhook_manager, session, sess, message,
                         compare_mode=False,

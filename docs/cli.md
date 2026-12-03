@@ -254,7 +254,10 @@ approval. Choose **Watch status** on the active Web page, or use
 shows a bounded live preview of already-recorded assistant text from
 Gateway turns, and `--live` opts the CLI into the same preview on standard
 error. The committed answer remains separate. This is not raw provider
-streaming; older Web turns may have only saved status. Stopping or timing
+streaming. The signed-in Web HTTP strict text profile also shares this
+view when the server enables that profile and durable records are
+available. The ordinary legacy Web composer is not migrated by this
+change and may have only saved status. Stopping or timing
 out in either client does not cancel the turn. Web waits up to two minutes;
 CLI accepts 1–300 seconds and reports a timeout separately from a saved
 terminal state. Removed sessions cannot be opened through it.

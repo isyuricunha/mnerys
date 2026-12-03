@@ -1,6 +1,6 @@
 """Controlled real HTTP strict-text cutover and fail-closed legacy selection.
 
-No external provider, production session, real DB, Web UI or deployment.
+No external provider, production session, Web UI or deployment.
 Web and Gateway use the same inherited Agent Loop/session writers here.
 """
 
@@ -19,6 +19,7 @@ from src.gateway_web_text_cutover import eligible_strict_web_text_turn
 from src.turn_service import TurnService
 from core.models import ChatMessage
 from tests.test_mnerys_gateway_text_persistence import PersistPorts, persisted_fixture
+from tests.test_mnerys_turn_records_integration import records_engine
 
 
 class _WebChatPorts(PersistPorts):
@@ -314,6 +315,8 @@ async def test_actual_web_chat_route_dispatches_opted_in_strict_profile(
         )
         request._form["profile_id"] = profile_id
     returned = object()
+    record_store = object()
+    request.app.state.gateway_turn_records = record_store
     calls = []
 
     def routed(**kwargs):
@@ -329,6 +332,7 @@ async def test_actual_web_chat_route_dispatches_opted_in_strict_profile(
     assert calls[0]["text"] == "hello"
     assert calls[0]["admission"].session_id == "session-1"
     assert calls[0]["session"].id == "session-1"
+    assert calls[0]["records"] is record_store
     private_context = calls[0]["profile_context"]
     if profile_id:
         guarded = private_context.model_messages(calls[0]["admission"])
@@ -657,6 +661,113 @@ async def test_exact_web_resume_keeps_same_sse_cursor_and_saved_receipt(
         assert len(saved) == 1
     finally:
         agent_runs._RUNS.pop(session.id, None)
+        if run.evict_task:
+            run.evict_task.cancel()
+            await asyncio.gather(run.evict_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["complete", "save_failure", "cancel_before_start"])
+async def test_web_origin_uses_the_same_durable_text_view_and_confirmed_terminal(
+    records_engine, monkeypatch, outcome,
+):
+    from uuid import uuid4
+
+    from core.database import GatewayApproval, GatewayTurn, GatewayTurnEvent, Session as DbSession
+    from routes import gateway_api
+    from src.gateway_admission import Principal
+    from src.gateway_turn_records import SqlTurnRecords
+
+    factory, _ = records_engine
+    records = SqlTurnRecords(factory, GatewayTurn, GatewayTurnEvent, GatewayApproval)
+    admission, session, _original_ports, opts, saved = persisted_fixture()
+    # Keep the existing issued session ID; a unique lifetime distinguishes
+    # successive runs against the same disposable PostgreSQL test fixture.
+    session.incarnation_id = uuid4().hex
+    with factory.begin() as db:
+        old = db.get(DbSession, session.id)
+        if old:
+            old.incarnation_id = session.incarnation_id
+        else:
+            db.add(DbSession(id=session.id, owner="alice", incarnation_id=session.incarnation_id,
+                             name="Fixture", endpoint_url="http://127.0.0.1:9/v1", model="fixture"))
+
+    ports = _chat_ports(opts)
+    monkeypatch.setattr(gateway_text_adapter, "LegacyChatContextPorts", lambda: ports)
+    partial_seen, release = asyncio.Event(), asyncio.Event()
+    model_runs = []
+
+    async def model(*args, **kwargs):
+        model_runs.append(True)
+        yield 'data: {"delta":"Background reasoning not in shared preview","thinking":true}\n\n'
+        yield 'data: {"delta":"Web partial"}\n\n'
+        partial_seen.set()
+        await release.wait()
+        yield 'data: {"delta":" answer."}\n\n'
+        yield "data: [DONE]\n\n"
+
+    def failed_saver(*args, **kwargs):
+        raise RuntimeError("fixture write failure")
+
+    monkeypatch.setattr(runtime, "stream_agent_loop", model)
+    monkeypatch.setattr(gateway_api, "principal_for_chat_request", lambda req: Principal(
+        req.headers.get("x-test-actor"), "bearer",
+    ))
+    application = FastAPI()
+    application.include_router(gateway_api.router)
+    application.state.gateway_turn_records = records
+    p = opts["persistence"]
+    turns = TurnService()
+    response = gateway_text_adapter.start_strict_text_web_response(
+        gateway=GatewayTurns(turns), admission=admission, session=session,
+        text="A simple question", session_manager=p.session_manager,
+        chat_handler=opts["chat_handler"], chat_processor=opts["chat_processor"], privileges={},
+        assistant_writer=failed_saver if outcome == "save_failure" else p.saver,
+        interrupted_writer=p.interrupted_writer, records=records,
+    )
+    turn = response.headers["x-odysseus-run-id"]
+    run = agent_runs.get_matching_run(session.id, turn, mode="typed")
+    assert run and run.web_strict_text
+    url = f"/api/v1/turns/{turn}/saved-view?after_text=0"
+    try:
+        if outcome == "cancel_before_start":
+            assert turns.stop(session.id, turn)
+            await asyncio.gather(run.task, return_exceptions=True)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://fixture") as client:
+            denied = await client.get(url, headers={"x-test-actor": "bob"})
+            assert denied.status_code == 404 and "Web partial" not in denied.text
+            if outcome != "cancel_before_start":
+                await asyncio.wait_for(partial_seen.wait(), timeout=5)
+                visible = await client.get(url, headers={"x-test-actor": "alice"})
+                assert visible.status_code == 200
+                assert visible.json()["preview"] == "Web partial"
+                assert visible.json()["status"] == "running" and visible.json()["text"] is None
+                assert "Background reasoning" not in visible.text
+                release.set()
+            web_frames = "".join([frame async for frame in response.body_iterator])
+            await asyncio.gather(run.task, return_exceptions=True)
+            confirmed = await client.get(url, headers={"x-test-actor": "alice"})
+            assert confirmed.status_code == 200
+            view = confirmed.json()
+            assert view["turn_id"] == turn
+            assert view["preview"] == ""
+            assert "Background reasoning" not in str(list(records.iter_events(turn_id=turn, owner="alice")))
+            if outcome == "complete":
+                assert view["status"] == "completed" and view["text"] == "Web partial answer."
+                assert "final_response" in web_frames and len(saved) == 1
+            elif outcome == "save_failure":
+                assert view["status"] == "failed" and view["text"] is None
+                assert "final_response" not in web_frames and not saved
+            else:
+                assert view["status"] == "cancelled" and view["text"] is None
+                assert not saved and not model_runs
+        assert len(model_runs) == (0 if outcome == "cancel_before_start" else 1)
+    finally:
+        release.set()
+        agent_runs._RUNS.pop(session.id, None)
+        if not run.task.done():
+            run.task.cancel()
+            await asyncio.gather(run.task, return_exceptions=True)
         if run.evict_task:
             run.evict_task.cancel()
             await asyncio.gather(run.evict_task, return_exceptions=True)

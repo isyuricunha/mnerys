@@ -11,6 +11,7 @@ import json
 import re
 from typing import Any
 
+from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
 from routes.chat_helpers import LegacyChatContextPorts
@@ -53,6 +54,7 @@ def start_strict_text_web_response(
     memory_vector: Any = None,
     webhook_manager: Any = None,
     after_user_saved: Callable[[], None] | None = None,
+    records: Any = None,
 ) -> StreamingResponse:
     """Run an admitted, persisted, no-tools text turn in the inherited engine."""
     owner = owner_for_admitted_context(admission, session, session.id)
@@ -95,34 +97,38 @@ def start_strict_text_web_response(
             profile_scoped=profile_context is not None,
         )
 
-    delivery = gateway.open_composed_detached_text_events(
-        admission, session,
-        context_owner=owner,
-        request=TextTurnRequest(text, attachment_ids),
-        ports=ports,
-        chat_handler=chat_handler,
-        chat_processor=chat_processor,
-        settings=TrustedTextTurnSettings(
-            privileges=privileges,
-            interaction_mode="chat",
-            max_rounds=1,
-            persist_verified_text_attachments=bool(attachment_ids),
-            enable_model_fallback=enable_model_fallback,
-            allowed_fallback_models=allowed_fallback_models,
-            profile_context=profile_context,
-        ),
-        persistence=TrustedTextPersistence(
-            session_manager=session_manager,
-            saver=assistant_writer,
-            interrupted_writer=interrupted_writer,
-            emit_message_saved_events=True,
-            after_user_saved=after_user_saved,
-            after_assistant_saved=(
-                after_assistant_saved if post_response_runner is not None else None
+    try:
+        delivery = gateway.open_composed_detached_text_events(
+            admission, session,
+            context_owner=owner,
+            request=TextTurnRequest(text, attachment_ids),
+            ports=ports,
+            chat_handler=chat_handler,
+            chat_processor=chat_processor,
+            settings=TrustedTextTurnSettings(
+                privileges=privileges,
+                interaction_mode="chat",
+                max_rounds=1,
+                persist_verified_text_attachments=bool(attachment_ids),
+                enable_model_fallback=enable_model_fallback,
+                allowed_fallback_models=allowed_fallback_models,
+                profile_context=profile_context,
             ),
-        ),
-        web_strict_text=True,
-    )
+            persistence=TrustedTextPersistence(
+                session_manager=session_manager,
+                saver=assistant_writer,
+                interrupted_writer=interrupted_writer,
+                emit_message_saved_events=True,
+                after_user_saved=after_user_saved,
+                after_assistant_saved=(
+                    after_assistant_saved if post_response_runner is not None else None
+                ),
+            ),
+            web_strict_text=True,
+            records=records if owner and getattr(session, "incarnation_id", None) else None,
+        )
+    except AdmissionDenied as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
 
     async def frames() -> AsyncIterator[str]:
         yield "data: " + json.dumps({

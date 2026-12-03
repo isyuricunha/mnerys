@@ -9,6 +9,7 @@ import textwrap
 ROOT = Path(__file__).resolve().parents[1]
 
 _SCENARIO = textwrap.dedent("""
+    import os
     import socket
     import sys
     import time
@@ -24,7 +25,7 @@ _SCENARIO = textwrap.dedent("""
     socket.create_connection = refuse_network
 
     from app import app
-    from core.database import ChatMessage, ModelEndpoint, Session, SessionLocal
+    from core.database import ChatMessage, GatewayTurn, ModelEndpoint, Session, SessionLocal
 
     phase = sys.argv[1]
     http = TestClient(app, base_url="http://local-test")
@@ -44,6 +45,16 @@ _SCENARIO = textwrap.dedent("""
 
     loaded = http.get(checklist)
     assert loaded.status_code == 200, loaded.status_code
+    if phase == "restart":
+        with SessionLocal() as db:
+            shared_web_id = db.query(GatewayTurn.id).filter(
+                GatewayTurn.owner == creds["username"],
+                GatewayTurn.policy_version == "web-strict-text-v1",
+            ).scalar()
+        assert shared_web_id
+        assert http.get(f"/api/v1/turns/{shared_web_id}/saved-view").json() == {
+            "turn_id": shared_web_id, "status": "completed", "text": "Four, from the local Web fixture.",
+        }
     if phase == "fresh":
         assert loaded.json()["status"] == "not_started"
         with SessionLocal.begin() as db:
@@ -159,6 +170,37 @@ _SCENARIO = textwrap.dedent("""
         assert http.get("/api/v1/turns/saved-turn/saved-view?after_text=-1").status_code == 422
         preview = http.get("/api/v1/turns/saved-turn/saved-view?after_text=0")
         assert preview.json() == {**watched.json(), "preview": "", "next_after_text": 0}
+        from src import turn_service
+        with SessionLocal.begin() as db:
+            db.add(Session(id="web-origin-fixture", owner=creds["username"], name="Web origin fixture",
+                           endpoint_url="https://pinned.invalid/v1/chat/completions", model="vendor/second",
+                           endpoint_id="settings-registry", incarnation_id="web-origin-epoch", revision=0))
+        os.environ["MNERYS_M21_WEB_TEXT_ROUTING"] = "1"
+        calls = []
+        async def local_model(*_args, **_kwargs):
+            calls.append(True)
+            yield 'data: {"delta":"Four, from the local Web fixture."}\\n\\n'
+            yield 'data: [DONE]\\n\\n'
+        turn_service.stream_agent_loop = local_model
+        originated = http.post("/api/chat_stream", headers=headers, data={
+            "session": "web-origin-fixture", "message": "What is two plus two?",
+            "mode": "chat", "no_memory": "true", "use_rag": "false",
+            "gateway_profile": "text_v1", "active_doc_state": "none",
+        })
+        assert originated.status_code == 200, (originated.status_code, originated.text)
+        originated_id = originated.headers["x-odysseus-run-id"]
+        assert len(calls) == 1 and "Four, from the local Web fixture." in originated.text, originated.text
+        issued = http.post("/api/tokens", headers=headers, data={"name": "Local strict parity", "profile": "chat"})
+        assert issued.status_code == 200, (issued.status_code, issued.text)
+        with TestClient(app, base_url="http://local-test") as remote:
+            web_turn = remote.get(f"/api/v1/turns/{originated_id}/saved-view", headers={
+                "Authorization": "Bearer " + issued.json()["token"],
+            })
+            assert web_turn.status_code == 200, (web_turn.status_code, web_turn.text)
+            assert web_turn.json() == {
+                "turn_id": originated_id, "status": "completed", "text": "Four, from the local Web fixture.",
+            }
+        assert len(calls) == 1
         with TestClient(app, base_url="http://local-test") as signed_out:
             unauth = signed_out.get("/turns/saved-turn", follow_redirects=False)
             assert unauth.status_code in (302, 401) and "literal reply" not in unauth.text

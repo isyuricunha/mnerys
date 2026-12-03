@@ -1,4 +1,4 @@
-"""Metadata-only journal for admitted Web streams. No authority is restored."""
+"""Durable projections of admitted Web streams. No authority is restored."""
 from contextlib import aclosing
 from datetime import datetime, timezone
 import logging
@@ -76,3 +76,62 @@ class WebRunJournal:
                         else:
                             self._finish("completed", "turn.completed", {})
                     yield frame
+
+
+class SharedWebTextJournal:
+    """Record only visible events from the post-persistence strict text stream."""
+
+    def __init__(self, records, *, owner: str, session_id: str, incarnation_id: str):
+        self.records = records
+        self.owner = owner
+        self.turn_id = uuid4().hex
+        self.finished = False
+        self.final_seen = False
+        records.open_turn(
+            owner=owner, session_id=session_id, incarnation_id=incarnation_id,
+            turn_id=self.turn_id, policy_version="web-strict-text-v1", reject_existing=True,
+        )
+
+    def _finish(self, status: str, kind: str) -> None:
+        if self.finished:
+            return
+        try:
+            self.records.finalize_with_event(
+                turn_id=self.turn_id, owner=self.owner, status=status, kind=kind, payload={},
+            )
+            self.finished = True
+        except Exception:
+            logger.warning("Could not settle the shared Web text record")
+
+    def drained(self, status: str) -> None:
+        # Also invoked if a replacement cancelled the task before its first
+        # instruction. Never infer a completed turn from the drain alone.
+        if status == "stopped":
+            self._finish("cancelled", "turn.cancelled")
+        else:
+            self._finish("interrupted", "turn.failed")
+
+    async def wrap(self, events):
+        async with aclosing(events) as source:
+            async for event in source:
+                if event.type in {"message.delta", "message.final"} and not self.finished:
+                    # The input is the strict composer stream after the
+                    # original writer has confirmed its assistant receipt.
+                    # Never project receipts, tool metadata, or reasoning.
+                    text = event.payload.get("text")
+                    if isinstance(text, str):
+                        try:
+                            self.records.append_event(
+                                turn_id=self.turn_id, owner=self.owner, sequence=event.sequence,
+                                kind=event.type, payload={"text": text},
+                            )
+                            self.final_seen |= event.type == "message.final"
+                        except Exception:
+                            logger.warning("Could not store the shared Web text event")
+                elif event.type == "turn.completed" and self.final_seen:
+                    self._finish("completed", "turn.completed")
+                elif event.type == "turn.failed":
+                    self._finish("failed", "turn.failed")
+                elif event.type == "turn.cancelled":
+                    self._finish("cancelled", "turn.cancelled")
+                yield event
