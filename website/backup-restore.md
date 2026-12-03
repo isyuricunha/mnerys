@@ -34,7 +34,7 @@ Run the tool from the repository root:
 ./scripts/odysseus-backup verify backups/odysseus-backup-20260101-120000.tar.gz
 
 # Restore (destructive — see the warning below)
-./scripts/odysseus-backup restore backups/odysseus-backup-20260101-120000.tar.gz --yes
+./scripts/odysseus-backup restore backups/odysseus-backup-20260101-120000.tar.gz --yes --writer-stopped
 ```
 
 The script depends only on the Python standard library, so any `python3` on your
@@ -77,19 +77,24 @@ Opens the tarball read-only and walks every member to confirm it is intact and
 safe to restore. Nothing is extracted. Use this before relying on an old backup
 or after copying one across machines.
 
-### `restore PATH --yes`
+### `restore PATH --yes --writer-stopped`
 
-Overwrites `data/` from a tarball.
+Restores the configured application data directory. The tool follows
+`ODYSSEUS_DATA_DIR` or the normal source-checkout `data/` default. It does
+not restore an external PostgreSQL database.
 
-> **Restore is destructive.** It replaces the current `data/` directory. `--yes`
-> is required so a mistyped command can't wipe your live state.
+> **Restore replaces local state.** Stop the app, scheduler and every
+> process writing to this directory before restoring. Confirm the
+> destination and retain a separate validated copy. Run only one restore
+> for a directory at a time.
 
-Restore is not a blind delete: before extracting, the tool **renames your current
-`data/` to `data.before-restore-<timestamp>`** in the repository root. If a
-restore turns out to be wrong, your previous state is still there — delete the
-restored `data/` and rename the stashed directory back. The restore path is also
-validated entry-by-entry: archives containing absolute paths, `..` segments,
-symlinks, or anything outside `data/` are rejected.
+Files are extracted into a private staging directory beside the target
+before the old data is moved. If extraction fails, the current directory
+is unchanged. On success, the command reports the previous data directory
+it retained. If the replacement rename fails, it attempts to put the
+previous directory back. Keep the retained path until application-level
+validation succeeds. Archives with unsafe or duplicate paths, links, or special file entries
+are refused, and the restore target must not be a symlink or mount point.
 
 ## Scheduling offsite backups
 

@@ -1,4 +1,7 @@
 import io
+import os
+import subprocess
+import sys
 import tarfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,7 +21,7 @@ def _patch_repo(module, monkeypatch, root: Path):
 
 
 def _restore_args(path: Path):
-    return SimpleNamespace(path=str(path), yes=True, pretty=False)
+    return SimpleNamespace(path=str(path), yes=True, writer_stopped=True, pretty=False)
 
 
 def _verify_args(path: Path):
@@ -164,3 +167,90 @@ def test_restore_extracts_regular_files_without_extractall(tmp_path, monkeypatch
     assert (repo / "data" / "nested" / "new.txt").read_text(encoding="utf-8") == "new"
     assert not (repo / "data" / "old.txt").exists()
     assert list(repo.glob("data.before-restore-*"))
+
+
+def test_corrupt_archive_extra_file_does_not_replace_working_data(tmp_path, monkeypatch):
+    backup = _load_backup_cli()
+    repo = tmp_path / "repo"
+    data = repo / "data"
+    data.mkdir(parents=True)
+    (data / "existing.txt").write_text("Current data.")
+    _patch_repo(backup, monkeypatch, repo)
+    archive = tmp_path / "restore.tgz"
+    with tarfile.open(archive, "w:gz") as tar:
+        for name in ("first.txt", "next.txt"):
+            content = b"Archived"
+            member = tarfile.TarInfo(f"data/{name}")
+            member.size = len(content)
+            tar.addfile(member, io.BytesIO(content))
+
+    copy = backup.shutil.copyfileobj
+    calls = 0
+
+    def fail_on_second_file(src, dst):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("isolated read failure")
+        copy(src, dst)
+
+    monkeypatch.setattr(backup.shutil, "copyfileobj", fail_on_second_file)
+    with pytest.raises(SystemExit):
+        backup.cmd_restore(_restore_args(archive))
+    assert (data / "existing.txt").read_text() == "Current data."
+    assert not (data / "first.txt").exists()
+    assert not list(repo.glob("data.before-restore-*"))
+
+
+
+def test_restore_requires_stop_acknowledgment_and_rolls_back_failed_activation(tmp_path, monkeypatch):
+    backup = _load_backup_cli()
+    repo = tmp_path / "repo"
+    data = repo / "data"
+    data.mkdir(parents=True)
+    (data / "existing.txt").write_text("Current data.")
+    _patch_repo(backup, monkeypatch, repo)
+    archive = tmp_path / "restore.tgz"
+    with tarfile.open(archive, "w:gz") as tar:
+        payload = b"New data."
+        member = tarfile.TarInfo("data/archived.txt")
+        member.size = len(payload)
+        tar.addfile(member, io.BytesIO(payload))
+    args = _restore_args(archive)
+    with pytest.raises(SystemExit):
+        backup.cmd_restore(SimpleNamespace(path=args.path, yes=True, writer_stopped=False))
+    assert (data / "existing.txt").read_text() == "Current data."
+    rename = backup.os.rename
+
+    def fail_install(src, dst):
+        if Path(dst) == data and Path(src).parent.name.startswith(".mnerys-restore-"):
+            raise OSError("isolated activation failure")
+        return rename(src, dst)
+
+    monkeypatch.setattr(backup.os, "rename", fail_install)
+    with pytest.raises(SystemExit):
+        backup.cmd_restore(args)
+    assert (data / "existing.txt").read_text() == "Current data."
+    assert not (data / "archived.txt").exists()
+    assert not list(repo.glob("data.before-restore-*")) and not list(repo.glob(".mnerys-restore-*"))
+
+
+def test_backup_binary_moves_between_custom_data_directories(tmp_path):
+    source = tmp_path / "source-data"
+    target = tmp_path / "restored-data"
+    source.mkdir()
+    (source / "settings.json").write_text('{"mode": "fixture"}')
+    archive = tmp_path / "snapshot.tgz"
+    script = Path(__file__).resolve().parents[1] / "scripts" / "odysseus-backup"
+
+    def invoke(data, *args):
+        result = subprocess.run([sys.executable, str(script), *args], cwd=tmp_path,
+                                env={**os.environ, "ODYSSEUS_DATA_DIR": str(data)},
+                                capture_output=True, text=True, timeout=20)
+        assert result.returncode == 0, result.stderr
+
+    invoke(source, "snapshot", "--out", str(archive))
+    invoke(target, "verify", str(archive))
+    invoke(target, "restore", str(archive), "--yes", "--writer-stopped")
+    assert (target / "settings.json").read_text() == '{"mode": "fixture"}'
+    assert (source / "settings.json").read_text() == '{"mode": "fixture"}'
