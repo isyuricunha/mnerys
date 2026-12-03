@@ -973,9 +973,11 @@ operations. Checklist completion records user review, not verified
 provider or permission readiness. The installed CLI and the optional
 Web checklist (welcome screen or More tools) use this lifecycle.
 A local Chromium desktop/mobile test shared real state with the CLI,
-including a stale-write refusal. A fresh authenticated install and a
-separate process loading the same installation preserve checklist
-progress. The full configuration and real provider acceptance gates
+including a stale-write refusal. Web and CLI can review any outstanding
+step; Web also confirms any reset before replacing shared marks and
+rejects a reset if the other client updated them during confirmation.
+A fresh authenticated install and a separate process loading the same
+installation preserve checklist progress. The full configuration and real provider acceptance gates
 below remain open.
 
 - Introduce incremental Web/CLI onboarding for user/agent identity,

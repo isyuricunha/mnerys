@@ -32,7 +32,7 @@ export function initOnboarding(apiBase) {
   const endpoint = apiBase + '/api/v1/onboarding';
   const status = byId('status');
   const list = byId('steps');
-  const item = byId('next-step');
+  const item = byId('next-step'), reviewFields = byId('review-fields'), choice = byId('step-choice');
   const fields = byId('actions');
   const close = byId('close');
   const resume = byId('resume');
@@ -41,27 +41,37 @@ export function initOnboarding(apiBase) {
   const restart = byId('restart');
   const finish = byId('finish');
   const reload = byId('reload');
+  const confirmation = byId('restart-confirmation');
+  const keep = byId('restart-keep'), confirm = byId('restart-confirm');
 
   let progress = null;
   let focusTarget = null;
   let generation = 0;
-  let loading = false;
+  let loading = false, restartRevision = null;
 
   function label(step) {
     return Object.hasOwn(STEPS, step) ? STEPS[step][0] : step;
   }
 
-  function nextStep() {
-    return progress?.steps.find(step => !progress.reviewed.includes(step));
+  function describeStep() {
+    const step = choice.value;
+    item.textContent = Object.hasOwn(STEPS, step) ? STEPS[step][1] : 'Review ' + label(step) + '.';
   }
 
   function render() {
-    const pending = !progress || loading;
-    fields.disabled = pending;
+    const pending = !progress || loading, confirming = restartRevision !== null;
+    fields.disabled = choice.disabled = pending || confirming;
+    confirmation.hidden = !confirming;
     reload.hidden = pending ? loading : true;
     list.replaceChildren();
-    item.hidden = true;
-    if (!progress) return;
+    reviewFields.hidden = true;
+    if (!progress) {
+      choice.replaceChildren();
+      resume.hidden = false;
+      resume.textContent = 'Start checklist';
+      for (const button of [review, skip, finish, restart]) button.hidden = true;
+      return;
+    }
 
     for (const step of progress.steps) {
       const row = document.createElement('li');
@@ -70,17 +80,19 @@ export function initOnboarding(apiBase) {
       list.append(row);
     }
 
-    const current = nextStep();
+    const unseen = progress.steps.filter(step => !progress.reviewed.includes(step));
     const inProgress = progress.status === 'in_progress';
     resume.textContent = progress.status === 'not_started' ? 'Start checklist' : 'Resume checklist';
     resume.hidden = !['not_started', 'skipped'].includes(progress.status);
     skip.hidden = ['skipped', 'completed'].includes(progress.status);
-    restart.hidden = progress.status !== 'completed';
-    finish.hidden = !inProgress || Boolean(current);
-    review.hidden = !inProgress || !current;
+    restart.hidden = !progress.reviewed.length;
+    finish.hidden = !inProgress || unseen.length > 0;
+    reviewFields.hidden = review.hidden = !inProgress || !unseen.length;
     if (!review.hidden) {
-      item.hidden = false;
-      item.textContent = Object.hasOwn(STEPS, current) ? STEPS[current][1] : 'Review ' + label(current) + '.';
+      const current = choice.value;
+      choice.replaceChildren(...unseen.map(step => new Option(label(step), step)));
+      if (unseen.includes(current)) choice.value = current;
+      describeStep();
     }
   }
 
@@ -107,7 +119,7 @@ export function initOnboarding(apiBase) {
 
   async function load(note = '') {
     const id = generation;
-    progress = null;
+    progress = restartRevision = null;
     loading = true;
     status.textContent = 'Loading your checklist…';
     render();
@@ -129,16 +141,24 @@ export function initOnboarding(apiBase) {
     }
   }
 
-  async function change(action) {
-    if (!dialog.open || !progress || loading) return;
+  async function change(action, reviewedRevision) {
+    if (!dialog.open || !progress || loading || restartRevision !== null) return;
     const id = generation;
-    const payload = {action, revision: progress.revision};
-    if (action === 'review') payload.step = nextStep();
+    const payload = {action, revision: reviewedRevision ?? progress.revision};
+    if (action === 'review') {
+      payload.step = choice.value;
+      if (!progress.steps.includes(payload.step) || progress.reviewed.includes(payload.step)) return;
+    }
     loading = true;
     render();
     try {
       const value = await request(payload);
       if (!current(id)) return;
+      if (![payload.revision, payload.revision + 1].includes(value.revision)
+          || (action === 'review' && !value.reviewed.includes(payload.step))
+          || (action === 'restart' && (value.status !== 'in_progress' || value.reviewed.length))) {
+        throw new Error('Checklist update not confirmed');
+      }
       progress = value;
       announce();
     } catch (error) {
@@ -166,21 +186,49 @@ export function initOnboarding(apiBase) {
     dialog.showModal();
     void load();
   });
-  for (const [button, action] of [[resume, 'resume'], [review, 'review'], [skip, 'skip'], [restart, 'restart'], [finish, 'finish']]) {
+  function focusAction(id) {
+    if (!current(id)) return;
+    [review, resume, finish, restart, reload, close]
+      .find(button => !button.hidden && !button.matches(':disabled'))?.focus();
+  }
+  for (const [button, action] of [[resume, 'resume'], [review, 'review'], [skip, 'skip'], [finish, 'finish']]) {
     button.addEventListener('click', async () => {
       const id = generation;
       await change(action);
-      if (!current(id)) return;
-      const next = [review, resume, finish, restart, reload, close].find(item => !item.hidden && !item.matches(':disabled'));
-      next?.focus();
+      focusAction(id);
     });
   }
+  choice.addEventListener('change', describeStep);
+  restart.addEventListener('click', () => {
+    if (!dialog.open || !progress?.reviewed.length || loading || restartRevision !== null) return;
+    restartRevision = progress.revision;
+    render();
+    keep.focus();
+  });
+  function keepProgress() {
+    restartRevision = null;
+    render();
+    restart.focus();
+  }
+  keep.addEventListener('click', keepProgress);
+  confirm.addEventListener('click', async () => {
+    if (restartRevision === null) return;
+    const id = generation, revision = restartRevision;
+    restartRevision = null;
+    await change('restart', revision);
+    focusAction(id);
+  });
+  dialog.addEventListener('cancel', event => {
+    if (restartRevision === null) return;
+    event.preventDefault();
+    keepProgress();
+  });
   reload.addEventListener('click', () => { if (!loading) void load(); });
   close.addEventListener('click', () => dialog.close());
   dialog.addEventListener('close', () => {
     if (dialog.open) return;
     ++generation;
-    progress = null;
+    progress = restartRevision = null;
     loading = false;
     focusTarget?.focus();
     focusTarget = null;

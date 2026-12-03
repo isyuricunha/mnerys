@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'mnerys-v17-reviewed-reminders';
+const CACHE_NAME = 'mnerys-v18-review-choice';
 const OWNED_CACHE = /^mnerys-v[0-9]+-[a-z0-9-]+$/;
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
@@ -62,7 +62,7 @@ const PRECACHE = [
   '/static/css/documents-gallery-editor.css?v=20260929csssplit',
   '/static/css/email-calendar-notes-tasks.css?v=20260929csssplit',
   '/static/css/cookbook-research-memory-settings.css?v=20260929csssplit',
-  '/static/app.js?v=20261203reviewedreminders1',
+  '/static/app.js?v=20261203reviewchoice1',
   '/static/js/storage.js',
   '/static/js/appConfig.js',
   '/static/js/ui.js?v=20260916largetoolscroll1',
@@ -88,10 +88,10 @@ const PRECACHE = [
   '/static/js/chatRenderer.js?v=20260914metricssummary1',
   '/static/js/codeRunner.js?v=20260831richtexttools91',
   '/static/js/chatStream.js?v=20260914pdfstrip1',
-  '/static/js/chat.js?v=20261203reviewedreminders1',
+  '/static/js/chat.js?v=20261203reviewchoice1',
   '/static/js/savedTurnLink.mjs',
   '/static/js/telegramLink.js?v=20261203telegram2',
-  '/static/js/onboarding.js?v=20261203onboarding1',
+  '/static/js/onboarding.js?v=20261203reviewchoice1',
   '/static/js/webReminders.js?v=20261203reviewedreminders1',
   '/static/js/agentProfiles.js?v=20261203profilememory2',
   '/static/js/cookbook.js',

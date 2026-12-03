@@ -156,7 +156,11 @@ mnerys onboarding skip
 The authenticated account keeps its progress on the Gateway, so another
 client using the same owner can resume it. In Web, open **Setup
 checklist** from the welcome screen or **More tools**. `status` lists the step names;
-use `finish` after reviewing them all or `restart` to clear their marks.
+choose any remaining step in Web or by name in the CLI. Use `finish`
+after reviewing them all. Web asks before clearing the reviewed marks;
+`mnerys onboarding restart` is the explicit CLI equivalent. If another
+client changes the checklist before confirmation, Web reloads instead
+of clearing the new progress.
 `--json` prints the server's saved state. Reviewing or skipping a step
 does not edit your models, memory settings, permissions or Telegram
 links and does not run inference.

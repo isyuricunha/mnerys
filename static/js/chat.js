@@ -7,7 +7,7 @@
 
 import Storage from './storage.js';
 import { initWebReminders } from './webReminders.js?v=20261203reviewedreminders1';
-import { initOnboarding } from './onboarding.js?v=20261203onboarding1';
+import { initOnboarding } from './onboarding.js?v=20261203reviewchoice1';
 import { appendTelegramNotesReview, initTelegramLink } from './telegramLink.js?v=20261203telegram2';
 import { appendAgentProfileSelection, initAgentProfiles } from './agentProfiles.js?v=20261203profilememory2';
 import { tokenCount, sourceLabel, outputSliderSpec } from './contextLimitsPresentation.mjs';

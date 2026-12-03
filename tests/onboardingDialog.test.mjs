@@ -28,15 +28,38 @@ test('keyboard, mobile layout, and progress shared with the CLI', async () => {
     const dialog = page.getByRole('dialog', {name: 'Setup checklist'});
     const status = dialog.getByRole('status');
     await status.getByText(/Not started/).waitFor();
-    await dialog.getByRole('button', {name: 'Start checklist'}).click();
+    await dialog.getByRole('button', {name: 'Start checklist', exact: true}).click();
     await status.getByText(/In progress/).waitFor();
-    await dialog.getByRole('button', {name: 'Mark next step reviewed'}).click();
+    const choice = dialog.getByLabel('Step to review');
+    assert.equal(await choice.inputValue(), 'identity');
+    await choice.selectOption('provider');
+    await dialog.getByText(/Use \/setup to add a private provider/).waitFor();
+    await dialog.getByRole('button', {name: 'Mark step reviewed'}).click();
+    await dialog.getByText('Provider and model: reviewed').waitFor();
+    assert.deepEqual(cli('status').reviewed, ['provider']);
+    assert.equal(await choice.inputValue(), 'identity');
+    await dialog.getByRole('button', {name: 'Mark step reviewed'}).click();
     await dialog.getByText('Identity: reviewed').waitFor();
 
-    assert.deepEqual(cli('status').reviewed, ['identity']);
+    const posted = [];
+    page.on('request', request => {
+      if (request.url().endsWith(endpoint) && request.method() === 'PATCH') posted.push(request.postDataJSON());
+    });
+    const restart = dialog.getByRole('button', {name: 'Restart checklist'});
+    const keep = dialog.getByRole('button', {name: 'Keep progress'});
+    const clear = dialog.getByRole('button', {name: 'Clear marks and restart'});
+    await restart.click();
+    await page.waitForFunction(() => document.activeElement?.id === 'onboarding-restart-keep');
+    await page.keyboard.press('Escape');
+    await clear.waitFor({state: 'hidden'});
+    await page.waitForFunction(() => document.activeElement?.id === 'onboarding-restart');
+    await restart.click();
+    await keep.click();
+    assert.deepEqual(posted, [], 'opening and declining confirmation does not write');
+    assert.deepEqual(cli('status').reviewed, ['identity', 'provider']);
     assert.equal(cli('skip').status, 'skipped');
     const update = page.waitForResponse(r => r.url().endsWith(endpoint) && r.request().method() === 'PATCH');
-    await dialog.getByRole('button', {name: 'Mark next step reviewed'}).click();
+    await dialog.getByRole('button', {name: 'Mark step reviewed'}).click();
     assert.equal((await update).status(), 409, 'a stale browser cannot overwrite CLI progress');
     await status.getByText(/Updated from the server. Skipped for now/).waitFor();
 
@@ -52,22 +75,36 @@ test('keyboard, mobile layout, and progress shared with the CLI', async () => {
     await dialog.getByRole('button', {name: 'Resume checklist'}).click();
     await status.getByText(/In progress/).waitFor();
 
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 4; i++) {
       const response = page.waitForResponse(r => r.url().endsWith(endpoint) && r.request().method() === 'PATCH');
-      await dialog.getByRole('button', {name: 'Mark next step reviewed'}).click();
+      await dialog.getByRole('button', {name: 'Mark step reviewed'}).click();
       assert.equal((await response).status(), 200);
-      await status.getByText(new RegExp(String(i + 2) + ' of 6 reviewed')).waitFor();
+      await status.getByText(new RegExp(String(i + 3) + ' of 6 reviewed')).waitFor();
     }
     await dialog.getByRole('button', {name: 'Finish checklist'}).click();
     await status.getByText(/Review complete/).waitFor();
     assert.equal(cli().status, 'completed');
+    const from = cli().revision;
+    await restart.click();
+    assert.equal(cli('restart').revision, from + 1);
+    assert.deepEqual(cli('review', 'memory').reviewed, ['memory']);
+    const staleRestart = page.waitForResponse(r => r.url().endsWith(endpoint) && r.request().method() === 'PATCH');
+    await clear.click();
+    assert.equal((await staleRestart).status(), 409);
+    assert.deepEqual(posted.at(-1), {action: 'restart', revision: from});
+    await status.getByText(/Updated from the server. In progress.*1 of 6 reviewed/).waitFor();
+    assert.deepEqual(cli().reviewed, ['memory'], 'stale reset preserved the new CLI review');
+    await restart.click();
+    await clear.click();
+    await status.getByText(/In progress.*0 of 6 reviewed/).waitFor();
+    assert.deepEqual(cli().reviewed, []);
     assert.deepEqual(errors, []);
 
     const guest = await browser.newPage({viewport: {width: 360, height: 700}});
     await guest.goto(base);
     await guest.getByRole('button', {name: 'Setup checklist'}).click();
     await guest.getByText('Sign in to keep checklist progress across clients.').waitFor();
-    assert.equal(await guest.getByRole('button', {name: 'Start checklist'}).isEnabled(), false);
+    assert.equal(await guest.getByRole('button', {name: 'Start checklist', exact: true}).isEnabled(), false);
   } finally {
     await browser.close();
   }
