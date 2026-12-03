@@ -137,9 +137,11 @@ class SqlTelegramEnrollment:
                     # Even a stale link needs explicit revocation; it never
                     # becomes an opportunity for another owner to take over.
                     raise TelegramEnrollmentDenied("This Telegram chat needs to be unlinked before pairing")
+                link_id = secrets.token_hex(16)
                 db.add(TelegramSessionLink(
                     bot_id=self._bot, sender_id=row.sender_id, chat_id=row.sender_id,
                     thread_key=0, owner=session.owner, session_id=session.id, incarnation_id=session.incarnation_id,
+                    linked_at=now, link_id=link_id,
                 ))
                 if db.query(TelegramEnrollment).filter(
                     TelegramEnrollment.id == receipt,
@@ -147,7 +149,7 @@ class SqlTelegramEnrollment:
                     TelegramEnrollment.expires_at > now,
                 ).delete(synchronize_session=False) != 1:
                     raise TelegramEnrollmentDenied("Telegram pairing could not be confirmed")
-                result = TelegramBinding(session.owner, session.id, session.incarnation_id)
+                result = TelegramBinding(session.owner, session.id, session.incarnation_id, now, link_id)
         except IntegrityError:
             raise TelegramEnrollmentDenied("Telegram pairing could not be confirmed") from None
         return result
@@ -169,11 +171,11 @@ class SqlTelegramEnrollment:
             row = db.get(TelegramSessionLink, (self._bot, sender, chat, topic or 0))
             if row is None or not self._current_link(db, row):
                 return None
-            return TelegramBinding(row.owner, row.session_id, row.incarnation_id)
+            return TelegramBinding(row.owner, row.session_id, row.incarnation_id, row.linked_at, row.link_id)
 
     def revoke(
         self, owner_proof: AdmittedSession, sender: int, *,
-        expected_session_id: str, expected_incarnation_id: str,
+        expected_session_id: str, expected_incarnation_id: str, expected_link_id: str,
     ) -> bool:
         if type(sender) is not int or not 1 <= sender <= TELEGRAM_MAX_ID:
             return False
@@ -187,4 +189,5 @@ class SqlTelegramEnrollment:
                 TelegramSessionLink.owner == session.owner,
                 TelegramSessionLink.session_id == expected_session_id,
                 TelegramSessionLink.incarnation_id == expected_incarnation_id,
+                TelegramSessionLink.link_id == expected_link_id,
             ).delete(synchronize_session=False) == 1

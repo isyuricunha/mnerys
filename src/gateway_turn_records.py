@@ -25,6 +25,10 @@ class TurnRecordError(RuntimeError):
     """Orchestration error: ownership, state or sequencing violation."""
 
 
+class TurnAlreadyAdmitted(TurnRecordError):
+    """This authoritative turn ID already reserved execution."""
+
+
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -80,7 +84,7 @@ class SqlTurnRecords:
             existing = db.get(self.turn_model, turn_id)
             if existing is not None:
                 if reject_existing:
-                    raise TurnRecordError("Turn request was already admitted")
+                    raise TurnAlreadyAdmitted("Turn request was already admitted")
                 if existing.owner != owner or existing.session_id != session_id:
                     raise TurnRecordError("Turn record belongs to another owner/session")
                 if idempotency_key is not None and existing.idempotency_key != idempotency_key:
@@ -108,7 +112,7 @@ class SqlTurnRecords:
             except IntegrityError as exc:
                 db.rollback()
                 if reject_existing and db.get(self.turn_model, turn_id) is not None:
-                    raise TurnRecordError("Turn request was already admitted") from exc
+                    raise TurnAlreadyAdmitted("Turn request was already admitted") from exc
                 raise
             return turn_id
 

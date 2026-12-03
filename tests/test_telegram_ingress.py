@@ -22,7 +22,7 @@ def _message(sender=3, chat=3, kind="private", thread=None):
 
 def _accept(update, bindings, secret="synthetic_A"):
     return accept_telegram_update(
-        update, presented_secret=secret, configured_secret="synthetic_A", bindings=bindings,
+        update, bot_id=123, presented_secret=secret, configured_secret="synthetic_A", bindings=bindings,
     )
 
 

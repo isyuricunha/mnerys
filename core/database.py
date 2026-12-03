@@ -382,6 +382,8 @@ class TelegramSessionLink(Base):
     owner = Column(String, nullable=False, index=True)
     session_id = Column(String, nullable=False)
     incarnation_id = Column(String, nullable=False)
+    linked_at = Column(BigInteger, nullable=False)
+    link_id = Column(String(32), nullable=False)
 
 
 class GatewayTurn(Base):

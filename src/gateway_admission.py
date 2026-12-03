@@ -11,7 +11,7 @@ from typing import FrozenSet, Literal, Optional
 from src.session_repository import SessionOwnership, SessionOwnershipLookup
 
 
-CredentialKind = Literal["browser", "bearer", "single_user"]
+CredentialKind = Literal["browser", "bearer", "telegram", "single_user"]
 
 
 @dataclass(frozen=True)
@@ -24,7 +24,7 @@ class Principal:
 
     @property
     def delegated(self) -> bool:
-        return self.credential_kind == "bearer"
+        return self.credential_kind in {"bearer", "telegram"}
 
 
 class AdmissionDenied(Exception):
@@ -65,7 +65,7 @@ class GatewayAdmission:
         if not isinstance(principal, Principal):
             raise AdmissionDenied(401, "Authentication required")
 
-        if principal.credential_kind == "bearer":
+        if principal.delegated:
             if "chat" not in principal.scopes or not _valid_owner(principal.owner_id):
                 raise AdmissionDenied(403, "API token missing required chat authorization")
         elif principal.credential_kind == "browser":

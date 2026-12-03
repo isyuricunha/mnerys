@@ -892,8 +892,14 @@ can confirm the code returned in the verified private chat. Codes are
 hashed, claims are consumed once, and a link is rejected if its stored
 session incarnation no longer matches. This was tested against a
 disposable SQLite database, including a concurrent claim and restart.
-Group links, webhook setup, browser onboarding, Gateway dispatch, and
-live Telegram acceptance remain open.
+Private text dispatch uses the same persisted Gateway composer as CLI.
+A Telegram update reserves one durable turn; retries return its state
+without rerunning it or interrupting an active local turn. Saved text was
+continued over the CLI API in an isolated SQLite fixture. No callback
+authority or private profile documents are granted. Group links, webhook
+setup, browser onboarding, external replies, and live acceptance remain
+open. The active-turn guard is in-process; a multi-worker deployment
+needs a shared session writer fence before enabling this connector.
 
 - Use the **same** Agent Core, session contracts, personas, models,
   permissions and tool results as Web/CLI/TUI. Telegram bot onboarding

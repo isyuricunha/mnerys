@@ -75,20 +75,22 @@ def test_browser_and_telegram_proof_link_one_exact_route_across_restart(store):
             enrollment.confirm(principal, offer.id, pending.verification_code)
     with pytest.raises(TelegramEnrollmentDenied):
         enrollment.confirm(proof, offer.id, "A" * 12)
-    assert enrollment.confirm(proof, offer.id, pending.verification_code) == TelegramBinding("alice", "one", "one-epoch")
+    linked = enrollment.confirm(proof, offer.id, pending.verification_code)
+    assert linked == TelegramBinding("alice", "one", "one-epoch", wall_clock[0], linked.link_id)
+    assert len(linked.link_id) == 32
     with pytest.raises(TelegramEnrollmentDenied):
         enrollment.confirm(proof, offer.id, pending.verification_code)
 
     restarted = SqlTelegramEnrollment(db_factory, BOT)
     scope = (ALICE_ID, ALICE_ID, None)
-    assert restarted.get(scope) == TelegramBinding("alice", "one", "one-epoch")
+    assert restarted.get(scope) == linked
     next_update = _update(offer.start_code, text="Continue in this session")
-    parsed = accept_telegram_update(next_update, presented_secret=SECRET, configured_secret=SECRET, bindings=restarted)
+    parsed = accept_telegram_update(next_update, bot_id=BOT, presented_secret=SECRET, configured_secret=SECRET, bindings=restarted)
     assert parsed.binding == restarted.get(scope)
     assert restarted.get((ALICE_ID, ALICE_ID, 5)) is None
     assert restarted.get((ALICE_ID, -21, None)) is None
     assert SqlTelegramEnrollment(db_factory, BOT + 1).get(scope) is None
-    assert accept_telegram_update(_update(offer.start_code), presented_secret=SECRET,
+    assert accept_telegram_update(_update(offer.start_code), bot_id=BOT, presented_secret=SECRET,
                                   configured_secret=SECRET, bindings=restarted) is None
 
 
@@ -143,7 +145,8 @@ def test_stale_session_does_not_come_back_after_recreation_and_owner_can_revoke(
     proof = _proof()
     offer = enrollment.begin(proof)
     active = enrollment.claim(_claim(offer))
-    assert enrollment.confirm(proof, offer.id, active.verification_code).incarnation_id == "one-epoch"
+    linked = enrollment.confirm(proof, offer.id, active.verification_code)
+    assert linked.incarnation_id == "one-epoch"
     pending = enrollment.begin(proof)
     confirm_pending = enrollment.claim(_claim(pending, 55))
     with factory.begin() as db:
@@ -155,7 +158,8 @@ def test_stale_session_does_not_come_back_after_recreation_and_owner_can_revoke(
     before = enrollment.claim(_claim(fresh))
     with pytest.raises(TelegramEnrollmentDenied, match="unlinked"):
         enrollment.confirm(_proof("bob", "two"), fresh.id, before.verification_code)
-    revoke = {"expected_session_id": "one", "expected_incarnation_id": "one-epoch"}
+    revoke = {"expected_session_id": "one", "expected_incarnation_id": "one-epoch",
+              "expected_link_id": linked.link_id}
     assert not enrollment.revoke(_proof("bob", "two"), ALICE_ID, **revoke)
     assert not enrollment.revoke(proof, ALICE_ID, **(revoke | {"expected_incarnation_id": "new-epoch"}))
     assert enrollment.revoke(_proof("alice", "another"), ALICE_ID, **revoke)

@@ -10,7 +10,6 @@ turn records. Capability discovery never grants execution rights.
 
 import json
 import logging
-from collections.abc import AsyncIterator
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -23,9 +22,8 @@ from src.gateway_agent_profile_context import load_admitted_profile_context
 from src.gateway_admission import (
     AdmissionDenied, GatewayAdmission, SessionOwnership,
 )
-from src.gateway_turn_composer import TextTurnRequest, TrustedTextTurnSettings
+from src.gateway_text_launch import start_admitted_text_turn
 from src.gateway_turn_records import TurnRecordError
-from src.gateway_turns import GatewayTurns
 from src.agent_profiles import MAX_MEMORY_RETENTION_DAYS
 from src.profile_memory import (
     MAX_PROFILE_MEMORIES, MAX_PROFILE_MEMORY_CHARS, PROFILE_MEMORY_CATEGORY, PROFILE_MEMORY_FORMAT,
@@ -33,41 +31,6 @@ from src.profile_memory import (
 
 logger = logging.getLogger("mnerys.gateway_api")
 
-
-async def _finalize_on_terminal(
-    events: AsyncIterator[Any], turn_id: str, owner: str, records: Any,
-) -> AsyncIterator[Any]:
-    """Forward events and finalize the durable record on the terminal state.
-
-    The detached run owns the in-process lifecycle; the durable record
-    mirrors only the authentic terminal event seen on the stream, never the
-    mutable outcome snapshot. Finalization is best-effort: a writer failure
-    is logged, never raised into the stream.
-    """
-    terminal_status: str | None = None
-
-    def _record_terminal() -> None:
-        status = terminal_status or "cancelled"
-        try:
-            records.finalize_turn(turn_id=turn_id, owner=owner, status=status)
-        except TurnRecordError as exc:
-            logger.warning(
-                "Turn finalization skipped for %s: %s", turn_id, exc,
-            )
-
-    async for event in events:
-        kind = getattr(event, "type", None) or getattr(event, "kind", None)
-        kind = str(kind or "").replace("_", "").replace(".", "")
-        if kind in {"turncompleted", "turncompletedwithapproval"}:
-            terminal_status = "completed"
-        elif kind in {"turnfailed", "turnaborted"}:
-            terminal_status = "failed"
-        elif kind in {"turncancelled", "cancelled"}:
-            terminal_status = "cancelled"
-        elif kind in {"turnapprovalrequired", "approvalrequired"}:
-            terminal_status = "awaiting_approval"
-        yield event
-    _record_terminal()
 
 router = APIRouter(prefix="/api/v1", tags=["gateway"])
 
@@ -160,85 +123,22 @@ async def create_turn(body: TurnCreateBody, request: Request) -> dict:
     Execution runs through the same Gateway facade as the Web adapter;
     this router never calls the Agent Loop directly.
     """
-    import uuid
-
     admission, session = _admit(request, body.session_id)
     if getattr(session, "incognito", False):
-        raise HTTPException(
-            status_code=403, detail="Incognito sessions are not gateway-turn eligible",
-        )
+        raise HTTPException(status_code=403, detail="Incognito sessions are not gateway-turn eligible")
     try:
         profile_context = load_admitted_profile_context(
             admission, session, body.session_id,
             profile_id=body.profile_id, use_default="profile_id" not in body.model_fields_set,
         )
-    except AdmissionDenied as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    gateway: GatewayTurns = request.app.state.gateway_turns
-    records = _records_for(request)
-    turn_id = (
-        uuid.uuid5(uuid.NAMESPACE_URL, f"mnerys:turn:{admission.principal.owner_id}:{body.idempotency_key}").hex
-        if records is not None and body.idempotency_key is not None else uuid.uuid4().hex
-    )
-    if records is not None:
-        try:
-            records.open_turn(
-                owner=admission.principal.owner_id,
-                session_id=body.session_id,
-                incarnation_id=(
-                    getattr(session, "incarnation_id", None) or ""
-                ),
-                turn_id=turn_id,
-                idempotency_key=body.idempotency_key,
-                reject_existing=True,
-            )
-        except TurnRecordError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-    try:
-        from routes.chat_helpers import LegacyChatContextPorts
-
-        ports = getattr(request.app.state, "chat_context_ports", None)
-        if ports is None:
-            ports = LegacyChatContextPorts()
-        if not callable(getattr(ports, "extract_preset", None)):
-            ports = LegacyChatContextPorts()
-        delivered = gateway.open_composed_text_events(
-            admission, session,
-            context_owner=admission.principal.owner_id,
-            request=TextTurnRequest(body.message),
-            ports=ports,
-            chat_handler=request.app.state.chat_handler,
-            chat_processor=request.app.state.chat_processor,
-            settings=TrustedTextTurnSettings(
-                interaction_mode=body.mode, profile_context=profile_context,
-                recall_profile_memory=True,
-            ),
-            client_rendering=False,
-            records=records,
-            turn_id=turn_id,
-            persistence=getattr(request.app.state, "text_persistence", None),
+        return start_admitted_text_turn(
+            request.app.state, admission, session, body.message,
+            mode=body.mode, idempotency_key=body.idempotency_key, profile_context=profile_context,
         )
     except AdmissionDenied as exc:
-        raise HTTPException(
-            status_code=int(exc.status_code or 403), detail=str(exc),
-        ) from exc
-
-    events = delivered.events
-    if records is not None:
-        events = _finalize_on_terminal(
-            events, turn_id, admission.principal.owner_id, records,
-        )
-
-    stream = request.app.state.turn_service.start_detached_typed(
-        body.session_id, events, delivered.outcome,
-        run_id=turn_id,
-    )
-    return {
-        "turn_id": stream.run_id,
-        "session_id": body.session_id,
-        "status": "running",
-    }
+        raise HTTPException(status_code=int(exc.status_code or 403), detail=str(exc)) from exc
+    except TurnRecordError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.get("/turns/{turn_id}")

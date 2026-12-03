@@ -33,6 +33,8 @@ class TelegramBinding:
     owner_id: str
     session_id: str
     incarnation_id: str | None = None
+    linked_at: int | None = None
+    link_id: str | None = None
 
 
 class TelegramBindingLookup(Protocol):
@@ -41,15 +43,38 @@ class TelegramBindingLookup(Protocol):
 
 @dataclass(frozen=True)
 class TelegramInbound:
+    bot_id: int
     update_id: int
     sender_id: int
     chat_id: int
     thread_id: int | None
     message_id: int
+    message_date: int
     kind: Literal["text", "callback"]
-    content: str
-    callback_id: str | None
+    content: str = field(repr=False)
+    callback_id: str | None = field(repr=False)
     binding: TelegramBinding
+    _proof: object = field(default=None, repr=False, compare=False)
+
+
+_INBOUND_PROOF = object()
+
+
+def _inbound_signature(update: TelegramInbound) -> tuple:
+    return (
+        _INBOUND_PROOF, update.bot_id, update.update_id, update.sender_id, update.chat_id,
+        update.thread_id, update.message_id, update.message_date, update.kind,
+        update.content, update.callback_id, update.binding,
+    )
+
+
+def require_telegram_inbound(value: TelegramInbound) -> None:
+    proof = getattr(value, "_proof", None)
+    if (
+        not isinstance(value, TelegramInbound) or not isinstance(proof, tuple)
+        or not proof or proof[0] is not _INBOUND_PROOF or proof != _inbound_signature(value)
+    ):
+        raise TelegramIngressDenied("A verified Telegram update is required")
 
 
 _PAIRING_COMMAND = re.compile(r"/start ([A-Za-z0-9_-]{43})")
@@ -119,7 +144,7 @@ def read_telegram_pairing_claim(
 
 
 def accept_telegram_update(
-    update: dict, *, presented_secret: str | None, configured_secret: str,
+    update: dict, *, bot_id: int, presented_secret: str | None, configured_secret: str,
     bindings: TelegramBindingLookup,
 ) -> TelegramInbound | None:
     """Accept an exact (sender, chat, thread) match, never a looser default.
@@ -201,6 +226,11 @@ def accept_telegram_update(
         raise TelegramIngressDenied("Invalid Telegram message encoding") from None
     if kind == "callback" and content_size > 64:
         raise TelegramIngressDenied("Invalid Telegram callback data")
-    return TelegramInbound(
-        update_id, sender_id, chat_id, thread_id, message_id, kind, content, callback_id, binding,
+    accepted = TelegramInbound(
+        _id(bot_id), update_id, sender_id, chat_id, thread_id, message_id, message["date"],
+        kind, content, callback_id, binding,
     )
+    # Proof binds the exact accepted transport data, not a reconstructed
+    # identity or a modified browser/client object.
+    object.__setattr__(accepted, "_proof", _inbound_signature(accepted))
+    return accepted
