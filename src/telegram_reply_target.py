@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import time
 
-from core.database import GatewayTurn, TelegramReplyTarget
+from core.database import GatewayTurn, TelegramReplyDelivery, TelegramReplyTarget
 from src.telegram_ingress import TelegramInbound, require_telegram_inbound
 
 
@@ -50,14 +51,17 @@ class SqlTelegramReplyTargets:
             )
 
 
-    def ready_turn_ids(self, *, bot_id: int, limit: int = 8) -> list[str]:
-        """Select only final (not awaiting approval) targets for this bot."""
-        return self._turn_ids(bot_id, ("completed", "failed", "cancelled", "interrupted"), limit)
+    def ready_turn_ids(self, *, bot_id: int, limit: int = 8, now: int | None = None) -> list[str]:
+        """Select final targets that are not waiting for provider backoff."""
+        return self._turn_ids(
+            bot_id, ("completed", "failed", "cancelled", "interrupted"), limit,
+            now=int(time.time()) if now is None else now,
+        )
 
     def running_turn_ids(self, *, bot_id: int, limit: int = 8) -> list[str]:
         return self._turn_ids(bot_id, ("running",), limit)
 
-    def _turn_ids(self, bot_id: int, states: tuple[str, ...], limit: int) -> list[str]:
+    def _turn_ids(self, bot_id: int, states: tuple[str, ...], limit: int, *, now: int | None = None) -> list[str]:
         if type(limit) is not int or not 1 <= limit <= 32:
             raise ValueError("Invalid Telegram reply batch size")
         with self._sessions() as db:
@@ -67,8 +71,18 @@ class SqlTelegramReplyTargets:
                 TelegramReplyTarget.bot_id == bot_id,
                 TelegramReplyTarget.delivery_status == "pending",
                 GatewayTurn.status.in_(states),
-            ).order_by(TelegramReplyTarget.message_date, TelegramReplyTarget.turn_id).limit(limit)
-            return [row.turn_id for row in rows]
+            )
+            if now is not None:
+                backoff = db.query(TelegramReplyDelivery.part).filter(
+                    TelegramReplyDelivery.bot_id == TelegramReplyTarget.bot_id,
+                    TelegramReplyDelivery.turn_id == TelegramReplyTarget.turn_id,
+                    TelegramReplyDelivery.status == "rate_limited",
+                    TelegramReplyDelivery.retry_at > now,
+                ).exists()
+                rows = rows.filter(~backoff)
+            return [row.turn_id for row in rows.order_by(
+                TelegramReplyTarget.message_date, TelegramReplyTarget.turn_id,
+            ).limit(limit)]
 
     def finish(self, *, bot_id: int, turn_id: str, status: str) -> bool:
         if status not in _FINISHED:

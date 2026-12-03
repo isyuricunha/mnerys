@@ -26,18 +26,18 @@ async def run_telegram_reply_batch(
     clock: Callable[[], float] = time.time,
 ) -> TelegramReplyBatch:
     """Read only this bot's work; no polling or external startup side effects."""
-    pending = await asyncio.to_thread(targets.ready_turn_ids, bot_id=api.bot_id)
+    pending = await asyncio.to_thread(targets.ready_turn_ids, bot_id=api.bot_id, now=int(clock()))
     completed = confirmed = 0
     for turn_id in pending:
         try:
             result = await asyncio.to_thread(
                 deliver_completed_telegram_reply, turn_id, api=api, bindings=bindings,
-                records=records, targets=targets, receipts=receipts, now=int(clock()),
+                records=records, targets=targets, receipts=receipts, now=int(clock()), clock=clock,
             )
             status = result.status
         except AdmissionDenied:
             status = "not_deliverable"  # Revoked/replaced/expired, not a reason to try again.
-        if status in {"pending", "in_flight"}:
+        if status in {"pending", "in_flight", "rate_limited"}:
             continue
         settled = await asyncio.to_thread(targets.finish, bot_id=api.bot_id, turn_id=turn_id, status=status)
         if settled:

@@ -406,6 +406,7 @@ class TelegramReplyDelivery(Base):
     chat_id = Column(BigInteger, nullable=False)
     sent_message_id = Column(BigInteger, nullable=True)
     reserved_at = Column(BigInteger, nullable=False)
+    retry_at = Column(BigInteger, nullable=True)
     status = Column(String(16), nullable=False)
 
 

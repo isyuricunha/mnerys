@@ -260,3 +260,43 @@ def test_native_typing_uses_only_active_verified_private_routes(transport):
     records.finalize_turn(turn_id=active_id, owner="alice", status="completed")
     assert idle(bindings) == 0
     assert len(posts) == 1
+
+
+@pytest.mark.asyncio
+async def test_confirmed_provider_rate_limit_waits_durably_then_retries_only_unsent_part(transport):
+    from src.telegram_reply_worker import TelegramReplyBatch, run_telegram_reply_batch
+
+    factory, records = transport
+    update, bindings = _update()
+    text = "A" * 4100 + "Final"
+    turn = _record(records, update, text)
+    attempts = []
+    wall = [NOW]
+
+    def post(path, raw):
+        attempts.append(json.loads(raw)["text"])
+        if len(attempts) == 2:
+            wall[0] += 2
+            return 429, b'{"ok":false,"error_code":429,"parameters":{"retry_after":17}}'
+        return _response(len(attempts))
+
+    api = TelegramBotApi(f"{BOT}:synthetic", transport=post)
+
+    async def run():
+        return await run_telegram_reply_batch(
+            api=api, bindings=bindings, records=records, targets=SqlTelegramReplyTargets(factory),
+            receipts=SqlTelegramReplyDelivery(factory), clock=lambda: wall[0],
+        )
+
+    assert await run() == TelegramReplyBatch(0, 0)
+    with factory() as db:
+        unsent = db.get(TelegramReplyDelivery, (BOT, turn, 1))
+        assert unsent.status == "rate_limited" and unsent.retry_at == NOW + 19
+        assert db.get(TelegramReplyDelivery, (BOT, turn, 0)).status == "sent"
+    wall[0] = NOW + 18
+    assert await run() == TelegramReplyBatch(0, 0)
+    assert len(attempts) == 2
+    wall[0] = NOW + 19
+    assert await run() == TelegramReplyBatch(1, 1)
+    assert attempts == [text[:4096], text[4096:], text[4096:]]
+    assert await run() == TelegramReplyBatch(0, 0)

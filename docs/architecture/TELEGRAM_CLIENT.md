@@ -44,7 +44,9 @@ sent. A saved reply and certain historical context may be visible to any
 client the owner has deliberately linked to the same conversation.
 Revoking the route stops future acceptance; it does not erase messages
 already sent or shared conversation records. A send with an ambiguous
-acknowledgement is not repeated automatically.
+acknowledgement is not repeated automatically. A native rejection with
+a valid rate-limit delay is different: the unsent part waits for the
+provider's deadline before it becomes eligible again.
 
 The connector has isolated local HTTP/SQLite and synthetic Bot API
 coverage. PostgreSQL and the real bot round-trip remain acceptance steps.

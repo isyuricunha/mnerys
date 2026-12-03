@@ -7,13 +7,15 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from math import ceil
+from time import monotonic
 
 from sqlalchemy.exc import IntegrityError
 
 from core.database import TelegramReplyDelivery
 from src.gateway_admission import AdmissionDenied
 from src.gateway_turn_records import SqlTurnRecords
-from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryRejected, TelegramDeliveryUnknown
+from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryRejected, TelegramDeliveryUnknown, TelegramRateLimited
 from src.telegram_gateway import current_private_delivery_route, telegram_durable_turn_key
 from src.telegram_ingress import TelegramBindingLookup
 from src.telegram_reply_target import SqlTelegramReplyTargets
@@ -43,10 +45,21 @@ class SqlTelegramReplyDelivery:
                 # A restarted worker preserves uncertainty. An attempt old
                 # enough to have lost its process is never sent again.
                 return "unknown" if now - row.reserved_at >= _IN_FLIGHT_WINDOW else "in_flight"
+            if row.status == "rate_limited":
+                return "retry_due" if row.retry_at is not None and row.retry_at <= now else "rate_limited"
             return row.status
 
     def reserve(self, key: tuple[int, str, int], link_id: str, chat_id: int, *, now: int) -> str | None:
         existing = self._read_status(key, link_id, chat_id, now)
+        if existing == "retry_due":
+            with self._sessions.begin() as db:
+                changed = db.query(TelegramReplyDelivery).filter(
+                    TelegramReplyDelivery.bot_id == key[0], TelegramReplyDelivery.turn_id == key[1],
+                    TelegramReplyDelivery.part == key[2], TelegramReplyDelivery.link_id == link_id,
+                    TelegramReplyDelivery.chat_id == chat_id, TelegramReplyDelivery.status == "rate_limited",
+                    TelegramReplyDelivery.retry_at <= now,
+                ).update({"status": "sending", "reserved_at": now, "retry_at": None}, synchronize_session=False)
+            return None if changed == 1 else "in_flight"
         if existing is not None:
             return existing
         try:
@@ -59,17 +72,25 @@ class SqlTelegramReplyDelivery:
             existing = self._read_status(key, link_id, chat_id, now)
             if existing is None:
                 raise
-            return existing
+            return "rate_limited" if existing == "retry_due" else existing
         return None  # This caller owns the one permitted send attempt.
 
-    def settle(self, key: tuple[int, str, int], status: str, sent_message_id: int | None = None) -> None:
-        if status not in {"sent", "unknown", "rejected"} or (sent_message_id is None) != (status != "sent"):
+    def settle(
+        self, key: tuple[int, str, int], status: str, sent_message_id: int | None = None, *, retry_at: int | None = None,
+    ) -> None:
+        if (
+            status not in {"sent", "unknown", "rejected", "rate_limited"}
+            or (sent_message_id is None) != (status != "sent")
+            or (retry_at is None) != (status != "rate_limited")
+        ):
             raise ValueError("Invalid Telegram delivery outcome")
         with self._sessions.begin() as db:
             changed = db.query(TelegramReplyDelivery).filter(
                 TelegramReplyDelivery.bot_id == key[0], TelegramReplyDelivery.turn_id == key[1],
                 TelegramReplyDelivery.part == key[2], TelegramReplyDelivery.status == "sending",
-            ).update({"status": status, "sent_message_id": sent_message_id}, synchronize_session=False)
+            ).update({
+                "status": status, "sent_message_id": sent_message_id, "retry_at": retry_at,
+            }, synchronize_session=False)
             if changed != 1:
                 raise RuntimeError("Telegram delivery receipt could not be settled")
 
@@ -92,8 +113,10 @@ def _telegram_parts(text: str):
 def deliver_completed_telegram_reply(
     turn_id: str, *, api: TelegramBotApi, bindings: TelegramBindingLookup,
     targets: SqlTelegramReplyTargets, records: SqlTurnRecords, receipts: SqlTelegramReplyDelivery, now: int,
+    clock: Callable[[], float] | None = None,
 ) -> TelegramReplyResult:
     """Resume a server-projected delivery without retaining the original input."""
+    delivery_started = monotonic()
     target = targets.get(turn_id)
     if target is None or target.bot_id != api.bot_id:
         return TelegramReplyResult("not_deliverable")
@@ -143,6 +166,13 @@ def deliver_completed_telegram_reply(
             raise
         try:
             remote = api.send_text(target.chat_id, part)
+        except TelegramRateLimited as exc:
+            # A native 429 explicitly rejected that attempt. Count the
+            # provider's delay from the response, not the request start.
+            rejected_at = int(clock()) if clock is not None else now + ceil(monotonic() - delivery_started)
+            retry_at = max(now, rejected_at) + exc.retry_after
+            receipts.settle(receipt_key, "rate_limited", retry_at=retry_at)
+            return TelegramReplyResult("rate_limited", confirmed)
         except TelegramDeliveryUnknown:
             receipts.settle(receipt_key, "unknown")
             return TelegramReplyResult("unknown", confirmed)
