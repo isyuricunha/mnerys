@@ -122,6 +122,22 @@ def _resolve_run(
     return None, None
 
 
+async def _bounded_import_body(request: Request, *, mime: str, max_bytes: int, label: str) -> bytes:
+    if (request.headers.get("content-type") != mime
+            or request.headers.get("content-encoding", "identity").lower() != "identity"):
+        raise AdmissionDenied(415, "Submit the matching uncompressed content type")
+    length = request.headers.get("content-length")
+    if length is not None and (not length.isascii() or not length.isdecimal() or len(length) > 10
+                               or int(length) > max_bytes):
+        raise AdmissionDenied(413, f"{label} must not exceed {max_bytes} bytes")
+    payload = bytearray()
+    async for chunk in request.stream():
+        if len(payload) + len(chunk) > max_bytes:
+            raise AdmissionDenied(413, f"{label} must not exceed {max_bytes} bytes")
+        payload.extend(chunk)
+    return bytes(payload)
+
+
 @router.post("/attachments/text", status_code=201)
 async def import_text_attachment(
     request: Request, response: Response, format: Literal["txt", "md"],
@@ -133,21 +149,34 @@ async def import_text_attachment(
     name = "text-attachment." + format
     try:
         mime = import_text_mime(name)
-        if (request.headers.get("content-type") != mime
-                or request.headers.get("content-encoding", "identity").lower() != "identity"):
-            raise AdmissionDenied(415, "Submit the corresponding plain text or Markdown type")
-        length = request.headers.get("content-length")
-        if length is not None and (not length.isascii() or not length.isdecimal() or len(length) > 10
-                                   or int(length) > MAX_IMPORTED_TEXT_BYTES):
-            raise AdmissionDenied(413, "Text imports may not exceed 32 KiB")
-        payload = bytearray()
-        async for chunk in request.stream():
-            if len(payload) + len(chunk) > MAX_IMPORTED_TEXT_BYTES:
-                raise AdmissionDenied(413, "Text imports may not exceed 32 KiB")
-            payload.extend(chunk)
+        payload = await _bounded_import_body(
+            request, mime=mime, max_bytes=MAX_IMPORTED_TEXT_BYTES, label="Text imports",
+        )
         attachment_id = await asyncio.to_thread(
             store_owned_text_document, request.app.state, owner=owner,
-            origin="gateway-text:" + owner, name=name, payload=bytes(payload),
+            origin="gateway-text:" + owner, name=name, payload=payload,
+        )
+    except AdmissionDenied as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    response.headers["Cache-Control"] = "no-store"
+    return {"attachment_id": attachment_id}
+
+
+@router.post("/attachments/image", status_code=201)
+async def import_image_attachment(
+    request: Request, response: Response, format: Literal["png", "jpg"],
+) -> dict:
+    from src.gateway_owned_image_upload import (
+        MAX_IMPORTED_IMAGE_BYTES, import_image_mime, store_owned_image,
+    )
+
+    owner, _epoch = _private_gateway_account(request, write=True)
+    try:
+        payload = await _bounded_import_body(
+            request, mime=import_image_mime(format), max_bytes=MAX_IMPORTED_IMAGE_BYTES, label="Image imports",
+        )
+        attachment_id = await asyncio.to_thread(
+            store_owned_image, request.app.state, owner=owner, extension=format, payload=payload,
         )
     except AdmissionDenied as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
