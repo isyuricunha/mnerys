@@ -67,8 +67,12 @@ def test_eclipse_default_while_terracotta_remains_optional():
     manifest = json.loads((STATIC / "manifest.json").read_text())
     assert manifest["theme_color"].lower() == "#17191c"
     assert manifest["background_color"].lower() == "#17191c"
+    # The offline shell should include the same default palette stylesheet
+    # as the live page, regardless of the worker's current release tag.
+    tokens = re.search(r'href="(/static/css/00-tokens[.]css[^"]*)"', index)
+    assert tokens
     sw = (STATIC / "sw.js").read_text()
-    assert "mnerys-v4-eclipse-default" in sw
+    assert f"'{tokens.group(1)}'" in sw
     assert "/static/icons/nery-mizuki-avatar.webp" in sw
     assert (STATIC / "icons/nery-mizuki-avatar.webp").read_bytes() == (
         ROOT / "assets/mascot/nery-mizuki-avatar.webp"
