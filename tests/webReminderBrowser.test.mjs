@@ -33,6 +33,20 @@ test('private scheduled receipt renders only inside Mnerys without logging twice
     const { notifications } = await persisted.json();
     assert.equal(notifications.length, 1);
     assert.equal(notifications[0].body, 'A private note <for this workspace>.');
+    const expectedReceipt = process.env.MNERYS_FIXTURE_RECEIPT_TIME;
+    const cli = spawnSync(process.env.MNERYS_FIXTURE_CLI, ['reminders', 'list', '--json'], {
+      encoding: 'utf8', timeout: 5000,
+    });
+    assert.equal(cli.status, 0, cli.stderr);
+    const saved = JSON.parse(cli.stdout).reminders.find(row => row.name === 'Fixture reminder');
+    assert.equal(saved.receipt_recorded_at, expectedReceipt);
+    assert.notEqual(saved.scheduled_at, expectedReceipt);
+    await page.goto(base + '/reminders');
+    await page.getByRole('button', {name: 'Private reminders'}).click();
+    const row = page.getByRole('listitem').filter({hasText: 'Fixture reminder'});
+    await row.getByText(/In-app receipt recorded/).waitFor();
+    assert.equal(await row.locator('time').getAttribute('datetime'), expectedReceipt);
+
   } finally {
     await browser.close();
   }
@@ -112,7 +126,7 @@ test('mobile Web form preserves the exact idempotency key after a lost response'
     const entries = (await persisted.json()).reminders.filter(row => row.name === 'CLI and Web fixture');
     assert.equal(entries.length, 1);
     assert.equal(entries[0].revision, 1);
-    const cli = (...args) => spawnSync(process.env.MNERYS_FIXTURE_PYTHON, ['-m', 'mnerys_cli', 'reminders', ...args], {
+    const cli = (...args) => spawnSync(process.env.MNERYS_FIXTURE_CLI, ['reminders', ...args], {
       encoding: 'utf8', timeout: 5000,
     });
     const id = entries[0].id;

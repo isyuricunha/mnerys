@@ -582,6 +582,8 @@ def cmd_reminders(args: argparse.Namespace) -> int:
         for row in rows:
             revision = f"  [revision {row['revision']}]" if "revision" in row else ""
             text = f"{row['id']}  {row['status']}  {row['scheduled_at']}  {row['name']}{revision}"
+            if "receipt_recorded_at" in row:
+                text += f"  [in-app receipt recorded {row['receipt_recorded_at']}]"
             print("".join(char for char in text if char.isprintable()))
         if not rows:
             print("No private Web reminders.")

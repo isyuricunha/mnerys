@@ -1014,6 +1014,11 @@ without an offset still mean UTC; this does not migrate old task rows.
 Gateway v1 and the installed CLI expose recent owner-scoped workflow
 status, runs and notification receipt metadata from the existing
 scheduler. These reads do not trigger jobs or consume browser notices.
+Web and CLI reminder lists distinguish the scheduled time from the
+recorded in-app receipt time. The receipt must exist in the current
+owner's history; an absent receipt is not inferred from the schedule.
+A recorded receipt is not proof that a browser displayed it or that
+a person read it.
 The first bounded workflow is a one-time, in-app Web reminder. There is
 no inference or external delivery. The native scheduler atomically
 commits one run and receipt, handles replay and cancellation, and

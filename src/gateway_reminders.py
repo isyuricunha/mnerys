@@ -60,6 +60,10 @@ def _notice_prefix(epoch: float) -> str:
     return _NOTICE_PREFIX + _deterministic_id("account-notices", str(float(epoch)))[:24] + "-"
 
 
+def _receipt_id(epoch: float, task_id: str) -> str:
+    return _notice_prefix(epoch) + _deterministic_id("web-reminder-receipt", task_id)[:32]
+
+
 def visible_notification_scope(owner: str, epoch: float | None):
     """Legacy receipt rows plus only this lifetime's native reminders."""
     legacy = ~NotificationLog.id.startswith(_NOTICE_PREFIX)
@@ -163,7 +167,25 @@ class GatewayReminders:
             if not include_paused:
                 query = query.filter(ScheduledTask.status != "paused")
             rows = query.order_by(ScheduledTask.scheduled_date.desc(), ScheduledTask.id).limit(limit + 1).all()
-            return {"reminders": [_report(row) for row in rows[:limit]], "has_more": len(rows) > limit}
+            visible = rows[:limit]
+            expected = {_receipt_id(epoch, row.id): row.id for row in visible if row.status == "completed"}
+            recorded = {}
+            if expected:
+                receipts = db.query(NotificationLog.id, NotificationLog.task_id, NotificationLog.timestamp).filter(
+                    NotificationLog.owner == owner, NotificationLog.status == "success",
+                    NotificationLog.id.in_(tuple(expected)),
+                )
+                recorded = {
+                    task_id: _iso_utc(timestamp) for identifier, task_id, timestamp in receipts
+                    if task_id == expected[identifier] and timestamp is not None
+                }
+            summaries = []
+            for row in visible:
+                summary = _report(row)
+                if row.id in recorded:
+                    summary["receipt_recorded_at"] = recorded[row.id]
+                summaries.append(summary)
+            return {"reminders": summaries, "has_more": len(rows) > limit}
 
     def pause(self, identifier, *, owner, epoch, expected_revision) -> dict | None:
         """Hold a pending in-app notice until it is explicitly rearmed."""
@@ -321,7 +343,7 @@ class GatewayReminders:
                 ))
                 if status != "success":
                     continue
-                receipt = _notice_prefix(epoch) + _deterministic_id("web-reminder-receipt", identifier)[:32]
+                receipt = _receipt_id(epoch, identifier)
                 db.add(NotificationLog(
                     id=receipt, owner=task.owner, task_name=task.name, task_id=identifier,
                     status="success", body=message, timestamp=now,

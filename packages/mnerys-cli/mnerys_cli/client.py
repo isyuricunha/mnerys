@@ -682,6 +682,17 @@ class GatewayClient:
             if type(revision) is not int or not 0 <= revision < (1 << 53):
                 raise MnerysCliError("Gateway returned an invalid reminder revision")
             summary["revision"] = revision
+        if "receipt_recorded_at" in result:
+            stamp = result["receipt_recorded_at"]
+            try:
+                if result["status"] != "completed" or not isinstance(stamp, str):
+                    raise ValueError
+                receipt = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+                if receipt.tzinfo is None:
+                    raise ValueError
+            except ValueError:
+                raise MnerysCliError("Gateway returned an invalid in-app receipt time") from None
+            summary["receipt_recorded_at"] = stamp
         return summary
 
     @staticmethod

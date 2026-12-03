@@ -3,7 +3,7 @@ const LABEL = {
   active: 'Scheduled',
   paused: 'Paused',
   cancelled: 'Cancelled',
-  completed: 'Delivered',
+  completed: 'Completed',
   denied: 'Not delivered',
   expired: 'Expired',
 };
@@ -24,7 +24,12 @@ export function reminderLocalInstant(value) {
 function reminderPayload(value) {
   return value && ID.test(value.id ?? '') && typeof value.name === 'string'
     && typeof value.scheduled_at === 'string' && Number.isFinite(Date.parse(value.scheduled_at))
-    && Object.hasOwn(LABEL, value.status) && value.destination === 'web' && value.delivery === 'in_app_only';
+    && Object.hasOwn(LABEL, value.status) && value.destination === 'web' && value.delivery === 'in_app_only'
+    && (value.receipt_recorded_at === undefined || (
+      value.status === 'completed' && typeof value.receipt_recorded_at === 'string'
+      && /(?:Z|[+-]\d{2}:\d{2})$/.test(value.receipt_recorded_at)
+      && Number.isFinite(Date.parse(value.receipt_recorded_at))
+    ));
 }
 
 function localLabel(instant) {
@@ -150,8 +155,20 @@ export function initWebReminders(apiBase) {
       const title = document.createElement('strong');
       title.textContent = row.name;
       const detail = document.createElement('span');
-      detail.textContent = LABEL[row.status] + (row.status === 'paused' ? ' · Previous time: ' : ' · ')
-        + localLabel(row.scheduled_at);
+      if (row.status === 'completed') {
+        detail.textContent = 'Completed · Scheduled for ' + localLabel(row.scheduled_at) + ' · ';
+        if (row.receipt_recorded_at) {
+          const receiptTime = document.createElement('time');
+          receiptTime.dateTime = row.receipt_recorded_at;
+          receiptTime.textContent = localLabel(row.receipt_recorded_at);
+          detail.append('In-app receipt recorded ', receiptTime);
+        } else {
+          detail.append('Receipt time not available');
+        }
+      } else {
+        detail.textContent = LABEL[row.status] + (row.status === 'paused' ? ' · Previous time: ' : ' · ')
+          + localLabel(row.scheduled_at);
+      }
       item.append(title, detail);
       const paused = row.status === 'paused' && canPause;
       if ((row.status === 'active' || paused) && Number.isSafeInteger(row.revision) && row.revision >= 0) {

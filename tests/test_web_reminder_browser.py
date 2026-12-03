@@ -6,7 +6,6 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
-import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -25,10 +24,12 @@ from routes.task import task_routes
 from src import task_scheduler
 from src.gateway_reminders import GatewayReminders
 
+from tests.test_mnerys_cli_live_gateway import live_env
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_private_reminder_renders_without_os_notification_or_duplicate(tmp_path, monkeypatch):
+def test_private_reminder_renders_without_os_notification_or_duplicate(tmp_path, monkeypatch, live_env):
     node = shutil.which("node")
     if node is None or not (ROOT / "node_modules/playwright").is_dir():
         pytest.skip("Playwright dependencies not installed")
@@ -45,7 +46,8 @@ def test_private_reminder_renders_without_os_notification_or_duplicate(tmp_path,
     instant = now + timedelta(seconds=3)
     service.create(owner=owner, epoch=epoch, key="web-notice-fixture", name="Fixture reminder",
                    message="A private note <for this workspace>.", scheduled_at=instant, now=now)
-    monkeypatch.setattr(task_scheduler, "_utcnow", lambda: instant)
+    recorded_at = instant + timedelta(minutes=7)
+    monkeypatch.setattr(task_scheduler, "_utcnow", lambda: recorded_at)
     asyncio.run(scheduler._check_due_tasks())
     app = FastAPI()
     app.state.gateway_reminders = service
@@ -107,9 +109,9 @@ def test_private_reminder_renders_without_os_notification_or_duplicate(tmp_path,
             [node, "--test", "tests/webReminderBrowser.test.mjs"], cwd=ROOT,
             env={
                 **os.environ, "MNERYS_WEB_NOTICE_BROWSER_FIXTURE": base,
-                "MNERYS_FIXTURE_PYTHON": sys.executable,
+                "MNERYS_FIXTURE_CLI": live_env["entry"],
+                "MNERYS_FIXTURE_RECEIPT_TIME": recorded_at.isoformat() + "Z",
                 "MNERYS_ENDPOINT": base, "MNERYS_TOKEN": "fixture-reminder-cli",
-                "PYTHONPATH": str(ROOT / "packages/mnerys-cli"),
                 "XDG_CONFIG_HOME": str(tmp_path / "config"),
             },
             text=True, capture_output=True, timeout=45,

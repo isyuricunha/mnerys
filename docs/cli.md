@@ -382,6 +382,10 @@ notifications, or expose prompts, output bodies or provider credentials.
 
 ## Private Web reminders
 
+List output and the Web reminder panel show a receipt time only when an
+in-app receipt was actually recorded. In JSON it is `receipt_recorded_at`,
+separate from `scheduled_at`. A saved receipt is not a read confirmation.
+
 ```bash
 printf '%s\n' 'Water the plants.' | mnerys reminders add \
   --name 'Plants' --at 'YYYY-MM-DDT18:00:00-03:00' \
