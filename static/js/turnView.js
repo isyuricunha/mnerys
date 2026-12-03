@@ -6,7 +6,9 @@
   const answer = document.getElementById('saved-turn-answer');
   const responseText = answer?.querySelector('pre');
   const empty = document.getElementById('saved-turn-empty');
-  if (!panel || !button || !detail || !status || !answer || !responseText || !empty) return;
+  const preview = document.getElementById('saved-turn-preview');
+  const partialText = preview?.querySelector('pre');
+  if (!panel || !button || !detail || !status || !answer || !responseText || !empty || !partialText) return;
 
   const labels = new Map([
     ['running', 'Still running'], ['completed', 'Completed'], ['cancelled', 'Cancelled'],
@@ -17,6 +19,8 @@
   let active = false;
   let terminal = false;
   let deadline = 0;
+  let cursor = 0;
+  let previewChars = 0;
   let timer;
   let inflight;
 
@@ -45,7 +49,9 @@
     inflight = controller;
     const requestTimeout = setTimeout(() => controller.abort(), Math.min(5000, deadline - performance.now()));
     try {
-      const result = await fetch(panel.dataset.statusUrl, {
+      const url = new URL(panel.dataset.statusUrl, window.location.href);
+      url.searchParams.set('after_text', String(cursor));
+      const result = await fetch(url, {
         method: 'GET', mode: 'same-origin', credentials: 'same-origin',
         cache: 'no-store', redirect: 'error', signal: controller.signal,
       });
@@ -54,9 +60,27 @@
       if (
         view.turn_id !== panel.dataset.turnId || !labels.has(view.status)
         || (view.text !== null && (view.status !== 'completed' || typeof view.text !== 'string'))
+        || !Number.isInteger(view.next_after_text) || view.next_after_text < cursor || view.next_after_text > 10000000
+        || typeof view.preview !== 'string' || view.preview.length > 32768
+        || (view.preview && (view.status !== 'running' || view.next_after_text === cursor))
       ) throw new Error('Invalid saved turn');
       if (!active || epoch !== generation) return;
-      status.textContent = labels.get(view.status);
+      const label = labels.get(view.status);
+      if (status.textContent !== label) status.textContent = label;
+      cursor = view.next_after_text;
+      if (view.status === 'running' && view.preview && previewChars < 32768) {
+        const chunk = Array.from(view.preview).slice(0, 32768 - previewChars);
+        previewChars += chunk.length;
+        partialText.append(document.createTextNode(chunk.join('')));
+        if (previewChars >= 32768) partialText.append('\n[Preview limit reached.]');
+        preview.hidden = false;
+        empty.hidden = true;
+      }
+      if (view.status !== 'running') {
+        preview.hidden = true;
+        partialText.textContent = '';
+        empty.hidden = Boolean(view.text);
+      }
       if (view.text) {
         responseText.textContent = view.text;
         answer.hidden = false;
@@ -69,7 +93,12 @@
       }
       timer = setTimeout(() => check(epoch), 2000);
     } catch {
-      if (epoch === generation) stop('Could not confirm the status. Reload or watch again.');
+      if (epoch === generation) {
+        preview.hidden = true;
+        partialText.textContent = '';
+        empty.hidden = false;
+        stop('Could not confirm the status. Reload or watch again.');
+      }
     } finally {
       clearTimeout(requestTimeout);
       if (inflight === controller) inflight = undefined;
@@ -84,9 +113,14 @@
     }
     if (!terminal) {
       active = true;
+      cursor = 0;
+      previewChars = 0;
+      partialText.textContent = '';
+      preview.hidden = true;
+      empty.hidden = false;
       deadline = performance.now() + 120000;
       button.textContent = 'Stop watching';
-      detail.textContent = 'Watching this saved turn without running the model again.';
+      detail.textContent = 'Watching this turn without running the model again. Live preview appears when available.';
       void check(++generation);
     }
   });

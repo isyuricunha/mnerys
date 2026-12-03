@@ -23,18 +23,23 @@ _STATUS = {
 }
 
 
-def read_saved_turn(request: Request, turn_id: str, owner: str) -> dict:
+def read_saved_turn(
+    request: Request, turn_id: str, owner: str, after_text: int | None = None,
+) -> dict:
     if not _TURN_ID.fullmatch(turn_id):
         raise HTTPException(404, "Turn not found")
     records = getattr(request.app.state, "gateway_turn_records", None)
     if records is None:
         raise HTTPException(503, "Saved turns are unavailable")
 
-    view = records.read_current_session_turn_view(turn_id=turn_id, owner=owner)
+    view = records.read_current_session_turn_view(turn_id=turn_id, owner=owner, after_text=after_text)
     if view is None:
         raise HTTPException(404, "Turn not found")
 
-    return {"turn_id": turn_id, "status": view["status"], "text": view["text"]}
+    result = {"turn_id": turn_id, "status": view["status"], "text": view["text"]}
+    if after_text is not None:
+        result.update(preview=view["preview"], next_after_text=view["next_after_text"])
+    return result
 
 
 @router.get("/turns/{turn_id}", response_class=HTMLResponse)
@@ -72,6 +77,8 @@ def turn_view(request: Request, turn_id: str) -> HTMLResponse:
 <p><strong id="saved-turn-status" aria-live="polite">{status}</strong> · <span>Read only</span></p>
 <p class="turn-id"><span>Turn ID:</span> <code>{turn_id}</code></p>
 {result}
+<section id="saved-turn-preview" aria-labelledby="preview" hidden>
+<h2 id="preview">Live preview (incomplete)</h2><pre dir="auto"></pre></section>
 <p id="saved-turn-empty"{" hidden" if text else ""}>No completed response is available for this turn.</p>
 <button id="saved-turn-watch" type="button" hidden>Watch status</button>
 <p id="saved-turn-watch-detail" class="hint" role="status"></p>

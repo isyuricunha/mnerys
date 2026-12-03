@@ -233,6 +233,7 @@ that ID to check state or replay events without starting new inference:
 ```bash
 mnerys turns status TURN_ID
 mnerys turns watch TURN_ID --wait 120
+mnerys turns watch TURN_ID --live
 mnerys turns replay TURN_ID --after 0 --limit 100 --json
 mnerys turns link TURN_ID
 mnerys turns cancel TURN_ID --session SESSION_ID
@@ -249,9 +250,12 @@ before following that URL. The page shows committed status and, when
 available, the saved completed reply as plain text. The URL does not grant
 access. Opening or reloading it does not start inference or accept a tool
 approval. Choose **Watch status** on the active Web page, or use
-`turns watch`, to check the same saved turn until it settles. Watching
-does not stream raw model deltas, and stopping or timing out in either
-client does not cancel the turn. Web waits for at most two minutes;
+`turns watch`, to check the same saved turn until it settles. Web also
+shows a bounded live preview of already-recorded assistant text from
+Gateway turns, and `--live` opts the CLI into the same preview on standard
+error. The committed answer remains separate. This is not raw provider
+streaming; older Web turns may have only saved status. Stopping or timing
+out in either client does not cancel the turn. Web waits up to two minutes;
 CLI accepts 1–300 seconds and reports a timeout separately from a saved
 terminal state. Removed sessions cannot be opened through it.
 

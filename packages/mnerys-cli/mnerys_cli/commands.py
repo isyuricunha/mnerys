@@ -268,15 +268,33 @@ def _turn_web_link(endpoint: str, turn_id: str) -> str:
     return endpoint.rstrip("/") + "/turns/" + turn_id
 
 
-def _watch_saved_turn(client: GatewayClient, turn_id: str, *, seconds: int) -> dict:
+def _watch_saved_turn(client: GatewayClient, turn_id: str, *, seconds: int, live: bool = False) -> dict:
     deadline = time.monotonic() + seconds
-    view = None
+    view, cursor, preview_chars = None, 0, 0
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0 and view is not None:
+            if preview_chars:
+                print(file=sys.stderr)
             return {**view, "timed_out": True}
-        view = client.saved_turn_view(turn_id, timeout=max(0.05, min(5.0, remaining)))
+        view = client.saved_turn_view(
+            turn_id, timeout=max(0.05, min(5.0, remaining)),
+            **({"after_text": cursor} if live else {}),
+        )
+        if live:
+            cursor = view.pop("next_after_text")
+            preview = view.pop("preview")
+            if preview and preview_chars < 32768:
+                if not preview_chars:
+                    print("Live preview (incomplete):", file=sys.stderr)
+                chunk = preview[:32768 - preview_chars]
+                preview_chars += len(chunk)
+                print(_terminal_text(chunk, multiline=True), end="", file=sys.stderr, flush=True)
+                if preview_chars >= 32768:
+                    print("\n[Preview limit reached.]", file=sys.stderr, flush=True)
         if view["status"] != "running":
+            if preview_chars:
+                print(file=sys.stderr)
             return {**view, "timed_out": False}
         remaining = deadline - time.monotonic()
         if remaining > 0:
@@ -293,6 +311,9 @@ def cmd_turns(args: argparse.Namespace) -> int:
     if args.action != "replay" and (args.after is not None or args.limit is not None):
         raise UsageError("--after and --limit only apply to replay")
     wait = getattr(args, "wait", None)
+    live = getattr(args, "live", False)
+    if live and (args.action != "watch" or args.json):
+        raise UsageError("--live applies only to the human-readable watch output")
     if args.action != "watch" and wait is not None:
         raise UsageError("--wait only applies to watching a saved turn")
     if wait is not None and not 1 <= wait <= 300:
@@ -308,7 +329,7 @@ def cmd_turns(args: argparse.Namespace) -> int:
             if args.action == "watch":
                 if not args.json:
                     print("Watching this saved turn (Ctrl-C stops watching only).", file=sys.stderr)
-                result = _watch_saved_turn(client, args.turn_id, seconds=wait or 120)
+                result = _watch_saved_turn(client, args.turn_id, seconds=wait or 120, live=live)
             elif args.action == "replay":
                 result = client.replay_turn_page(args.turn_id, after=after, limit=limit)
             else:

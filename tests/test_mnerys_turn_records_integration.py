@@ -262,12 +262,26 @@ def test_saved_turn_view_projects_final_only_for_current_owned_incarnation(recor
     records.open_turn(owner=owner, session_id=sid, incarnation_id=incarnation, turn_id=turn)
     records.append_event(turn_id=turn, owner=owner, sequence=1, kind="message.delta",
                          payload={"text": "Uncommitted partial"})
-    records.append_event(turn_id=turn, owner=owner, sequence=2, kind="message.final",
+    records.append_event(turn_id=turn, owner=owner, sequence=2, kind="tool.completed",
+                         payload={"text": "Not visible to the watcher"})
+    records.append_event(turn_id=turn, owner=owner, sequence=4, kind="message.delta",
+                         payload={"text": " and a continuation", "extra": "Not part of the view"})
+    records.append_event(turn_id=turn, owner=owner, sequence=5, kind="message.final",
                          payload={"text": "Saved text", "extra": "Not part of the view"})
     assert records.read_current_session_turn_view(turn_id=turn, owner=owner) == {
         "status": "running", "text": None,
     }
+    assert records.read_current_session_turn_view(turn_id=turn, owner=owner, after_text=1) == {
+        "status": "running", "text": None, "preview": " and a continuation", "next_after_text": 4,
+    }
+    assert records.read_current_session_turn_view(turn_id=turn, owner=owner, after_text=4) == {
+        "status": "running", "text": None, "preview": "", "next_after_text": 4,
+    }
+    assert records.read_current_session_turn_view(turn_id=turn, owner="other-fixture-owner", after_text=0) is None
     records.finalize_turn(turn_id=turn, owner=owner, status="completed")
+    assert records.read_current_session_turn_view(turn_id=turn, owner=owner, after_text=4) == {
+        "status": "completed", "text": "Saved text", "preview": "", "next_after_text": 4,
+    }
     assert records.read_current_session_turn_view(turn_id=turn, owner=owner) == {
         "status": "completed", "text": "Saved text",
     }
@@ -275,3 +289,30 @@ def test_saved_turn_view_projects_final_only_for_current_owned_incarnation(recor
     with factory.begin() as db:
         db.get(DbSession, sid).incarnation_id = "another-lifetime"
     assert records.read_current_session_turn_view(turn_id=turn, owner=owner) is None
+    assert records.read_current_session_turn_view(turn_id=turn, owner=owner, after_text=0) is None
+
+
+def test_current_view_preview_is_bounded_and_never_promotes_partial_text(records_engine):
+    from uuid import uuid4
+
+    factory, _ = records_engine
+    records = _records(factory)
+    sid, incarnation, turn = (uuid4().hex for _ in range(3))
+    owner = "local-preview-fixture"
+    with factory.begin() as db:
+        db.add(DbSession(id=sid, owner=owner, incarnation_id=incarnation,
+                         name="Fixture", endpoint_url="http://127.0.0.1:9/v1", model="fixture"))
+    records.open_turn(owner=owner, session_id=sid, incarnation_id=incarnation, turn_id=turn)
+    for sequence, delta in [(1, "é" * 16380), (3, "two segments"), (4, "界" * 17000)]:
+        records.append_event(turn_id=turn, owner=owner, sequence=sequence, kind="message.delta",
+                             payload={"text": delta})
+    first = records.read_current_session_turn_view(turn_id=turn, owner=owner, after_text=0)
+    assert first == {"status": "running", "text": None, "preview": "é" * 16380, "next_after_text": 1}
+    second = records.read_current_session_turn_view(turn_id=turn, owner=owner, after_text=1)
+    assert second == {"status": "running", "text": None, "preview": "two segments", "next_after_text": 3}
+    last = records.read_current_session_turn_view(turn_id=turn, owner=owner, after_text=3)
+    assert last == {"status": "running", "text": None, "preview": "界" * 16383 + "…", "next_after_text": 4}
+    records.finalize_turn(turn_id=turn, owner=owner, status="failed")
+    assert records.read_current_session_turn_view(turn_id=turn, owner=owner, after_text=0) == {
+        "status": "failed", "text": None, "preview": "", "next_after_text": 0,
+    }

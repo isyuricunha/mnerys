@@ -151,9 +151,11 @@ class GatewayClient:
             raise MnerysCliError("Gateway did not confirm the attachment") from None
         return identifier
 
-    def saved_turn_view(self, turn_id: str, *, timeout: float = 5) -> dict:
-        response = self._request("GET", "/api/v1/turns/" + quote(turn_id, safe="") + "/saved-view",
-                                 timeout=timeout)
+    def saved_turn_view(self, turn_id: str, *, timeout: float = 5, after_text: int | None = None) -> dict:
+        response = self._request(
+            "GET", "/api/v1/turns/" + quote(turn_id, safe="") + "/saved-view", timeout=timeout,
+            params={"after_text": after_text} if after_text is not None else None,
+        )
         try:
             view = response.json()
             states = {"running", "completed", "failed", "cancelled", "interrupted",
@@ -165,9 +167,21 @@ class GatewayClient:
                 or (view["text"] is not None and (view["status"] != "completed" or not isinstance(view["text"], str)))
             ):
                 raise ValueError
+            if after_text is not None and (
+                type(view.get("next_after_text")) is not int
+                or not after_text <= view["next_after_text"] <= 10_000_000
+                or not isinstance(view.get("preview"), str) or len(view["preview"]) > 16384
+                or (view["preview"] and (
+                    view["status"] != "running" or view["next_after_text"] == after_text
+                ))
+            ):
+                raise ValueError
         except ValueError:
             raise MnerysCliError("Gateway did not confirm the saved turn status") from None
-        return {key: view[key] for key in ("turn_id", "status", "text")}
+        keys = ("turn_id", "status", "text")
+        if after_text is not None:
+            keys += ("preview", "next_after_text")
+        return {key: view[key] for key in keys}
 
     def turn_snapshot(self, turn_id: str) -> dict:
         response = self._request("GET", f"/api/v1/turns/{turn_id}")

@@ -255,12 +255,15 @@ async def turn_snapshot(turn_id: str, request: Request, response: Response) -> d
 
 
 @router.get("/turns/{turn_id}/saved-view")
-def saved_turn_view(turn_id: str, request: Request, response: Response) -> dict:
+def saved_turn_view(
+    turn_id: str, request: Request, response: Response,
+    after_text: int | None = Query(default=None, ge=0, le=10_000_000),
+) -> dict:
     from routes.turn_view_routes import read_saved_turn
 
     owner = _require_owner(request)
     response.headers["Cache-Control"] = "private, no-store"
-    return read_saved_turn(request, turn_id, owner)
+    return read_saved_turn(request, turn_id, owner, after_text)
 
 
 @router.get("/turns/{turn_id}/events")

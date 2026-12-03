@@ -155,6 +155,10 @@ _SCENARIO = textwrap.dedent("""
         assert watched.json() == {"turn_id": "saved-turn", "status": "completed", "text": "<em>literal reply</em>"}
         assert http.get("/turns/retired-turn").status_code == 404
         assert http.get("/api/v1/turns/retired-turn/saved-view").status_code == 404
+        assert http.get("/api/v1/turns/retired-turn/saved-view?after_text=0").status_code == 404
+        assert http.get("/api/v1/turns/saved-turn/saved-view?after_text=-1").status_code == 422
+        preview = http.get("/api/v1/turns/saved-turn/saved-view?after_text=0")
+        assert preview.json() == {**watched.json(), "preview": "", "next_after_text": 0}
         with TestClient(app, base_url="http://local-test") as signed_out:
             unauth = signed_out.get("/turns/saved-turn", follow_redirects=False)
             assert unauth.status_code in (302, 401) and "literal reply" not in unauth.text

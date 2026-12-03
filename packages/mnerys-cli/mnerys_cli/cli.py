@@ -113,6 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
     turns.add_argument("turn_id", help="existing Gateway turn ID")
     turns.add_argument("--session", help="exact conversation ID for cancellation")
     turns.add_argument("--wait", type=int, help="maximum watch duration in seconds, 1–300")
+    turns.add_argument("--live", action="store_true", help="preview new assistant text while watching")
     turns.add_argument("--after", type=int, help="read events after this sequence")
     turns.add_argument("--limit", type=int, help="maximum event page size, 1–500")
     turns.add_argument("--json", action="store_true", help="structured output")

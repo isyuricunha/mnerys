@@ -143,6 +143,8 @@ class FakeComposer:
             deltas = [{"text": "partial"}]
         elif message == "wait-for-saved-view":
             deltas = [{"text": "Olá, CLI! <em>literal</em>"}]
+        elif message == "watch-visible-preview":
+            deltas = [{"text": "First <i>preview</i>"}, {"text": " and second."}]
 
         async def frames():
             async def event(kind, payload):
@@ -158,13 +160,18 @@ class FakeComposer:
                 await asyncio.sleep(3.0)
             for delta in deltas:
                 yield await event("message.delta", delta)
+                if message == "watch-visible-preview":
+                    yield await event("tool.completed", {"text": "private tool-shaped metadata"})
+                    await asyncio.sleep(2.5)
                 if stuck:
                     # Keep an actual live worker until the CLI cancels it.
                     await asyncio.Event().wait()
             if not stuck:
-                outcome.content = deltas[0]["text"]
+                outcome.content = "".join(delta["text"] for delta in deltas)
                 outcome.state = "completed"
-                yield await event("message.final", deltas[0])
+                if message == "watch-visible-preview":
+                    outcome.content = "Canonical final <em>literal</em>."
+                yield await event("message.final", {"text": outcome.content})
                 yield await event("turn.completed", {})
 
         return TypedTurnDelivery(events=frames(), outcome=outcome, turn_id=turn_id)
