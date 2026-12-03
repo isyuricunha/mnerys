@@ -96,6 +96,18 @@ def test_provider_probe_does_not_touch_unregistered_credential(monkeypatch):
     assert limits._provider_limits_for_session(fake_session(),"owner-a")=={}
 
 
+def test_missing_optional_socks_support_does_not_fail_the_metadata_view(monkeypatch):
+    import sys
+
+    # No external request: HTTPX must stop at optional transport construction.
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+                 "http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "socks5h://127.0.0.1:9")
+    monkeypatch.setitem(sys.modules, "socksio", None)
+    assert limits._fetch_provider_limits("https://fixture.invalid/v1", "", "fixture") == {}
+
+
 def test_owner_bound_cache_isolated_and_reused(monkeypatch):
     limits._cache.clear()
     calls=[]
