@@ -1,0 +1,103 @@
+"""Synthetic Telegram Bot API shapes; no bot credentials or network."""
+import pytest
+
+from src.telegram_ingress import TelegramBinding, TelegramIngressDenied, accept_telegram_update
+
+
+@pytest.fixture
+def binding():
+    return TelegramBinding("alice", "canonical-session")
+
+
+def _message(sender=3, chat=3, kind="private", thread=None):
+    return {
+        "update_id": 99,
+        "message": {
+            "message_id": 1, "date": 2, "from": {"id": sender, "is_bot": False},
+            "chat": {"id": chat, "type": kind}, "text": "Synthetic chat",
+            **({"message_thread_id": thread} if thread is not None else {}),
+        },
+    }
+
+
+def _accept(update, bindings, secret="synthetic_A"):
+    return accept_telegram_update(
+        update, presented_secret=secret, configured_secret="synthetic_A", bindings=bindings,
+    )
+
+
+def test_private_message_identity_and_update_metadata(binding):
+    sender = (1 << 44) + 123
+    result = _accept(_message(sender=sender, chat=sender), {(sender, sender, None): binding})
+    assert (result.kind, result.content, result.update_id, result.message_id) == ("text", "Synthetic chat", 99, 1)
+    assert result.binding == binding
+    assert result.chat_id == sender
+
+
+@pytest.mark.parametrize("secret", [None, "incorrect", "synthetic_A\n", "ää"])
+def test_bad_webhook_secret_denied_before_processing(secret):
+    with pytest.raises(TelegramIngressDenied, match="authentication"):
+        _accept(None, {}, secret)
+
+
+@pytest.mark.parametrize("sender,chat,kind,thread", [
+    (4, -11, "supergroup", 9), (3, -12, "supergroup", 9),
+    (3, -11, "supergroup", 8), (3, -11, "supergroup", None),
+    (3, -11, "channel", 9), (True, -11, "supergroup", 9),
+])
+def test_group_and_topic_never_fall_back_to_private_or_a_default_binding(binding, sender, chat, kind, thread):
+    with pytest.raises(TelegramIngressDenied):
+        _accept(_message(sender, chat, kind, thread), {(3, 3, None): binding, (3, -11, 9): binding})
+
+
+def test_callbacks_require_the_clicking_sender_and_exact_topic(binding):
+    message = _message(999, -11, "supergroup", 9)["message"]  # The bot sent the card.
+    payload = {"update_id": 101, "callback_query": {
+        "from": {"id": 3, "is_bot": False}, "id": "tg-marker", "message": message,
+        "data": "untrusted-choice",
+    }}
+    link = {(3, -11, 9): binding}
+    result = _accept(payload, link)
+    assert (result.sender_id, result.kind, result.callback_id, result.content) == (3, "callback", "tg-marker", "untrusted-choice")
+    assert result.binding == binding
+    with pytest.raises(TelegramIngressDenied, match="Invalid Telegram message"):
+        message["date"] = 0
+        _accept(payload, link)
+    with pytest.raises(TelegramIngressDenied, match="callback source"):
+        payload["callback_query"]["inline_message_id"] = "inline"
+        _accept(payload, link)
+
+
+def test_unsupported_updates_and_attachments_are_distinct_from_admitted_text(binding):
+    assert _accept({"update_id": 1, "edited_message": {}}, {}) is None
+    bare = _message()
+    del bare["message"]["text"]
+    bare["message"]["document"] = {"file_id": "untrusted"}
+    assert _accept(bare, {(3, 3, None): binding}) is None
+    with pytest.raises(TelegramIngressDenied, match="not linked"):
+        _accept(bare, {})
+
+
+def test_callback_limit_is_utf8_bytes_and_forged_unicode_is_rejected(binding):
+    payload = {"update_id": 101, "callback_query": {
+        "from": {"id": 3, "is_bot": False}, "id": "id", "message": _message()["message"],
+        "data": "🌺" * 16,
+    }}
+    links = {(3, 3, None): binding}
+    assert _accept(payload, links).kind == "callback"
+    payload["callback_query"]["data"] += "x"
+    with pytest.raises(TelegramIngressDenied, match="callback data"):
+        _accept(payload, links)
+    payload["callback_query"]["data"] = chr(0xd800)
+    with pytest.raises(TelegramIngressDenied, match="encoding"):
+        _accept(payload, links)
+
+
+def test_private_topics_cannot_fall_back_to_general_chat(binding):
+    own_topic = TelegramBinding("alice", "topic-session")
+    links = {(3, 3, None): binding, (3, 3, 9): own_topic}
+    assert _accept(_message(thread=9), links).binding == own_topic
+    with pytest.raises(TelegramIngressDenied, match="not linked"):
+        _accept(_message(thread=10), links)
+    with pytest.raises(TelegramIngressDenied, match="identity"):
+        _accept(_message(sender=3, chat=9), links)

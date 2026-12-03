@@ -881,6 +881,14 @@ deletion/export and restore are verified.
 
 #### M5.7 — Telegram as a first-class Gateway client
 
+The first transport boundary validates Telegram's webhook secret, numeric
+sender, chat, and exact topic against a server-owned link. Text and
+callback data are separated; admission is not proof of an approved tool
+decision. Synthetic protocol fixtures exercise unknown senders, groups,
+private topics, inaccessible callback messages, and bad authentication.
+A real connector, durable owner enrollment, Gateway dispatch, and
+live acceptance are not implemented by this parser.
+
 - Use the **same** Agent Core, session contracts, personas, models,
   permissions and tool results as Web/CLI/TUI. Telegram bot onboarding
   is optional; link numeric user identity and enforce allowlists,
