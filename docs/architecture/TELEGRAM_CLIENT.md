@@ -68,18 +68,22 @@ The same owner-scoped upload mechanism as Web stores the file. The model
 receives the document as untrusted context with tools disabled; history
 keeps the caption and attachment reference, not a copy of its raw bytes.
 
-One PNG or JPEG may also be sent **as a file** (Telegram's
-[Document](https://core.telegram.org/bots/api#document) update). The file
-must have known size and MIME, be no larger than 2 MiB, and normalize to
-one frame up to 2048 × 2048. The current private link and an exact,
-catalog-confirmed image-capable model on a recognized provider route are
-checked before any download and again before the turn. The image follows
-the same read-only Gateway path as the CLI, without tools or model fallback. The named route receives the normalized
-pixels, while Web history keeps only the caption and private reference.
-Telegram's compressed photo variants, videos, stickers and mixed media
-are not part of this slice. The Bot API transport and model were
-simulated; no live bot or provider was used.
-Voice, PDFs and other file formats are not supported by this connector.
+Send one PNG or JPEG **as a file** using Telegram's
+[Document](https://core.telegram.org/bots/api#document) update, or send
+one ordinary photo. The connector picks one supported
+[PhotoSize](https://core.telegram.org/bots/api#photosize) variant, preferring
+the greatest pixel area within its limits. It does not rely on an extension
+in the download path. If Telegram omits the size, the download still has
+a hard 2 MiB limit. Images must normalize to one PNG or JPEG frame
+up to 2048 × 2048; embedded image metadata is discarded.
+
+The current private link and exact, catalog-confirmed image-capable
+route are checked before downloading and again before starting the
+turn. The image follows the same read-only Gateway path as CLI, without
+tools or model fallback. The selected route receives normalized pixels;
+Web history keeps the caption and private reference. The Bot API
+transport and model were simulated; no live bot or provider was used.
+Albums, videos, stickers, voice, PDFs and mixed media remain unsupported.
 
 ## Optional exact Notes review controls
 

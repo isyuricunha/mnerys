@@ -279,3 +279,30 @@ def test_native_download_caps_success_and_closes_the_connection(monkeypatch):
     with pytest.raises(bot.TelegramDocumentRejected):
         bot._download_https(f"/file/bot{TOKEN}/fixture.txt", 4)
     assert connection.closed
+
+
+@pytest.mark.parametrize("returned_size", [None, 123, 2 * 1024 * 1024 + 1, True])
+def test_photo_get_file_bounds_unknown_size_and_rejects_conflicting_size(returned_size):
+    from src.telegram_bot_api import TelegramDocumentRejected
+    from src.telegram_ingress import TelegramPhoto
+
+    data = {"file_path": "photos/variant", "file_unique_id": "stable_photo"}
+    if returned_size is not None:
+        data["file_size"] = returned_size
+    seen = []
+    content = b"x" * 123
+
+    def download(path, limit):
+        assert path.endswith("/photos/variant")
+        seen.append(limit)
+        return 200, content
+
+    api = TelegramBotApi(TOKEN, transport=lambda *_: _body({"ok": True, "result": data}), download_transport=download)
+    photo = TelegramPhoto("opaque", "stable_photo", None, 12, 16)
+    if returned_size in (None, 123):
+        assert api.fetch_photo(photo) == content
+        assert seen == [returned_size or 2 * 1024 * 1024]
+    else:
+        with pytest.raises(TelegramDocumentRejected):
+            api.fetch_photo(photo)
+        assert not seen

@@ -18,7 +18,8 @@ from src.telegram_bot_api import (
     TelegramBotApi, TelegramDeliveryRejected, TelegramDeliveryUnknown, TelegramDocumentRejected, TelegramRateLimited,
 )
 from src.telegram_ingress import (
-    TelegramBinding, TelegramBindingLookup, TelegramImageDocument, TelegramInbound, require_telegram_inbound,
+    TELEGRAM_ATTACHMENT_KINDS, TELEGRAM_CHAT_KINDS, TelegramBinding, TelegramBindingLookup,
+    TelegramImageDocument, TelegramInbound, TelegramPhoto, require_telegram_inbound,
 )
 from src.telegram_reply_target import project_telegram_reply_target
 
@@ -48,7 +49,7 @@ def current_private_input_binding(
     update: TelegramInbound, *, bot_id: int, bindings: TelegramBindingLookup, now: int,
 ) -> TelegramBinding:
     require_telegram_inbound(update)
-    if update.bot_id != bot_id or update.kind not in {"text", "document"}:
+    if update.bot_id != bot_id or update.kind not in TELEGRAM_CHAT_KINDS:
         raise AdmissionDenied(403, "Telegram update is not eligible for text delivery")
     if update.chat_id != update.sender_id or update.thread_id is not None:
         raise AdmissionDenied(403, "Only verified private Telegram links can start text turns")
@@ -154,18 +155,19 @@ def _store_owned_text_document(services, *, owner: str, bot_id: int, actor: int,
         raise
 
 
-async def start_linked_telegram_document(
+async def start_linked_telegram_attachment(
     services: Any, update: TelegramInbound, *, api: TelegramBotApi, bindings: TelegramBindingLookup,
     load_session: Callable[[str], Any], clock: Callable[[], float],
 ) -> dict:
     require_telegram_inbound(update)
-    if update.kind != "document" or update.document is None:
-        raise AdmissionDenied(403, "Only a verified Telegram document is accepted")
+    attachment = update.attachment
+    if update.kind not in TELEGRAM_ATTACHMENT_KINDS or attachment is None:
+        raise AdmissionDenied(403, "Only a verified Telegram attachment is accepted")
     admission, session = _prepare_linked_turn(
         services, update, bot_id=api.bot_id, bindings=bindings, load_session=load_session, now=int(clock()),
     )
     if getattr(services, "text_persistence", None) is None or getattr(services, "gateway_turn_records", None) is None:
-        raise AdmissionDenied(503, "Telegram documents require the persisted Gateway")
+        raise AdmissionDenied(503, "Telegram attachments require the persisted Gateway")
     key, turn_id = telegram_turn_key(update)
     previous = read_exact_transport_replay(
         services.gateway_turn_records, owner=admission.principal.owner_id, session_id=session.id,
@@ -174,39 +176,43 @@ async def start_linked_telegram_document(
     if previous is not None:
         return previous
     require_idle_transport_session(session.id)
-    image = isinstance(update.document, TelegramImageDocument)
+    photo = isinstance(attachment, TelegramPhoto)
+    image = photo or isinstance(attachment, TelegramImageDocument)
     target_route = None
     if image:
         from src.gateway_image_input import require_gateway_image_route
 
         target_route = require_gateway_image_route(admission, session)
     try:
-        fetch = api.fetch_image_document if image else api.fetch_text_document
-        payload = await asyncio.to_thread(fetch, update.document)
+        fetch = api.fetch_photo if photo else api.fetch_image_document if image else api.fetch_text_document
+        payload = await asyncio.to_thread(fetch, attachment)
     except TelegramRateLimited:
         raise
     except (TelegramDocumentRejected, TelegramDeliveryRejected):
-        raise AdmissionDenied(422, "Telegram did not provide an eligible document") from None
+        raise AdmissionDenied(422, "Telegram did not provide an eligible attachment") from None
     except TelegramDeliveryUnknown:
-        raise AdmissionDenied(503, "Telegram document download is temporarily unavailable") from None
+        raise AdmissionDenied(503, "Telegram attachment download is temporarily unavailable") from None
     current = current_private_input_binding(update, bot_id=api.bot_id, bindings=bindings, now=int(clock()))
     if image:
-        from src.gateway_owned_image_upload import store_owned_image
+        from src.gateway_owned_image_upload import detect_imported_image_extension, store_owned_image
 
         admission, session = _prepare_linked_turn(
             services, update, bot_id=api.bot_id, bindings=bindings, load_session=load_session, now=int(clock()),
         )
         if require_gateway_image_route(admission, session) != target_route:
             raise AdmissionDenied(409, "The Telegram image route changed during download")
+        extension = (
+            detect_imported_image_extension(payload) if photo
+            else "png" if attachment.suffix == ".png" else "jpg"
+        )
         attachment_id = await asyncio.to_thread(
             store_owned_image, services, owner=current.owner_id,
-            origin=f"telegram:{api.bot_id}:{update.sender_id}",
-            extension="png" if update.document.suffix == ".png" else "jpg", payload=payload,
+            origin=f"telegram:{api.bot_id}:{update.sender_id}", extension=extension, payload=payload,
         )
     else:
         attachment_id = await asyncio.to_thread(
             _store_owned_text_document, services, owner=current.owner_id, bot_id=api.bot_id,
-            actor=update.sender_id, suffix=update.document.suffix, payload=payload,
+            actor=update.sender_id, suffix=attachment.suffix, payload=payload,
         )
     admission, session = _prepare_linked_turn(
         services, update, bot_id=api.bot_id, bindings=bindings, load_session=load_session, now=int(clock()),

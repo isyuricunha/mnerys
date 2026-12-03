@@ -18,6 +18,17 @@ def import_image_mime(extension: str) -> str:
     return _FORMATS[extension][1]
 
 
+def detect_imported_image_extension(payload: bytes) -> str:
+    """Select a decoder from bounded bytes when transport supplies no format."""
+    if not isinstance(payload, bytes) or not 0 < len(payload) <= MAX_IMPORTED_IMAGE_BYTES:
+        raise AdmissionDenied(422, "Image exceeds the byte limit")
+    if payload.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if payload.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    raise AdmissionDenied(422, "Use a PNG or JPEG image")
+
+
 def normalize_imported_image(payload: bytes, extension: str, *, stored: bool = False) -> bytes:
     """Re-encode one bounded frame; never preserve embedded metadata."""
     limit = MAX_NORMALIZED_IMAGE_BYTES if stored else MAX_IMPORTED_IMAGE_BYTES

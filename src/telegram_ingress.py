@@ -12,10 +12,14 @@ import json
 import re
 from typing import Literal, Protocol
 
+from src.gateway_owned_image_upload import MAX_IMAGE_EDGE, MAX_IMPORTED_IMAGE_BYTES
+
 
 _SECRET = re.compile(r"[A-Za-z0-9_-]{1,256}")
 TELEGRAM_MAX_ID = (1 << 52) - 1
 _MAX_TEXT = 4096
+TELEGRAM_ATTACHMENT_KINDS = frozenset({"document", "photo"})
+TELEGRAM_CHAT_KINDS = TELEGRAM_ATTACHMENT_KINDS | {"text"}
 
 
 class TelegramIngressDenied(ValueError):
@@ -50,7 +54,7 @@ _TEXT_DOCUMENT_TYPES = {
 }
 
 
-TELEGRAM_IMAGE_DOCUMENT_BYTES = 2 * 1024 * 1024
+TELEGRAM_IMAGE_DOCUMENT_BYTES = MAX_IMPORTED_IMAGE_BYTES
 _IMAGE_DOCUMENT_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 
 
@@ -69,6 +73,39 @@ class TelegramImageDocument:
     unique_id: str = field(repr=False)
     size: int
     suffix: str
+
+@dataclass(frozen=True)
+class TelegramPhoto:
+    file_id: str = field(repr=False)
+    unique_id: str = field(repr=False)
+    size: int | None
+    width: int
+    height: int
+
+
+def _input_photo(variants) -> TelegramPhoto | None:
+    """Choose one safe Bot API PhotoSize, independent of array order."""
+    if not isinstance(variants, list) or not 1 <= len(variants) <= 16:
+        return None
+    eligible = []
+    for item in variants:
+        if not isinstance(item, dict):
+            continue
+        file_id, unique_id = item.get("file_id"), item.get("file_unique_id")
+        width, height, size = item.get("width"), item.get("height"), item.get("file_size")
+        if (
+            not isinstance(file_id, str) or not _DOCUMENT_ID.fullmatch(file_id)
+            or not isinstance(unique_id, str) or not _DOCUMENT_ID.fullmatch(unique_id)
+            or type(width) is not int or not 1 <= width <= MAX_IMAGE_EDGE
+            or type(height) is not int or not 1 <= height <= MAX_IMAGE_EDGE
+            or (size is not None and (type(size) is not int or not 1 <= size <= MAX_IMPORTED_IMAGE_BYTES))
+        ):
+            continue
+        eligible.append(TelegramPhoto(file_id, unique_id, size, width, height))
+    return max(eligible, key=lambda photo: (
+        photo.width * photo.height, photo.size is not None, photo.size or 0, photo.unique_id, photo.file_id,
+    ), default=None)
+
 
 def _input_document(value) -> TelegramTextDocument | TelegramImageDocument | None:
     if type(value) is not dict:
@@ -102,11 +139,11 @@ class TelegramInbound:
     thread_id: int | None
     message_id: int
     message_date: int
-    kind: Literal["text", "document", "callback"]
+    kind: Literal["text", "document", "photo", "callback"]
     content: str = field(repr=False)
     callback_id: str | None = field(repr=False)
     binding: TelegramBinding
-    document: TelegramTextDocument | TelegramImageDocument | None = field(default=None, repr=False)
+    attachment: TelegramTextDocument | TelegramImageDocument | TelegramPhoto | None = field(default=None, repr=False)
     _proof: object = field(default=None, repr=False, compare=False)
 
 
@@ -117,7 +154,7 @@ def _inbound_signature(update: TelegramInbound) -> tuple:
     return (
         _INBOUND_PROOF, update.bot_id, update.update_id, update.sender_id, update.chat_id,
         update.thread_id, update.message_id, update.message_date, update.kind,
-        update.content, update.callback_id, update.binding, update.document,
+        update.content, update.callback_id, update.binding, update.attachment,
     )
 
 
@@ -236,7 +273,7 @@ def _accept_bot_update(update: dict, *, bot_id: int, bindings: TelegramBindingLo
         raise TelegramIngressDenied("Ambiguous Telegram update")
     if message is None and callback is None:
         return None
-    document = None
+    attachment = None
     if callback is not None:
         if type(callback) is not dict or "inline_message_id" in callback:
             raise TelegramIngressDenied("Unsupported Telegram callback source")
@@ -256,14 +293,21 @@ def _accept_bot_update(update: dict, *, bot_id: int, bindings: TelegramBindingLo
         sender = message.get("from")
         kind = "text"
         content = message.get("text")
+        if content is None and "document" in message and "photo" in message:
+            raise TelegramIngressDenied("Ambiguous Telegram attachment")
         if content is None and "document" in message:
-            document = _input_document(message["document"])
-            if document is not None:
+            attachment = _input_document(message["document"])
+            if attachment is not None:
                 kind = "document"
                 content = message.get("caption") or (
-                    "Describe the attached image." if isinstance(document, TelegramImageDocument)
+                    "Describe the attached image." if isinstance(attachment, TelegramImageDocument)
                     else "Please use the attached text as reference."
                 )
+        elif content is None and "photo" in message and "media_group_id" not in message:
+            attachment = _input_photo(message["photo"])
+            if attachment is not None:
+                kind = "photo"
+                content = message.get("caption") or "Describe the attached image."
         if kind == "text" and type(content) is str and _START_CONTROL.match(content):
             return None  # Even obsolete or malformed enrollment controls stay out of chat.
         callback_id = None
@@ -312,7 +356,7 @@ def _accept_bot_update(update: dict, *, bot_id: int, bindings: TelegramBindingLo
         raise TelegramIngressDenied("Invalid Telegram callback data")
     accepted = TelegramInbound(
         _id(bot_id), update_id, sender_id, chat_id, thread_id, message_id, message["date"],
-        kind, content, callback_id, binding, document,
+        kind, content, callback_id, binding, attachment,
     )
     # Proof binds the exact accepted transport data, not a reconstructed
     # identity or a modified browser/client object.

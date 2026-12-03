@@ -35,7 +35,7 @@ class NativeUploadPorts(LegacySqlitePorts):
     upload_manifest = chat_helpers.LegacyChatContextPorts.upload_manifest
 
 
-@pytest.mark.parametrize("attachment_format", [None, "md", "png"], ids=["text", "document", "image"])
+@pytest.mark.parametrize("attachment_format", [None, "md", "png", "photo"], ids=["text", "document", "image", "photo"])
 @pytest.mark.asyncio
 async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
     isolated_legacy_session_database, monkeypatch, tmp_path, attachment_format,
@@ -44,11 +44,13 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
     from test_gateway_cli_image_uploads import picture
 
     attach_document = attachment_format is not None
-    image_attachment = attachment_format == "png"
-    file_suffix = attachment_format or "md"
+    photo = attachment_format == "photo"
+    image_attachment = photo or attachment_format == "png"
+    file_suffix = "jpg" if photo else attachment_format or "md"
     image_input_enabled = []
-    body = picture("PNG", metadata=True) if image_attachment else DOCUMENT.encode()
-    mime = "image/png" if image_attachment else "text/markdown"
+    body = picture("JPEG" if photo else "PNG", metadata=True) if image_attachment else DOCUMENT.encode()
+    mime = "image/jpeg" if photo else "image/png" if image_attachment else "text/markdown"
+    path_suffix = "photos/variant" if photo else f"documents/test.{file_suffix}"
     model_session, manager, engine, _admission, ports, services, persisted = isolated_legacy_session_database
     factory = sessionmaker(bind=engine)
     monkeypatch.setattr(database, "SessionLocal", factory)
@@ -93,12 +95,20 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
     def incoming(update_id, text, *, attachment=False):
         import time
 
+        media = {"text": text}
+        if attachment and photo:
+            media = {"caption": text, "photo": [
+                {"file_id": "thumb", "file_unique_id": "thumb-stable", "width": 6, "height": 8, "file_size": 40},
+                {"file_id": "file_A", "file_unique_id": "stable_A", "width": 12, "height": 16},
+            ]}
+        elif attachment:
+            media = {"caption": text, "document": {"file_id": "file_A", "file_unique_id": "stable_A",
+                                                    "file_name": f"fixture.{file_suffix}", "mime_type": mime,
+                                                    "file_size": len(body)}}
         with lock:
             wire_updates.append({"update_id": update_id, "message": {
                 "message_id": update_id, "date": int(time.time()) + 1,
-                **({"caption": text, "document": {"file_id": "file_A", "file_unique_id": "stable_A",
-                                                  "file_name": f"fixture.{file_suffix}", "mime_type": mime,
-                                                  "file_size": len(body)}} if attachment else {"text": text}),
+                **media,
                 "chat": {"id": ACTOR, "type": "private"}, "from": {"id": ACTOR, "is_bot": False},
             }})
 
@@ -115,7 +125,9 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
                 data = [row for row in wire_updates if row["update_id"] >= payload.get("offset", 0)]
             elif method == "getFile":
                 assert payload == {"file_id": "file_A"}
-                data = {"file_unique_id": "stable_A", "file_path": f"documents/test.{file_suffix}", "file_size": len(body)}
+                data = {"file_unique_id": "stable_A", "file_path": path_suffix}
+                if not photo:
+                    data["file_size"] = len(body)
             else:
                 assert method == "sendMessage" and payload["chat_id"] == ACTOR
                 send_messages.append(payload["text"])
@@ -123,8 +135,8 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
         return 200, json.dumps({"ok": True, "result": data}).encode()
 
     def fake_download(path, limit):
-        assert path.endswith(f"/documents/test.{file_suffix}")
-        assert limit == len(body)
+        assert path.endswith("/" + path_suffix)
+        assert limit == (2 * 1024 * 1024 if photo else len(body))
         downloads.append(path)
         return 200, body
 
@@ -198,13 +210,13 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
         if attach_document:
             assert len(downloads) == 1
             attachment = json.loads(rows[0][2])["attachments"][0]
-            assert attachment["name"] == ("image-attachment.png" if image_attachment else "telegram-attachment.md")
+            assert attachment["name"] == (f"image-attachment.{file_suffix}" if image_attachment else "telegram-attachment.md")
             assert uploader.resolve_upload(attachment["id"], owner="alice") is not None
             assert uploader.resolve_upload(attachment["id"], owner="bob") is None
             if image_attachment:
                 parts = prompts[0][-1]["content"]
                 assert parts[0]["text"] == "Question from the fixture"
-                assert parts[1]["image_url"]["url"].startswith("data:image/png;base64,")
+                assert parts[1]["image_url"]["url"].startswith(f"data:{mime};base64,")
                 assert "base64" not in rows[0][1] and "base64" not in rows[0][2]
             else:
                 assert prompts[0][-1]["content"] == "Question from the fixture"

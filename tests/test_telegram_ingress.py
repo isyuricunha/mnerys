@@ -115,10 +115,10 @@ def test_only_small_native_text_documents_keep_a_sealed_reference(binding):
     raw["message"]["document"] = descriptor.copy()
     result = _accept(raw, {(3, 3, None): binding})
     assert result.kind == "document"
-    assert result.content == "Read the attached note" and result.document.size == 23
+    assert result.content == "Read the attached note" and result.attachment.size == 23
     assert "opaque_file" not in repr(result)
     with pytest.raises(TelegramIngressDenied):
-        require_telegram_inbound(replace(result, document=replace(result.document, size=19)))
+        require_telegram_inbound(replace(result, attachment=replace(result.attachment, size=19)))
     for change in (
         {"file_size": True}, {"file_size": TELEGRAM_TEXT_DOCUMENT_BYTES + 1},
         {"file_id": "../path"}, {"mime_type": "text/html"}, {"file_name": "too-dangerous.exe"},
@@ -150,3 +150,34 @@ def test_plain_paths_and_nonleading_commands_remain_regular_message_text(binding
     data = _message()
     data["message"].update(text=content, entities=entities)
     assert _accept(data, {(3, 3, None): binding}).content == content
+
+
+def test_private_photo_selects_the_largest_eligible_variant_and_seals_it(binding):
+    from dataclasses import replace
+    from src.telegram_ingress import require_telegram_inbound
+
+    raw = _message()
+    message = raw["message"]
+    message.pop("text")
+    photo = {"file_id": "photo_ref", "file_unique_id": "photo_id", "width": 512, "height": 768}
+    message["photo"] = [
+        photo | {"file_id": "thumbnail", "file_unique_id": "thumb_id", "width": 120, "height": 160, "file_size": 2000},
+        photo,
+        photo | {"file_id": "above_limit", "width": 4096},
+        photo | {"file_id": "too_large", "width": 1024, "file_size": 3 * 1024 * 1024},
+    ]
+    links = {(3, 3, None): binding}
+    update = _accept(raw, links)
+    assert update.kind == "photo"
+    assert update.content == "Describe the attached image."
+    assert update.attachment.file_id == "photo_ref" and update.attachment.size is None
+    assert "photo_ref" not in repr(update)
+    with pytest.raises(TelegramIngressDenied):
+        require_telegram_inbound(replace(update, attachment=replace(update.attachment, width=768)))
+
+    message["media_group_id"] = "fixture_album"
+    assert _accept(raw, links) is None
+    message.pop("media_group_id")
+    message["document"] = {"file_id": "wrong-source"}
+    with pytest.raises(TelegramIngressDenied, match="Ambiguous"):
+        _accept(raw, links)

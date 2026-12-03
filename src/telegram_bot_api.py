@@ -16,7 +16,7 @@ from typing import Any
 
 from src.telegram_ingress import (
     TELEGRAM_MAX_ID, TELEGRAM_TEXT_DOCUMENT_BYTES, TelegramIngressDenied, TelegramPolledUpdate,
-    TELEGRAM_IMAGE_DOCUMENT_BYTES, TelegramImageDocument, TelegramTextDocument, _seal_bot_api_poll_results,
+    TELEGRAM_IMAGE_DOCUMENT_BYTES, TelegramImageDocument, TelegramPhoto, TelegramTextDocument, _seal_bot_api_poll_results,
 )
 
 
@@ -210,41 +210,62 @@ class TelegramBotApi:
             raise TelegramDeliveryUnknown("Telegram returned updates before the requested offset")
         return updates
 
-    def _fetch_document(self, document, *, limit: int, extensions: tuple[str, ...]) -> bytes:
+    def _fetch_attachment(self, *, file_id: str, unique_id: str, size: int | None, limit: int) -> bytes:
         if (
-            type(document.size) is not int or not 1 <= document.size <= limit
-            or document.suffix not in extensions
-            or not isinstance(document.file_id, str) or re.fullmatch(r"[A-Za-z0-9_-]{1,512}", document.file_id) is None
-            or not isinstance(document.unique_id, str) or re.fullmatch(r"[A-Za-z0-9_-]{1,512}", document.unique_id) is None
+            (size is not None and (type(size) is not int or not 1 <= size <= limit))
+            or not isinstance(file_id, str) or re.fullmatch(r"[A-Za-z0-9_-]{1,512}", file_id) is None
+            or not isinstance(unique_id, str) or re.fullmatch(r"[A-Za-z0-9_-]{1,512}", unique_id) is None
         ):
-            raise ValueError("Invalid Telegram document reference")
-        result = self._request("getFile", {"file_id": document.file_id})
+            raise ValueError("Invalid Telegram attachment reference")
+        result = self._request("getFile", {"file_id": file_id})
         path = result.get("file_path")
         returned_size = result.get("file_size")
         if (
-            result.get("file_unique_id") != document.unique_id
-            or (returned_size is not None and (type(returned_size) is not int or returned_size != document.size))
+            result.get("file_unique_id") != unique_id
+            or (returned_size is not None and (
+                type(returned_size) is not int or not 1 <= returned_size <= limit
+                or (size is not None and size != returned_size)
+            ))
             or not isinstance(path, str) or len(path) > 256
             or re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", path) is None
             or any(part in {".", ".."} for part in path.split("/"))
         ):
-            raise TelegramDocumentRejected("Telegram did not confirm this document")
+            raise TelegramDocumentRejected("Telegram did not confirm this attachment")
+        expected_size = size if size is not None else returned_size
+        max_bytes = expected_size if expected_size is not None else limit
         try:
-            status, payload = self._download("/file" + self._path + path, document.size)
+            status, payload = self._download("/file" + self._path + path, max_bytes)
         except (HTTPException, OSError):
             raise TelegramDeliveryUnknown("Telegram file download was not confirmed") from None
         if type(status) is int and 400 <= status < 500 and status != 429:
-            raise TelegramDocumentRejected("Telegram declined the document download")
+            raise TelegramDocumentRejected("Telegram declined the attachment download")
         if status != 200:
             raise TelegramDeliveryUnknown("Telegram file download was not confirmed")
-        if not isinstance(payload, bytes) or len(payload) != document.size:
-            raise TelegramDocumentRejected("Telegram returned an invalid document")
+        if (
+            not isinstance(payload, bytes) or not 1 <= len(payload) <= max_bytes
+            or (expected_size is not None and len(payload) != expected_size)
+        ):
+            raise TelegramDocumentRejected("Telegram returned an invalid attachment")
         return payload
+
+    def _fetch_document(self, document, *, limit: int, extensions: tuple[str, ...]) -> bytes:
+        if type(document.size) is not int or document.suffix not in extensions:
+            raise ValueError("Invalid Telegram document reference")
+        return self._fetch_attachment(
+            file_id=document.file_id, unique_id=document.unique_id, size=document.size, limit=limit,
+        )
 
     def fetch_image_document(self, document: TelegramImageDocument) -> bytes:
         if not isinstance(document, TelegramImageDocument):
             raise ValueError("Invalid Telegram image document reference")
         return self._fetch_document(document, limit=TELEGRAM_IMAGE_DOCUMENT_BYTES, extensions=(".png", ".jpg", ".jpeg"))
+
+    def fetch_photo(self, photo: TelegramPhoto) -> bytes:
+        if not isinstance(photo, TelegramPhoto):
+            raise ValueError("Invalid Telegram photo reference")
+        return self._fetch_attachment(
+            file_id=photo.file_id, unique_id=photo.unique_id, size=photo.size, limit=TELEGRAM_IMAGE_DOCUMENT_BYTES,
+        )
 
     def fetch_text_document(self, document: TelegramTextDocument) -> bytes:
         if not isinstance(document, TelegramTextDocument):
