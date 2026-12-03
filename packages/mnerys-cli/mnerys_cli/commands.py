@@ -566,13 +566,19 @@ def cmd_workflows(args: argparse.Namespace) -> int:
         print("Schedule: " + (schedule["status"] or "unavailable"))
         if schedule["next_run"]:
             print("Next scheduled run: " + schedule["next_run"])
+    def visible(value: object) -> str:
+        return "".join(char for char in value if char.isprintable()) if isinstance(value, str) else ""
+
     for row in result[key]:
-        values = (
-            row.get("id"), row.get("name"), row.get("status"),
-            row.get("next_run") or row.get("timestamp") or row.get("started_at"),
-        )
-        parts = ["".join(char for char in value if char.isprintable()) for value in values if isinstance(value, str)]
-        print("  ".join(parts))
+        if key == "runs":
+            identifier = visible(row.get("id")) or "Unknown run"
+            status = visible(row.get("status")) or "unavailable"
+            started = visible(row.get("started_at")) or "not recorded"
+            finished = visible(row.get("finished_at")) or "not recorded"
+            print(f"{identifier}  {status}  Started: {started}  Finished: {finished}")
+            continue
+        fields = ("id", "name", "status", "next_run" if key == "workflows" else "timestamp")
+        print("  ".join(value for field in fields if (value := visible(row.get(field)))))
     if not result[key]:
         print("No saved " + key + ".")
     if result["has_more"]:

@@ -14,7 +14,8 @@ from core.database import SessionLocal, ScheduledTask, TaskRun, NotificationLog
 from core.constants import internal_api_base
 from src.auth_helpers import get_current_user
 from src.constants import DATA_DIR, EMAIL_URGENCY_CACHE_DIR
-from src.gateway_reminders import REMINDER_KIND, active_account_epoch, legacy_task_scope, visible_notification_scope
+from src.gateway_reminders import REMINDER_KIND, active_account_epoch, legacy_task_scope
+from src.gateway_workflow_views import read_notification_history
 from src.endpoint_resolver import resolve_owner_registered_endpoint_url
 from src.task_action_policy import (
     ADMIN_ONLY_TASK_ACTIONS,
@@ -604,34 +605,22 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         return {"notifications": notes}
 
     @router.get("/notification-logs")
-    async def get_notification_logs(request: Request, limit: int = 200):
+    async def get_notification_logs(request: Request, response: Response, limit: int = 200):
         """Return persisted task notifications without consuming them."""
+        response.headers["Cache-Control"] = "private, no-store"
         user = _owner(request)
         if not user:
             return {"notifications": []}
         limit = max(1, min(int(limit or 200), 1000))
-        db = SessionLocal()
-        try:
-            users = getattr(getattr(request.app.state, "auth_manager", None), "users", None)
-            epoch = active_account_epoch(users, user)
-            rows = (db.query(NotificationLog)
-                    .filter(NotificationLog.owner == user, visible_notification_scope(user, epoch))
-                    .order_by(NotificationLog.timestamp.desc())
-                    .limit(limit)
-                    .all())
-            return {"notifications": [
-                {
-                    "id": row.id,
-                    "task_name": row.task_name,
-                    "task_id": row.task_id,
-                    "status": row.status,
-                    "body": row.body,
-                    "timestamp": row.timestamp.isoformat() + "Z" if row.timestamp else None,
-                }
-                for row in rows
-            ]}
-        finally:
-            db.close()
+        users = getattr(getattr(request.app.state, "auth_manager", None), "users", None)
+        epoch = active_account_epoch(users, user)
+        with SessionLocal() as db:
+            result = read_notification_history(db, user, limit=limit, epoch=epoch, include_body=True)
+        return {"notifications": [
+            {"id": row["id"], "task_name": row["name"], "task_id": row["workflow_id"],
+             "status": row["status"], "body": row["body"], "timestamp": row["timestamp"]}
+            for row in result["notifications"]
+        ]}
 
     @router.post("/notification-logs")
     async def create_notification_log(request: Request):

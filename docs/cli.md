@@ -404,6 +404,11 @@ mnerys workflows link WORKFLOW_ID
 mnerys workflows notifications --json
 ```
 
+The normal run output labels both start and finish times, matching the saved
+Web history. The notification command returns the same ordered receipt
+summaries as the authorized Web log, but omits notification bodies. These
+reads do not consume pending Web notices or retry an action.
+
 These commands show recent status and receipt metadata from the same
 scheduler used by Web. They do not execute a workflow, consume
 notifications, or expose prompts, output bodies or provider credentials.

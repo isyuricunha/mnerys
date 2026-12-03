@@ -65,16 +65,25 @@ class GatewayWorkflowViews:
     def notifications(self, owner, *, limit, epoch=None):
         """Read durable notification summaries without consuming the browser queue."""
         with self._sessions() as db:
-            rows = db.query(
-                NotificationLog.id, NotificationLog.task_id, NotificationLog.task_name,
-                NotificationLog.status, NotificationLog.timestamp,
-            ).filter(NotificationLog.owner == owner, visible_notification_scope(owner, epoch)).order_by(
-                NotificationLog.timestamp.desc(), NotificationLog.id.asc(),
-            ).limit(limit + 1).all()
-        return {
-            "notifications": [
-                {"id": identifier, "workflow_id": task, "name": name, "status": status, "timestamp": _timestamp(timestamp)}
-                for identifier, task, name, status, timestamp in rows[:limit]
-            ],
-            "has_more": len(rows) > limit,
-        }
+            return read_notification_history(db, owner, limit=limit, epoch=epoch)
+
+
+def read_notification_history(db, owner, *, limit, epoch, include_body=False):
+    """One ordered, owner-scoped history; only Web's existing view reads body text."""
+    columns = (
+        NotificationLog.id, NotificationLog.task_id, NotificationLog.task_name,
+        NotificationLog.status, NotificationLog.timestamp,
+    )
+    if include_body:
+        columns += (NotificationLog.body,)
+    rows = db.query(*columns).filter(
+        NotificationLog.owner == owner, visible_notification_scope(owner, epoch),
+    ).order_by(NotificationLog.timestamp.desc(), NotificationLog.id.asc()).limit(limit + 1).all()
+    entries = []
+    for identifier, task, name, status, timestamp, *detail in rows[:limit]:
+        entry = {"id": identifier, "workflow_id": task, "name": name, "status": status,
+                 "timestamp": _timestamp(timestamp)}
+        if include_body:
+            entry["body"] = detail[0]
+        entries.append(entry)
+    return {"notifications": entries, "has_more": len(rows) > limit}

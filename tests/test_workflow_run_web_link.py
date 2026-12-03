@@ -153,7 +153,10 @@ def test_installed_cli_opens_exact_read_only_workflow_run_history(live_env, tmp_
             assert token not in url
             exact = json.loads(cli("workflows", "runs", "orchard", "--json"))
             assert exact["schedule_state"] == {"status": "paused", "next_run": None}
-            assert "Schedule: paused" in cli("workflows", "runs", "orchard")
+            human = cli("workflows", "runs", "orchard")
+            assert "Schedule: paused" in human
+            assert "Started: 2090-12-03T21:06:00Z" in human
+            assert "Finished: 2090-12-03T21:06:00Z" in human
             assert exact["runs"] == [{
                 "id": "orchard-run", "status": "success", "started_at": "2090-12-03T21:06:00Z",
                 "finished_at": "2090-12-03T21:06:00Z",

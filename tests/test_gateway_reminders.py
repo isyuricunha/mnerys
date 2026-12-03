@@ -218,8 +218,10 @@ async def test_gateway_schedules_once_and_existing_web_notification_routes_recei
         assert untrusted.status_code == 403
         assert (await client.get("/api/tasks/notifications", headers=alice)).json() == {"notifications": []}
         live = (await client.get("/api/tasks/notifications?in_app_receipts=1", headers=alice)).json()["notifications"]
-        history = (await client.get("/api/tasks/notification-logs", headers=alice)).json()["notifications"]
+        web_read = await client.get("/api/tasks/notification-logs", headers=alice)
+        history = web_read.json()["notifications"]
         cli_history = (await client.get("/api/v1/workflows/notifications", headers=cli)).json()["notifications"]
+        assert web_read.headers.get("Cache-Control") == "private, no-store"
         assert len(live) == len(history) == len(cli_history) == 1
         assert live[0]["id"] == history[0]["id"] == cli_history[0]["id"]
         assert live[0]["body"] == history[0]["body"] == request["message"]

@@ -1006,7 +1006,7 @@ def workflows(request: Request, response: Response, limit: int = Query(50, ge=1,
 
 @router.get("/workflows/notifications")
 def workflow_notifications(request: Request, response: Response, limit: int = Query(50, ge=1, le=100)) -> dict:
-    response.headers["Cache-Control"] = "no-store"
+    response.headers["Cache-Control"] = "private, no-store"
     return _workflow_view(request, "notifications", limit=limit)
 
 

@@ -3982,10 +3982,13 @@ function renderNotificationLogs() {
     const meta = document.createElement('div');
     meta.className = 'notification-log-meta';
     const date = note.timestamp ? new Date(note.timestamp) : null;
-    meta.textContent = date && !Number.isNaN(date.getTime())
-      ? date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
-      : '';
-    if (note.task_id) meta.textContent += meta.textContent ? ` · ${note.task_id}` : note.task_id;
+    if (date && !Number.isNaN(date.getTime())) {
+      const time = document.createElement('time');
+      time.dateTime = date.toISOString();
+      time.textContent = date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+      meta.append(time);
+    }
+    if (note.task_id) meta.append(meta.firstChild ? ` · ${note.task_id}` : note.task_id);
 
     entry.append(heading, meta);
     if (note.body) {
