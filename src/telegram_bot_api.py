@@ -245,7 +245,7 @@ class TelegramBotApi:
     def answer_callback(self, callback_id: str, status: str) -> None:
         if (
             not isinstance(callback_id, str) or re.fullmatch(r"[A-Za-z0-9_-]{1,128}", callback_id) is None
-            or status not in {"Accepted", "Denied", "Unavailable"}
+            or status not in {"Decision received", "Unavailable"}
         ):
             raise ValueError("Invalid Telegram callback acknowledgement")
         if self._request("answerCallbackQuery", {

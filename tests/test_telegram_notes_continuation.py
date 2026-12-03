@@ -103,3 +103,130 @@ async def test_exact_telegram_callback_uses_shared_durable_notes_continuation(mo
             start_restricted_notes_web_response(**options, telegram_decision=proof)
     finally:
         await clear_runs(session.id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision_index", [0, 1])
+async def test_browser_transfer_and_real_poll_callback_keep_tool_data_in_mnerys(monkeypatch, decision_index):
+    import asyncio
+    import json
+
+    from fastapi import FastAPI
+    import httpx
+
+    from core.database import TelegramPollCursor
+    from routes import gateway_api
+    from src.telegram_bot_api import TelegramBotApi
+    from src.telegram_poll import run_telegram_poll_cycle
+    from src.telegram_runtime import TelegramRuntime
+
+    browser, session, _ports, _web_writes, _partials, store, gateway, endpoints = route_fixture(monkeypatch)
+    session.incarnation_id = "notes-poll-epoch"
+    fence = chat_routes.server_notes_decision_fence()
+    journal = chat_routes.server_notes_event_journal()
+    factory = sessionmaker(bind=fence._engine)
+    Base.metadata.create_all(fence._engine, tables=[
+        Session.__table__, TelegramSessionLink.__table__, TelegramApprovalCard.__table__, TelegramPollCursor.__table__,
+    ])
+    with factory.begin() as db:
+        db.add(Session(id=session.id, name="Notes", owner="alice", model=session.model,
+                       endpoint_url=session.endpoint_url, incarnation_id=session.incarnation_id))
+        db.add(TelegramSessionLink(bot_id=BOT, sender_id=CHAT, chat_id=CHAT, thread_key=0, owner="alice",
+                                   session_id=session.id, incarnation_id=session.incarnation_id,
+                                   linked_at=int(time.time()) - 10, link_id=LINK))
+    app = FastAPI()
+    app.include_router(gateway_api.router)
+    services = app.state
+    services.gateway_turn_records = object()
+    services.gateway_turns = gateway
+    services.tool_approval_store = store
+    services.session_manager = SimpleNamespace(get_session=lambda _: session)
+    services.chat_handler = SimpleNamespace(upload_handler=None)
+    services.chat_processor = SimpleNamespace()
+    services.auth_manager = SimpleNamespace(users={"alice": {}}, get_privileges=lambda _: {})
+    monkeypatch.setattr(gateway_api, "principal_for_chat_request", lambda _req: browser.principal)
+    monkeypatch.setattr("routes.gateway_notes_adapter.server_notes_decision_fence", lambda: fence)
+    monkeypatch.setattr("routes.gateway_notes_adapter.server_notes_event_journal", lambda: journal)
+    monkeypatch.setattr("routes.chat_routes._clear_orphaned_session_endpoint", lambda *a, **k: False)
+    monkeypatch.setattr("routes.chat_helpers.resolve_session_auth", lambda *a, **k: None)
+
+    def save(current, _manager, _sid, text, _metrics, **_options):
+        current.history.append(ChatMessage("assistant", text, {"_db_id": "telegram-poll-saved"}))
+
+    monkeypatch.setattr("routes.chat_helpers.save_assistant_response", save)
+    events, published, answers = [], [], []
+
+    def wire(path, raw):
+        method, payload = path.rsplit("/", 1)[-1], json.loads(raw)
+        if method == "sendMessage":
+            published.append(payload)
+            result = {"chat": {"id": CHAT}, "message_id": MESSAGE}
+        elif method == "getUpdates":
+            result = [event for event in events if event["update_id"] >= payload.get("offset", 0)]
+        elif method == "answerCallbackQuery":
+            answers.append(payload)
+            result = True
+        else:
+            pytest.fail("Unexpected Bot API request")
+        return 200, json.dumps({"ok": True, "result": result}).encode()
+
+    api = TelegramBotApi(f"{BOT}:synthetic", transport=wire)
+    conn = TelegramRuntime(services, factory, services.session_manager.get_session, api, enable_notes_reviews=True)
+    conn.username = "fixture_notes_bot"
+    services.telegram_runtime = conn
+    pending, effects = [], []
+    await open_pending_note(monkeypatch, pending, session, store)
+    try:
+        first = await endpoints["/api/chat_stream"](request({"message": "List my notes"}))
+        assert '"type":"ask_user"' in "".join([frame async for frame in first.body_iterator])
+        original, = pending
+        assert published == []  # No automatic sharing when the Notes review appears.
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://mnerys.test") as client:
+            req = {"session_id": session.id, "approval_id": original.approval_id, "chat_id": CHAT, "link_id": LINK}
+            assert (await client.post("/api/v1/telegram/notes-review", json=req)).status_code == 403
+            accepted = await client.post("/api/v1/telegram/notes-review", json=req, headers={"Origin": "http://mnerys.test"})
+            assert accepted.status_code == 201 and accepted.json() == {"sent": True}
+            assert accepted.headers["cache-control"] == "no-store"
+        assert original.content not in repr(published) and original.approval_id not in repr(published)
+        button = published[0]["reply_markup"]["inline_keyboard"][0][decision_index]["callback_data"]
+        events.append({"update_id": 98, "callback_query": {
+            "from": {"id": CHAT, "is_bot": False}, "id": "poll-callback", "data": button,
+            "message": {"message_id": MESSAGE, "date": int(time.time()), "chat": {"id": CHAT, "type": "private"}},
+        }})
+
+        async def continuation(_url, _model, _messages, **kwargs):
+            assert decision_index == 0, "Deny cannot call the model"
+            exact = kwargs["exact_approval"]
+            assert exact.pending is original and exact.allow_remaining_actions is False
+            assert exact.claim(owner="alice", session_id=session.id, tool_name="manage_notes",
+                               content=original.content, workspace=None)
+            effects.append("exact")
+            yield tool_event_frame({"type": "tool_start", "tool": "manage_notes", "round": 1})
+            yield tool_event_frame({"type": "tool_output", "tool": "manage_notes", "round": 1, "exit_code": 0,
+                                    "output": "Synthetic note value stays private"})
+            yield 'data: {"delta":"Notes response remains in Mnerys."}\n\n'
+            yield "data: [DONE]\n\n"
+
+        monkeypatch.setattr(runtime, "stream_agent_loop", continuation)
+        cycle = await run_telegram_poll_cycle(
+            services, api=api, cursor=conn._cursor, enrollment=conn.enrollment,
+            load_session=services.session_manager.get_session, on_approval_callback=conn.notes_reviews.handle_callback,
+        )
+        assert cycle.handled == 1 and conn._cursor.read().previous_id == 98
+        assert answers == [{"callback_query_id": "poll-callback", "text": "Decision received"}]
+        target_state = "completed" if decision_index == 0 else "denied"
+        for _ in range(100):
+            if (
+                fence.status(owner="alice", session_id=session.id, approval_id=original.approval_id).state == target_state
+                and len(session.history) == 2
+            ):
+                break
+            await asyncio.sleep(0.01)
+        assert effects == (["exact"] if decision_index == 0 else [])
+        expected_text = "Notes response remains in Mnerys." if decision_index == 0 else "The action was denied."
+        assert session.history[-1].content == expected_text
+        assert "Notes response" not in repr(published + answers)
+        assert len(published) == 1
+        assert store.peek(original.approval_id) is None
+    finally:
+        await clear_runs(session.id)

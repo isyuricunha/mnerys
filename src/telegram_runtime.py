@@ -10,7 +10,7 @@ from sqlalchemy import inspect
 from sqlalchemy.exc import SQLAlchemyError
 
 from core.database import (
-    GatewayTurn, GatewayTurnEvent, TelegramEnrollment, TelegramPollCursor, TelegramReplyDelivery,
+    GatewayTurn, GatewayTurnEvent, TelegramApprovalCard, TelegramEnrollment, TelegramPollCursor, TelegramReplyDelivery,
     TelegramReplyTarget, TelegramSessionLink,
 )
 
@@ -18,6 +18,7 @@ from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryError, Telegram
 from src.telegram_enrollment import SqlTelegramEnrollment
 from src.telegram_gateway import is_current_telegram_owner
 from src.telegram_poll import run_telegram_poll_cycle
+from src.telegram_notes_transport import TelegramNotesTransport
 from src.telegram_poll_cursor import SqlTelegramPollCursor
 from src.telegram_progress import notify_telegram_progress
 from src.telegram_reply_delivery import SqlTelegramReplyDelivery
@@ -29,7 +30,10 @@ logger = logging.getLogger(__name__)
 
 
 class TelegramRuntime:
-    def __init__(self, services: Any, sessions: Callable, load_session: Callable, api: TelegramBotApi):
+    def __init__(
+        self, services: Any, sessions: Callable, load_session: Callable, api: TelegramBotApi,
+        *, enable_notes_reviews: bool = False,
+    ):
         if getattr(services, "gateway_turn_records", None) is None:
             raise ValueError("Telegram requires durable Gateway turns")
         self._services, self._api, self._load_session = services, api, load_session
@@ -40,6 +44,7 @@ class TelegramRuntime:
         self._cursor = SqlTelegramPollCursor(sessions, api.bot_id)
         self._receipts = SqlTelegramReplyDelivery(sessions)
         self._targets = SqlTelegramReplyTargets(sessions)
+        self.notes_reviews = TelegramNotesTransport(services, sessions, load_session, api) if enable_notes_reviews else None
         self.username: str | None = None
 
     def _verify_schema(self) -> None:
@@ -48,6 +53,7 @@ class TelegramRuntime:
             for model in (
                 GatewayTurn, GatewayTurnEvent, TelegramEnrollment, TelegramPollCursor,
                 TelegramReplyDelivery, TelegramReplyTarget, TelegramSessionLink,
+                *((TelegramApprovalCard,) if self.notes_reviews is not None else ()),
             ):
                 table = model.__table__
                 if not schema.has_table(table.name) or not set(table.columns.keys()) <= {
@@ -88,6 +94,7 @@ class TelegramRuntime:
                 cycle = await run_telegram_poll_cycle(
                     self._services, api=self._api, cursor=self._cursor,
                     enrollment=self.enrollment, load_session=self._load_session,
+                    on_approval_callback=self.notes_reviews.handle_callback if self.notes_reviews is not None else None,
                 )
             except TelegramRateLimited as exc:
                 await asyncio.sleep(exc.retry_after)
@@ -158,4 +165,10 @@ def configured_telegram_runtime(
     token = environ.get("MNERYS_TELEGRAM_BOT_TOKEN")
     if not token:
         raise ValueError("A dedicated Telegram bot credential is required")
-    return TelegramRuntime(services, sessions, load_session, bot_factory(token))
+    return TelegramRuntime(
+        services, sessions, load_session, bot_factory(token),
+        enable_notes_reviews=(
+            environ.get("MNERYS_TELEGRAM_NOTE_APPROVALS_ENABLED") == "1"
+            and environ.get("MNERYS_M21_WEB_NATIVE_NOTES_ROUTING") == "1"
+        ),
+    )

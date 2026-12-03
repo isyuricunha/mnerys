@@ -55,7 +55,7 @@ history were verified against disposable SQLite and PostgreSQL 17 with a
 synthetic Bot API transport. A live bot and approvals on Telegram remain
 separate acceptance steps.
 
-## Exact approval controls (not active)
+## Optional exact Notes review controls
 
 The isolated card store accepts only a browser owner's explicit
 selection of a pending native Notes review for a current private link.
@@ -65,6 +65,13 @@ Bot API card supplies the exact message identity. Only that private chat's
 authorized sender can resolve the matching control once before expiry.
 The resolved proof permits only one specific action or denial; it is not
 a browser credential. Local fixtures verify the same fenced Notes
-Gateway continuation for an exact allow-once or denial. The connector
-does not yet expose the review handoff or invoke that continuation
-from runtime callbacks. Connecting Telegram text does not enable approvals.
+Gateway continuation for an exact allow-once or denial.
+
+This stays off unless both `MNERYS_TELEGRAM_NOTE_APPROVALS_ENABLED=1` and
+`MNERYS_M21_WEB_NATIVE_NOTES_ROUTING=1` are supplied. The existing native
+Notes decision fence and journal must already be installed. An
+authenticated owner sends an individually reviewed pending approval via
+the same-origin `POST /api/v1/telegram/notes-review` endpoint.
+`Decision received` is only an acknowledgement of the click. The
+result stays in Mnerys; no Notes result or execution trace is sent back
+through Telegram. Connecting Telegram text does not enable approvals.

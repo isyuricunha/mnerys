@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import time
 from typing import Any
@@ -12,7 +12,7 @@ from src.gateway_text_launch import GatewaySessionBusy
 from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryError
 from src.telegram_enrollment import SqlTelegramEnrollment, TelegramEnrollmentDenied
 from src.telegram_gateway import start_linked_telegram_text
-from src.telegram_ingress import TelegramIngressDenied, accept_polled_update, read_polled_pairing_claim
+from src.telegram_ingress import TelegramInbound, TelegramIngressDenied, accept_polled_update, read_polled_pairing_claim
 from src.telegram_poll_cursor import SqlTelegramPollCursor
 
 
@@ -27,6 +27,7 @@ class TelegramPollCycle:
 async def run_telegram_poll_cycle(
     services: Any, *, api: TelegramBotApi, cursor: SqlTelegramPollCursor, enrollment: SqlTelegramEnrollment,
     load_session: Callable[[str], Any], clock: Callable[[], float] = time.time,
+    on_approval_callback: Callable[[TelegramInbound], Awaitable[None]] | None = None,
 ) -> TelegramPollCycle:
     """Durably advance only the handled prefix; a busy session pauses it.
 
@@ -62,8 +63,9 @@ async def run_telegram_poll_cycle(
                         load_session=load_session, now=int(clock()),
                     )
                     launched += 0 if started.get("replayed") else 1
-                # Unknown update shapes and unimplemented callbacks never
-                # grant approvals, and are deliberately acknowledged.
+                elif update is not None and update.kind == "callback" and on_approval_callback is not None:
+                    await on_approval_callback(update)
+                # Unsupported update shapes or disabled callbacks grant nothing.
         except GatewaySessionBusy:
             return TelegramPollCycle(handled, launched, unconfirmed, paused=True)
         except AdmissionDenied as exc:

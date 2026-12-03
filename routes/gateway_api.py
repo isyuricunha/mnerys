@@ -715,6 +715,12 @@ class TelegramLinkRevoke(TelegramPairingStart):
     link_id: str = Field(pattern=r"^[a-f0-9]{32}$")
 
 
+class TelegramNotesReviewStart(TelegramPairingStart):
+    approval_id: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$")
+    chat_id: int = Field(ge=1, le=(1 << 52) - 1)
+    link_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
 def _telegram_browser_context(request: Request, session_id: str, *, write: bool):
     admission, _session = _admit(request, session_id)
     if admission.principal.credential_kind != "browser":
@@ -737,7 +743,10 @@ async def telegram_links(request: Request, response: Response, session_id: str) 
     response.headers["Cache-Control"] = "no-store"
     admission, runtime = _telegram_browser_context(request, session_id, write=False)
     try:
-        return {"links": runtime.enrollment.list_links(admission)}
+        return {
+            "links": runtime.enrollment.list_links(admission),
+            "notes_reviews_enabled": runtime.notes_reviews is not None,
+        }
     except TelegramEnrollmentDenied as exc:
         raise HTTPException(409, str(exc)) from None
 
@@ -786,6 +795,23 @@ async def revoke_telegram_link(body: TelegramLinkRevoke, request: Request, respo
     except TelegramEnrollmentDenied as exc:
         raise HTTPException(409, str(exc)) from None
     return {"revoked": revoked}
+
+
+@router.post("/telegram/notes-review", status_code=201)
+async def send_telegram_notes_review(body: TelegramNotesReviewStart, request: Request, response: Response) -> dict:
+    from src.telegram_bot_api import TelegramDeliveryError
+
+    response.headers["Cache-Control"] = "no-store"
+    admission, runtime = _telegram_browser_context(request, body.session_id, write=True)
+    if runtime.notes_reviews is None:
+        raise HTTPException(503, "Telegram Notes reviews are not enabled")
+    try:
+        await runtime.notes_reviews.send_review(admission, body.approval_id, chat_id=body.chat_id, link_id=body.link_id)
+    except AdmissionDenied as exc:
+        raise HTTPException(exc.status_code, exc.detail) from None
+    except TelegramDeliveryError:
+        raise HTTPException(502, "Telegram did not confirm delivery of this review") from None
+    return {"sent": True}
 
 
 class AgentProfileBody(BaseModel):
