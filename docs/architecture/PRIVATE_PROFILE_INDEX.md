@@ -18,6 +18,11 @@ fixture. This is not acceptance against a live Hindsight installation.
   retain response confirms ingestion only, not that facts were extracted.
   The document upsert contract is described in
   [Ingest Data](https://hindsight.ai/oss/developer/api/retain).
+  A separate opt-in transport primitive can submit one async operation
+  with a caller-provided ID and read back only its exact status. The
+  adapter never retries a write to recover a lost response. Its loopback
+  contract tests do not enable a queue or a network connection in the
+  running application.
 - Recall accepts only facts bearing a matching local entry label and does
   not use observations. It returns at most four identifiers explicitly
   allowed by the caller's active local bank. Ignore remote prose and
@@ -60,6 +65,8 @@ fixture. This is not acceptance against a live Hindsight installation.
    confirming remote erasure so a late write cannot recreate the deleted
    document. A `cancelled` status alone is not a fence: a processing
    operation can still commit its current batch after cancellation.
+   The operation row may retain the submitted text after document deletion;
+   verify the deployed payload retention and cleanup contract separately.
    Do not reconnect an old backup and replay external work by
    default. This lifecycle is a design requirement, not a supported runtime
    flow or an assertion about the installed Hindsight version.

@@ -7,6 +7,7 @@ before constructing a client. Local records remain the source of prompt text.
 
 from __future__ import annotations
 
+from enum import StrEnum
 import ipaddress
 import json
 import re
@@ -28,6 +29,17 @@ class HindsightIndexError(RuntimeError):
     """The requested state was not confirmed; don't log response content."""
 
 
+class HindsightRetainState(StrEnum):
+    """A provider report, not proof of indexing, absence, or erased data."""
+
+    PENDING = "pending"
+    PROCESSING = "processing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    NOT_FOUND = "not_found"
+
+
 def _endpoint_origin(origin: str) -> str:
     try:
         parts = urlsplit(origin)
@@ -46,14 +58,25 @@ def _endpoint_origin(origin: str) -> str:
     return origin.rstrip("/")
 
 
-def _memory_id(value: str) -> str:
+def _canonical_id(value: str, name: str) -> str:
     try:
         parsed = str(UUID(value))
         if parsed == value:
             return parsed
     except (AttributeError, TypeError, ValueError):
         pass
-    raise ValueError("Invalid private profile memory identifier")
+    raise ValueError(f"Invalid private profile {name} identifier")
+
+
+def _memory_id(value: str) -> str:
+    return _canonical_id(value, "memory")
+
+
+def _retain_item(memory_id: str, content: str) -> dict[str, str]:
+    document_id = _memory_id(memory_id)
+    if not isinstance(content, str) or not 1 <= len(content) <= 5000 or not content.strip():
+        raise ValueError("Invalid private profile memory text")
+    return {"content": content, "document_id": document_id, "context": _CONTEXT_PREFIX + document_id}
 
 
 class HindsightProfileIndex:
@@ -84,10 +107,12 @@ class HindsightProfileIndex:
     def close(self) -> None:
         self._client.close()
 
-    def _request(self, method: str, path: str, payload: dict | None = None) -> dict:
+    def _request(
+        self, method: str, path: str, payload: dict | None = None, *, params: dict[str, str] | None = None,
+    ) -> dict:
         deadline = monotonic() + _IO_SECONDS
         try:
-            with self._client.stream(method, self._path + path, json=payload) as response:
+            with self._client.stream(method, self._path + path, json=payload, params=params) as response:
                 if response.status_code != 200:
                     # A redirect, 404, 429 or uncertain acknowledgement is
                     # not confirmation and must not cause an implicit retry.
@@ -112,20 +137,58 @@ class HindsightProfileIndex:
             raise HindsightIndexError("Hindsight returned an invalid response")
         return result
 
+    def _retain_confirmed(self, result: dict, *, async_: bool) -> bool:
+        return (
+            result.get("success") is True and result.get("async") is async_
+            and result.get("bank_id") == self._bank and type(result.get("items_count")) is int
+            and result["items_count"] == 1
+        )
+
     def retain(self, memory_id: str, content: str) -> None:
-        document_id = _memory_id(memory_id)
-        if not isinstance(content, str) or not 1 <= len(content) <= 5000 or not content.strip():
-            raise ValueError("Invalid private profile memory text")
         result = self._request("POST", "/memories", {
-            "async": False,
-            "items": [{"content": content, "document_id": document_id, "context": _CONTEXT_PREFIX + document_id}],
+            "async": False, "items": [_retain_item(memory_id, content)],
+        })
+        if not self._retain_confirmed(result, async_=False):
+            raise HindsightIndexError("Hindsight did not confirm this memory write")
+
+    def queue_retain(self, memory_id: str, content: str, *, operation_id: str) -> None:
+        """Request one async retain; acknowledgement only, without a retry.
+
+        The caller must already have durable consent and recorded the ID
+        before any request. Only use with a verified compatible backend.
+        """
+        operation_id = _canonical_id(operation_id, "operation")
+        result = self._request("POST", "/memories", {
+            "async": True, "items": [_retain_item(memory_id, content)], "operation_id": operation_id,
         })
         if (
-            result.get("success") is not True or result.get("async") is not False
-            or result.get("bank_id") != self._bank or type(result.get("items_count")) is not int
-            or result["items_count"] != 1
+            not self._retain_confirmed(result, async_=True)
+            or result.get("operation_id") != operation_id
+            or result.get("operation_ids") not in (None, [], [operation_id])
         ):
-            raise HindsightIndexError("Hindsight did not confirm this memory write")
+            raise HindsightIndexError("Hindsight did not confirm this retain operation")
+
+    def retain_status(self, operation_id: str) -> HindsightRetainState:
+        """Read only the bound operation's status; never ask for its raw payload."""
+        operation_id = _canonical_id(operation_id, "operation")
+        result = self._request(
+            "GET", "/operations/" + operation_id, params={"include_payload": "false"},
+        )
+        failure = HindsightIndexError("Hindsight did not confirm this retain operation status")
+        if (
+            result.get("operation_id") != operation_id or result.get("id") not in (None, operation_id)
+            or result.get("bank_id") not in (None, self._bank)
+            or result.get("task_payload") is not None
+        ):
+            raise failure
+        try:
+            status = HindsightRetainState(result.get("status"))
+        except ValueError:
+            raise failure from None
+        types = [result[field] for field in ("operation_type", "task_type") if result.get(field) is not None]
+        if any(kind != "retain" for kind in types) or (status != HindsightRetainState.NOT_FOUND and not types):
+            raise failure
+        return status
 
     def ranked_ids(self, query: str, active_ids: Collection[str]) -> tuple[str, ...]:
         """Return only IDs still in the local consented bank; never remote prose."""
