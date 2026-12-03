@@ -39,7 +39,20 @@ def test_hardware_is_detected(client):
 
     gpus = client.get(GPUS_PATH)
     assert gpus.status_code == 200, gpus.text
-    assert gpus.json().get("ok") is True, gpus.text
+    inventory = gpus.json()
+    assert type(system["has_gpu"]) is bool, system
+    if system["has_gpu"]:
+        # A real accelerator must have a working monitor, not just a CPU
+        # inventory or a nominal success around an empty device list.
+        assert system["gpu_count"] > 0, system
+        assert inventory.get("ok") is True and inventory.get("gpus"), inventory
+    else:
+        # CPU-only installations are supported, but a detected driver error
+        # is not evidence of a healthy CPU-only host.
+        assert system["backend"] in {"cpu_x86", "cpu_arm"}, system
+        assert system["gpu_count"] == 0 and not system.get("gpu_error"), system
+        assert inventory.get("ok") is False and inventory.get("gpus") == [], inventory
+        assert isinstance(inventory.get("error"), str) and inventory["error"].strip(), inventory
 
 
 def test_fresh_install_explains_how_to_populate_the_catalog(client):
