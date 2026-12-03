@@ -43,11 +43,34 @@ try {
       status: writes.length === 2 ? 'stop_requested' : 'aborted',
     } });
   });
+  const isCompletedFeed = (request) => {
+    const url = new URL(request.url());
+    return url.pathname === '/api/tasks/runs/recent' && url.searchParams.get('max_result_chars') === '10000';
+  };
+  let releaseCompleted;
+  const holdCompleted = new Promise(resolve => { releaseCompleted = resolve; });
+  await page.route('**/api/tasks/runs/recent?*', async route => {
+    if (isCompletedFeed(route.request())) await holdCompleted;
+    await route.continue();
+  });
+  const opening = page.waitForRequest(isCompletedFeed);
   await page.goto(endpoint + '/tasks', { waitUntil: 'domcontentloaded' });
+  await opening;
   const tasks = page.locator('#tasks-modal');
-  await tasks.getByRole('tab', { name: /^Activity/ }).click();
+  const activity = tasks.getByRole('tab', { name: /^Activity/ });
+  await activity.click();
   const row = tasks.locator('.task-log-row').filter({ hasText: 'Orchard stop fixture' });
   const stop = row.getByRole('button', { name: 'Stop this run' });
+  try {
+    await stop.waitFor({ state: 'visible' });
+    const slow = page.waitForResponse(response => isCompletedFeed(response.request()));
+    releaseCompleted();
+    assert.equal(await (await slow).finished(), null);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await activity.getAttribute('aria-selected'), 'true');
+  } finally {
+    releaseCompleted();
+  }
   await stop.click();
   await page.getByText('The server did not confirm stopping this run', { exact: true }).waitFor();
   assert.equal(await page.getByText('Task run stopped', { exact: true }).count(), 0);

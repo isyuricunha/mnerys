@@ -2133,6 +2133,7 @@ let _activeTab = 'tasks';
 
 function _switchTab(tab) {
   _viewingRuns = null;
+  if (tab !== 'completed') _completedFallbackToTasksOnce = false;
   _activeTab = tab;
   const modal = document.getElementById('tasks-modal');
   if (!modal) return;
@@ -2205,6 +2206,9 @@ async function _renderCompletedView() {
     const res = await fetch(`${API_BASE}/api/tasks/runs/recent?limit=${_completedLimit}&max_result_chars=10000`, { credentials: 'same-origin' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
+    // The automatic empty-state fallback belongs to this rendered tab.
+    // A late Completed request must not navigate away from Activity.
+    if (_activeTab !== 'completed' || !list?.isConnected) return;
     const finished = (data.runs || []).map(_runToActivityEntry).filter(_isChatResultRun);
     _completedHasMore = !!data.has_more && _completedLimit < 200;
     _activityEntries = finished;
@@ -2234,7 +2238,7 @@ async function _renderCompletedView() {
     }
     _wireCompletedPreviewRows(list);
   } catch (e) {
-    if (list) list.innerHTML = `<div style="opacity:0.5;padding:12px;">Failed to load completed tasks: ${_escHtml(e.message || String(e))}</div>`;
+    if (_activeTab === 'completed' && list?.isConnected) list.innerHTML = `<div style="opacity:0.5;padding:12px;">Failed to load completed tasks: ${_escHtml(e.message || String(e))}</div>`;
   }
 }
 
@@ -2371,10 +2375,10 @@ async function _renderActivityView() {
     const res = await fetch(`${API_BASE}/api/tasks/runs/recent?limit=${_activityLimit}&max_result_chars=6000`, { credentials: 'same-origin' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
+    if (_activeTab !== 'activity' || !_actList?.isConnected) return;
     const runs = data.runs || [];
     _activityHasMore = !!data.has_more && _activityLimit < 200;
-    const list = document.getElementById('tasks-activity-list');
-    if (!list) return;
+    const list = _actList;
     if (runs.length === 0) {
       list.innerHTML = '<div style="opacity:0.5;padding:12px;">No activity yet. Scheduled tasks will log here once they run.</div>';
       return;
@@ -2384,8 +2388,7 @@ async function _renderActivityView() {
     _buildChips();
     _applyFilter();
   } catch (e) {
-    const list = document.getElementById('tasks-activity-list');
-    if (list) list.innerHTML = `<div style="opacity:0.5;padding:12px;">Failed to load activity: ${_escHtml(e.message || String(e))}</div>`;
+    if (_activeTab === 'activity' && _actList?.isConnected) _actList.innerHTML = `<div style="opacity:0.5;padding:12px;">Failed to load activity: ${_escHtml(e.message || String(e))}</div>`;
   }
 }
 

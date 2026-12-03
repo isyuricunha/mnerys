@@ -30,6 +30,8 @@ from core.database import (
     ModelEndpoint,
     ScheduledTask,
     TaskRun,
+    TaskRunControl,
+    TaskRunLease,
     NotificationLog,
     Session as DbSession,
 )
@@ -193,7 +195,8 @@ engine = create_engine(
 Base.metadata.create_all(bind=engine, tables=[
     DbSession.__table__, DbChatMessage.__table__, ModelEndpoint.__table__,
     GatewayTurn.__table__, GatewayTurnEvent.__table__, GatewayApproval.__table__,
-    ScheduledTask.__table__, TaskRun.__table__, NotificationLog.__table__,
+    ScheduledTask.__table__, TaskRun.__table__, TaskRunLease.__table__,
+    TaskRunControl.__table__, NotificationLog.__table__,
 ])
 factory = sessionmaker(bind=engine, expire_on_commit=False)
 # The v1 routes open their own sessions through core.database.SessionLocal;

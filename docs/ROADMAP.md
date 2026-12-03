@@ -1091,6 +1091,8 @@ The request is durable and appears as pending in the same Web and CLI
 history; the owning worker checks its lease heartbeat and dispatch gates.
 A pending request does not confirm that the run stopped, and no stop undoes
 effects that already began. Paired read tokens cannot submit the request.
+A native Gateway and a separate scheduler process sharing SQLite verified
+pending and terminal history with the installed CLI using an inert action.
 Workers without an exact live control record reject remote requests. Stop
 the old scheduler before upgrading from a version that does not record
 ownership. Skipped runs remain visible in the
