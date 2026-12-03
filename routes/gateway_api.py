@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from routes.gateway_principal import principal_for_chat_request
 from src.agent_profiles import PROFILE_ID_PATTERN, public_profile
+from src.request_models import SavedMessageSearchRequest
 from src.onboarding_progress import STEPS, OnboardingAction, OnboardingConflict, OnboardingStep
 from src.gateway_agent_profile_context import load_admitted_profile_context
 from src.gateway_admission import (
@@ -456,6 +457,21 @@ async def create_session(body: SessionCreateBody, request: Request) -> dict:
         "mode": "chat",
         "cwd": getattr(session, "cwd", None),
     }
+
+
+@router.post("/sessions/search")
+def search_sessions(body: SavedMessageSearchRequest, request: Request, response: Response) -> dict:
+    """Search only owner-visible saved transcript text, never provider data."""
+    from src.gateway_session_search import search_saved_messages
+    from src.gateway_session_store import SessionStoreError
+
+    owner = _require_owner(request)
+    try:
+        results = search_saved_messages(body.q, owner=owner, limit=body.limit)
+    except SessionStoreError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from None
+    response.headers["Cache-Control"] = "private, no-store"
+    return results
 
 
 @router.get("/sessions/{session_id}")

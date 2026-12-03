@@ -55,6 +55,7 @@ mnerys --version
 mnerys --help
 mnerys connect --endpoint https://gateway.example.com
 mnerys chat "message" [--session ID] [--mode chat|agent] [--json]
+mnerys sessions search "search phrase" [--limit 1–50] [--json]
 mnerys agents list
 mnerys models list
 mnerys reasoning [auto|off|low|medium|high|max] [--json]
@@ -64,6 +65,21 @@ mnerys doctor
 mnerys serve [--host 127.0.0.1] [--port 7021]
 mnerys tui [--profile NAME]
 ```
+
+## Search saved messages
+
+`mnerys sessions search "search phrase"` and the Web search palette use the
+same read-only search of visible text in your active saved conversations.
+Search returns a short snippet and its exact conversation ID, not neighboring
+messages, hidden context, media bytes, or archived chats. Use
+`mnerys sessions show ID` to read the selected conversation. No model call or
+new turn is created.
+
+Phrase length is limited to 160 printable characters and the result limit is
+50 (20 by default). Search matches literal text and uses a bounded candidate
+scan; `partial` in JSON means more matches may exist. Refine the phrase if
+needed. New clients put the phrase in the request body, not the request URL.
+A phrase typed as a CLI argument can still appear in local shell history.
 
 ## Shared reasoning preference
 

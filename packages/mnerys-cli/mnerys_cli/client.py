@@ -284,6 +284,35 @@ class GatewayClient:
             raise MnerysCliError("Gateway did not confirm cancellation") from None
         return data
 
+    def search_sessions(self, query: str, *, limit: int) -> dict:
+        response = self._request("POST", "/api/v1/sessions/search", json_body={"q": query, "limit": limit})
+        try:
+            payload = response.json()
+            if response.status_code != 200 or not isinstance(payload, dict) or type(payload.get("partial")) is not bool:
+                raise ValueError
+            rows = payload.get("results")
+            if not isinstance(rows, list) or len(rows) > limit:
+                raise ValueError
+            safe = []
+            for row in rows:
+                if not isinstance(row, dict) or row.get("role") not in ("user", "assistant"):
+                    raise ValueError
+                for key in ("session_id", "message_id"):
+                    identifier = row.get(key)
+                    if not isinstance(identifier, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", identifier):
+                        raise ValueError
+                name, snippet, stamp = row.get("session_name"), row.get("content_snippet"), row.get("timestamp")
+                if (not isinstance(name, str) or len(name) > 200
+                        or not isinstance(snippet, str) or not 1 <= len(snippet) <= 282
+                        or (stamp is not None and (not isinstance(stamp, str) or len(stamp) > 40))):
+                    raise ValueError
+                safe.append({key: row[key] for key in (
+                    "message_id", "session_id", "session_name", "role", "content_snippet", "timestamp",
+                )})
+            return {"results": safe, "partial": payload["partial"]}
+        except (KeyError, ValueError):
+            raise MnerysCliError("Gateway returned invalid conversation search results") from None
+
     def sessions(self) -> list[dict]:
         response = self._request("GET", "/api/v1/sessions")
         try:

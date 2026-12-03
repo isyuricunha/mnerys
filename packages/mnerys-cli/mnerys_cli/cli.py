@@ -91,9 +91,9 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--image", metavar="PATH", help="one PNG or JPEG (2 MiB) in a saved vision chat")
     chat.add_argument("--json", action="store_true", help="structured output")
 
-    sessions = _common_parser(subparsers, "sessions", "create, view or edit saved conversations")
-    sessions.add_argument("view", nargs="?", default="list", choices=("list", "new", "show", "settings", "edit", "export", "link"))
-    sessions.add_argument("session_id", nargs="?", help="conversation ID for show, settings, edit, export or link")
+    sessions = _common_parser(subparsers, "sessions", "create, search, view or edit saved conversations")
+    sessions.add_argument("view", nargs="?", default="list", choices=("list", "new", "show", "settings", "edit", "export", "link", "search"))
+    sessions.add_argument("session_id", nargs="?", help="search phrase for search, or exact conversation ID for show, settings, edit, export or link")
     sessions.add_argument("--name", help="conversation name for new or edit")
     sessions.add_argument("--model", help="registered model ID")
     sessions.add_argument("--endpoint-id", help="registered provider endpoint ID")
@@ -104,7 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
     reasoning_edit.add_argument("--reasoning", help="session reasoning setting")
     reasoning_edit.add_argument("--clear-reasoning", action="store_true")
     sessions.add_argument("--expected-revision", type=int, help="only edit the last reviewed revision")
-    sessions.add_argument("--limit", type=int, help="history page size, 1–500")
+    sessions.add_argument("--limit", type=int, help="history page size (1–500) or search limit (1–50)")
     sessions.add_argument("--offset", type=int, help="history page offset")
     sessions.add_argument("--json", action="store_true", help="structured output")
 

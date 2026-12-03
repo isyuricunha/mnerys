@@ -579,7 +579,7 @@ class SqlTurnRecords:
         """Resolve only the currently visible, exact original conversation row."""
         from sqlalchemy import and_, func
         from core.database import ChatMessage, Session
-        from src.gateway_session_export import _visible_content
+        from src.gateway_session_export import visible_transcript_text
         from src.gateway_session_store import SessionStoreError, is_hidden_session_name
         from src.saved_history_visibility import displayable_history_metadata
 
@@ -598,7 +598,7 @@ class SqlTurnRecords:
         if metadata is None or any(metadata.get(flag) for flag in ("stopped", "failure", "failed")):
             return None
         try:
-            return _visible_content(row.content)
+            return visible_transcript_text(row.content)
         except SessionStoreError:
             return None
 

@@ -187,7 +187,36 @@ def _terminal_text(value: str, *, multiline: bool = False) -> str:
     return "".join(char for char in value if char.isprintable() or (multiline and char in "\n\t"))
 
 
+def _cmd_sessions_search(args: argparse.Namespace) -> int:
+    query = (args.session_id or "").strip()
+    if not query or len(query) > 160 or any(not c.isprintable() for c in query):
+        raise UsageError("Provide search text of at most 160 printable characters")
+    if (args.offset is not None or args.name is not None or args.model is not None
+            or args.endpoint_id is not None or args.cwd is not None or args.clear_cwd
+            or args.reasoning is not None or args.clear_reasoning or args.expected_revision is not None):
+        raise UsageError("Search accepts only the query, profile, limit, and JSON output options")
+    limit = 20 if args.limit is None else args.limit
+    if not 1 <= limit <= 50:
+        raise UsageError("Search limit must be 1–50")
+    _require_profile(args)
+    with _client_for(args) as client:
+        result = client.search_sessions(query, limit=limit)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=True, indent=2))
+        return 0
+    for hit in result["results"]:
+        print(_terminal_text(f"{hit['session_id']}  {hit['session_name']}  [{hit['role']}]"))
+        print(_terminal_text(hit["content_snippet"]))
+    if not result["results"] and not result["partial"]:
+        print("No saved messages match.")
+    if result["partial"]:
+        print("More matches may exist. Refine the phrase to narrow the search.")
+    return 0
+
+
 def cmd_sessions(args: argparse.Namespace) -> int:
+    if args.view == "search":
+        return _cmd_sessions_search(args)
     if (args.view not in {"list", "new"}) != (args.session_id is not None):
         raise UsageError("Only show, settings, edit, export and link take a conversation ID")
     if args.session_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.session_id):

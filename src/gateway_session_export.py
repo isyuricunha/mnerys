@@ -16,7 +16,7 @@ _MAX_EXPORT_BYTES = 16 * 1024 * 1024
 _MAX_SOURCE_CHARS = 8 * 1024 * 1024
 
 
-def _visible_content(raw) -> str | None:
+def visible_transcript_text(raw) -> str | None:
     from routes.chat_helpers import strip_tui_local_context
     from routes.history.history_routes import _history_display_content
 
@@ -80,7 +80,7 @@ def read_session_export(session_id: str, *, owner: str | None, local_single_user
                 continue
             if row.content_length is not None and row.content_length > _MAX_SOURCE_CHARS:
                 raise SessionStoreError("The saved conversation is too large to export", status_code=413)
-            content = _visible_content(row.content)
+            content = visible_transcript_text(row.content)
             if content is None:
                 continue
             item = {"role": row.role, "content": content}

@@ -32,6 +32,16 @@ class ChatRequest(BaseModel):
         return v
 
 
+SAVED_SEARCH_QUERY_MAX = 160
+SAVED_SEARCH_LIMIT_MAX = 50
+LEGACY_SEARCH_LIMIT_MAX = 100
+
+
+class SavedMessageSearchRequest(BaseModel):
+    q: str = Field("", max_length=SAVED_SEARCH_QUERY_MAX)
+    limit: int = Field(20, strict=True, ge=1, le=SAVED_SEARCH_LIMIT_MAX)
+
+
 class SessionCreateRequest(BaseModel):
     name: Optional[str] = Field(default="", max_length=200, description="Session name")
     endpoint_url: str = Field(..., description="LLM endpoint URL")

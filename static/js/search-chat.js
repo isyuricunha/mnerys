@@ -5,6 +5,7 @@ import sessionModule from './sessions.js';
 
 let API_BASE = '';
 let debounceTimer = null;
+let searchGeneration = 0;
 let selectedIndex = -1;
 let results = [];
 
@@ -41,6 +42,8 @@ export function openSearch() {
   const openingHeight = window.innerHeight || document.documentElement.clientHeight;
   const openingTop = Math.max(56, Math.min(140, Math.round(openingHeight * 0.15)));
   overlay.style.setProperty('--search-overlay-top', `${openingTop}px`);
+  searchGeneration++;
+  clearTimeout(debounceTimer);
   overlay.classList.remove('hidden');
   const input = el('search-input');
   if (input) {
@@ -55,6 +58,8 @@ export function openSearch() {
 export function closeSearch() {
   const overlay = el('search-overlay');
   if (!overlay) return;
+  searchGeneration++;
+  clearTimeout(debounceTimer);
   overlay.classList.add('hidden');
   el('search-results').innerHTML = '';
   selectedIndex = -1;
@@ -70,9 +75,10 @@ var escapeHtml = uiModule.esc;
 
 function highlightMatch(text, query) {
   if (!query) return escapeHtml(text);
-  const escaped = escapeHtml(text);
   const regex = new RegExp('(' + query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'gi');
-  return escaped.replace(regex, '<mark class="search-highlight">$1</mark>');
+  return String(text ?? '').split(regex).map((part, i) => i % 2
+    ? '<mark class="search-highlight">' + escapeHtml(part) + '</mark>'
+    : escapeHtml(part)).join('');
 }
 
 function formatTimestamp(iso) {
@@ -89,21 +95,22 @@ function formatTimestamp(iso) {
   return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-function renderResults(data, query) {
+function renderResults(data, query, {partial = false, unavailable = false} = {}) {
   results = data;
   selectedIndex = -1;
   const container = el('search-results');
   if (!container) return;
 
   if (!data || data.length === 0) {
-    container.innerHTML = query
-      ? '<div class="search-empty">No results found</div>'
-      : '';
+    const status = unavailable ? 'Saved conversation search is temporarily unavailable.'
+      : partial ? 'More matches may exist. Refine the phrase to narrow the search.'
+        : query ? 'No results found' : '';
+    container.innerHTML = status ? '<div class="search-empty">' + status + '</div>' : '';
     return;
   }
 
   // Group by session
-  const grouped = {};
+  const grouped = Object.create(null);
   for (const r of data) {
     if (!grouped[r.session_id]) {
       grouped[r.session_id] = { name: r.session_name, items: [] };
@@ -125,6 +132,7 @@ function renderResults(data, query) {
       idx++;
     }
   }
+  if (partial) html += '<div class="search-empty">More matches may exist. Refine the phrase to narrow the search.</div>';
   container.innerHTML = html;
 
   // Click handlers
@@ -182,21 +190,24 @@ function handleKeydown(e) {
 
 function handleInput(e) {
   const query = e.target.value.trim();
-  if (debounceTimer) clearTimeout(debounceTimer);
-
-  if (!query) {
-    renderResults([], '');
-    return;
-  }
-
+  const generation = ++searchGeneration;
+  clearTimeout(debounceTimer);
+  renderResults([], '');
+  if (!query) return;
+  const current = () => generation === searchGeneration && isOpen();
   debounceTimer = setTimeout(async () => {
     try {
-      const res = await fetch(`${API_BASE}/api/search?q=${encodeURIComponent(query)}&limit=20`);
-      if (!res.ok) return;
+      const res = await fetch(API_BASE + '/api/search', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({q: query, limit: 20}),
+      });
+      if (!res.ok) throw new Error('Search request was not accepted');
       const data = await res.json();
-      renderResults(data, query);
-    } catch (err) {
-      console.error('Search error:', err);
+      if (!Array.isArray(data?.results) || typeof data.partial !== 'boolean') throw new Error('Invalid search results');
+      if (current()) renderResults(data.results, query, {partial: data.partial});
+    } catch {
+      if (current()) renderResults([], query, {unavailable: true});
     }
   }, 300);
 }
@@ -206,6 +217,7 @@ export function init(apiBase) {
 
   const input = el('search-input');
   if (input) {
+    input.maxLength = 160;
     input.addEventListener('input', handleInput);
     input.addEventListener('keydown', handleKeydown);
   }

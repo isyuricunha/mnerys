@@ -11,12 +11,12 @@ from urllib.parse import urlparse
 from datetime import datetime
 from typing import Dict, Any, AsyncGenerator, List, Optional
 
-from fastapi import APIRouter, Request, HTTPException, Form, Query, Depends
+from fastapi import APIRouter, Request, HTTPException, Form, Query, Depends, Response
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 
 from core.models import ChatMessage, Session
-from src.request_models import ChatRequest
+from src.request_models import ChatRequest, SavedMessageSearchRequest, LEGACY_SEARCH_LIMIT_MAX, SAVED_SEARCH_QUERY_MAX
 from src.session_model_limits import output_budget_for_session
 from src.llm_core import (
     _normalize_http_status,
@@ -44,6 +44,7 @@ from routes.gateway_text_adapter import (
 )
 from src.agent_profiles import PROFILE_ID_PATTERN
 from src.gateway_admission import AdmissionDenied, require_active_input_session
+from routes.gateway_principal import principal_for_chat_request
 from src.gateway_agent_profile_context import load_admitted_profile_context
 from src.gateway_web_notes_profile import select_restricted_notes_web_input
 from src.gateway_turn_composer import ToolApprovalTurnRequest
@@ -58,7 +59,6 @@ from src.model_context import estimate_tokens
 from src.context_compactor import apply_compaction_state
 from src.chat_helpers import coerce_message_and_session
 from src.endpoint_resolver import normalize_base as _normalize_base, build_chat_url
-from src.session_search import search_session_messages
 from src.prompt_security import untrusted_context_message
 from core.exceptions import SessionNotFoundError
 from src.auth_helpers import (
@@ -5591,26 +5591,36 @@ def setup_chat_routes(
     # ------------------------------------------------------------------ #
     # GET /api/search — search across chat messages
     # ------------------------------------------------------------------ #
-    @router.get("/api/search")
-    async def search_messages(
-        request: Request,
-        q: str = Query("", min_length=0),
-        limit: int = Query(20, ge=1, le=100),
-    ) -> List[Dict[str, Any]]:
-        if not q or not q.strip():
-            return []
+    def _search_visible_messages(request: Request, response: Response, q: str, limit: int) -> dict:
+        from src.gateway_session_search import search_saved_messages
+        from src.gateway_session_store import SessionStoreError
 
-        _user = effective_user(request)
-        return [
-            result.to_dict()
-            for result in search_session_messages(
-                q,
-                limit=limit,
-                owner=_user,
-                restrict_owner=_user is not None,
-                include_legacy_owner=False,
+        principal = principal_for_chat_request(request)
+        try:
+            results = search_saved_messages(
+                q, owner=principal.owner_id, limit=limit,
+                local_single_user=principal.credential_kind == "single_user",
             )
-        ]
+        except SessionStoreError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from None
+        response.headers["Cache-Control"] = "private, no-store"
+        return results
+
+    @router.post("/api/search")
+    def search_saved_messages_body(body: SavedMessageSearchRequest, request: Request, response: Response) -> dict:
+        # Search is read-only; use a body so phrases aren't in URL access logs.
+        return _search_visible_messages(request, response, body.q, body.limit)
+
+    @router.get("/api/search")
+    def search_messages(
+        request: Request,
+        response: Response,
+        q: str = Query("", max_length=SAVED_SEARCH_QUERY_MAX),
+        limit: int = Query(20, ge=1, le=LEGACY_SEARCH_LIMIT_MAX),
+    ) -> List[Dict[str, Any]]:
+        results = _search_visible_messages(request, response, q, limit)
+        response.headers["X-Mnerys-Search-Partial"] = "1" if results["partial"] else "0"
+        return results["results"]
 
     # ------------------------------------------------------------------ #
     # POST /api/rewrite — lightweight rewrite of last AI message (no tools)
