@@ -15,7 +15,8 @@ from time import monotonic
 from typing import Any
 
 from src.telegram_ingress import (
-    TELEGRAM_MAX_ID, TelegramIngressDenied, TelegramPolledUpdate, _seal_bot_api_poll_results,
+    TELEGRAM_MAX_ID, TELEGRAM_TEXT_DOCUMENT_BYTES, TelegramIngressDenied, TelegramPolledUpdate,
+    TelegramTextDocument, _seal_bot_api_poll_results,
 )
 
 
@@ -38,6 +39,10 @@ class TelegramDeliveryRejected(TelegramDeliveryError):
     def __init__(self, message: str, *, status_code: int):
         self.status_code = status_code
         super().__init__(message)
+
+
+class TelegramDocumentRejected(ValueError):
+    """A Telegram file is incompatible with the bounded text profile."""
 
 
 class TelegramRateLimited(TelegramDeliveryRejected):
@@ -85,24 +90,29 @@ def _text(value: str) -> str:
     return value
 
 
-def _send_https(path: str, body: bytes, *, timeout: int = _TIMEOUT) -> tuple[int, bytes]:
+def _request_https(
+    method: str, path: str, body: bytes | None, *, timeout: int, limit: int,
+) -> tuple[int, bytes]:
     """Use the standard TLS verifier, no proxies, redirects or HTTP auto-logs."""
     conn = HTTPSConnection("api.telegram.org", timeout=timeout)
     deadline = monotonic() + timeout
     try:
-        conn.request("POST", path, body, {"Content-Type": "application/json", "Accept-Encoding": "identity"})
+        headers = {"Accept-Encoding": "identity"}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        conn.request(method, path, body, headers)
         reply = conn.getresponse()
         if reply.getheader("Content-Encoding", "identity").lower() != "identity":
             raise TelegramDeliveryUnknown("Telegram returned an unsupported response encoding")
         buffer = bytearray()
         while True:
-            part = reply.read1(min(16384, _RESPONSE_LIMIT + 1 - len(buffer)))
+            part = reply.read1(min(16384, limit + 1 - len(buffer)))
             if monotonic() > deadline:
                 raise TelegramDeliveryUnknown("Telegram delivery was not confirmed before the deadline")
             if not part:
                 return reply.status, bytes(buffer)
             buffer.extend(part)
-            if len(buffer) > _RESPONSE_LIMIT:
+            if len(buffer) > limit:
                 raise TelegramDeliveryUnknown("Telegram returned an oversized response")
     except (HTTPException, OSError):
         raise TelegramDeliveryUnknown("Telegram delivery could not be confirmed") from None
@@ -110,14 +120,26 @@ def _send_https(path: str, body: bytes, *, timeout: int = _TIMEOUT) -> tuple[int
         conn.close()
 
 
+def _send_https(path: str, body: bytes, *, timeout: int = _TIMEOUT) -> tuple[int, bytes]:
+    return _request_https("POST", path, body, timeout=timeout, limit=_RESPONSE_LIMIT)
+
+
+def _download_https(path: str, limit: int) -> tuple[int, bytes]:
+    return _request_https("GET", path, None, timeout=_TIMEOUT, limit=limit)
+
+
 class TelegramBotApi:
-    def __init__(self, token: str, *, transport: Callable[[str, bytes], tuple[int, bytes]] | None = None):
+    def __init__(
+        self, token: str, *, transport: Callable[[str, bytes], tuple[int, bytes]] | None = None,
+        download_transport: Callable[[str, int], tuple[int, bytes]] | None = None,
+    ):
         match = _TOKEN.fullmatch(token) if isinstance(token, str) else None
         if match is None:
             raise ValueError("Invalid Telegram bot credential")
         self.bot_id = _numeric_id(int(match[1]))
         self._path = "/bot" + token + "/"
         self._transport = transport
+        self._download = download_transport if download_transport is not None else _download_https
 
     def _request(self, method: str, payload: dict, *, result_type: type = dict, timeout: int = _TIMEOUT):
         try:
@@ -185,6 +207,43 @@ class TelegramBotApi:
         if next_offset is not None and updates and updates[0].update_id < next_offset:
             raise TelegramDeliveryUnknown("Telegram returned updates before the requested offset")
         return updates
+
+    def fetch_text_document(self, document: TelegramTextDocument) -> bytes:
+        if (
+            not isinstance(document, TelegramTextDocument)
+            or type(document.size) is not int or not 1 <= document.size <= TELEGRAM_TEXT_DOCUMENT_BYTES
+            or document.suffix not in {".txt", ".md"}
+            or not isinstance(document.file_id, str) or re.fullmatch(r"[A-Za-z0-9_-]{1,512}", document.file_id) is None
+            or not isinstance(document.unique_id, str) or re.fullmatch(r"[A-Za-z0-9_-]{1,512}", document.unique_id) is None
+        ):
+            raise ValueError("Invalid Telegram text document reference")
+        result = self._request("getFile", {"file_id": document.file_id})
+        path = result.get("file_path")
+        returned_size = result.get("file_size")
+        if (
+            result.get("file_unique_id") != document.unique_id
+            or (returned_size is not None and (type(returned_size) is not int or returned_size != document.size))
+            or not isinstance(path, str) or len(path) > 256
+            or re.fullmatch(r"documents/[A-Za-z0-9_.-]+", path) is None
+            or path.rsplit("/", 1)[1] in {".", ".."}
+        ):
+            raise TelegramDocumentRejected("Telegram did not confirm this text document")
+        try:
+            status, payload = self._download("/file" + self._path + path, document.size)
+        except (HTTPException, OSError):
+            raise TelegramDeliveryUnknown("Telegram file download was not confirmed") from None
+        if type(status) is int and 400 <= status < 500 and status != 429:
+            raise TelegramDocumentRejected("Telegram declined the text document download")
+        if status != 200:
+            raise TelegramDeliveryUnknown("Telegram file download was not confirmed")
+        if not isinstance(payload, bytes) or len(payload) != document.size or b"\x00" in payload:
+            raise TelegramDocumentRejected("Telegram returned an invalid text document")
+        try:
+            if not payload.decode("utf-8").strip():
+                raise TelegramDocumentRejected("Telegram returned an empty text document")
+        except UnicodeDecodeError:
+            raise TelegramDocumentRejected("Telegram file is not valid UTF-8") from None
+        return payload
 
     def _message_receipt(
         self, result: dict, chat_id: int, thread_id: int | None, expected_message_id: int | None = None,

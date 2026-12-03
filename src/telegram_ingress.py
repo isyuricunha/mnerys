@@ -42,6 +42,39 @@ class TelegramBindingLookup(Protocol):
     def get(self, key: tuple[int, int, int | None]) -> TelegramBinding | None: ...
 
 
+TELEGRAM_TEXT_DOCUMENT_BYTES = 32 * 1024
+_DOCUMENT_ID = re.compile(r"[A-Za-z0-9_-]{1,512}")
+_TEXT_DOCUMENT_TYPES = {
+    ".txt": {"text/plain", "application/octet-stream"},
+    ".md": {"text/plain", "text/markdown", "application/octet-stream"},
+}
+
+
+@dataclass(frozen=True)
+class TelegramTextDocument:
+    file_id: str = field(repr=False)
+    unique_id: str = field(repr=False)
+    size: int
+    suffix: str
+
+
+def _text_document(value) -> TelegramTextDocument | None:
+    if type(value) is not dict:
+        return None
+    name, mime = value.get("file_name"), value.get("mime_type")
+    suffix = "." + name.rsplit(".", 1)[-1].lower() if isinstance(name, str) and "." in name else ""
+    if suffix not in _TEXT_DOCUMENT_TYPES or type(mime) is not str or mime not in _TEXT_DOCUMENT_TYPES[suffix]:
+        return None
+    file_id, unique_id, size = value.get("file_id"), value.get("file_unique_id"), value.get("file_size")
+    if (
+        not isinstance(file_id, str) or not _DOCUMENT_ID.fullmatch(file_id)
+        or not isinstance(unique_id, str) or not _DOCUMENT_ID.fullmatch(unique_id)
+        or type(size) is not int or not 1 <= size <= TELEGRAM_TEXT_DOCUMENT_BYTES
+    ):
+        return None
+    return TelegramTextDocument(file_id, unique_id, size, suffix)
+
+
 @dataclass(frozen=True)
 class TelegramInbound:
     bot_id: int
@@ -51,10 +84,11 @@ class TelegramInbound:
     thread_id: int | None
     message_id: int
     message_date: int
-    kind: Literal["text", "callback"]
+    kind: Literal["text", "document", "callback"]
     content: str = field(repr=False)
     callback_id: str | None = field(repr=False)
     binding: TelegramBinding
+    document: TelegramTextDocument | None = field(default=None, repr=False)
     _proof: object = field(default=None, repr=False, compare=False)
 
 
@@ -65,7 +99,7 @@ def _inbound_signature(update: TelegramInbound) -> tuple:
     return (
         _INBOUND_PROOF, update.bot_id, update.update_id, update.sender_id, update.chat_id,
         update.thread_id, update.message_id, update.message_date, update.kind,
-        update.content, update.callback_id, update.binding,
+        update.content, update.callback_id, update.binding, update.document,
     )
 
 
@@ -168,6 +202,7 @@ def _accept_bot_update(update: dict, *, bot_id: int, bindings: TelegramBindingLo
         raise TelegramIngressDenied("Ambiguous Telegram update")
     if message is None and callback is None:
         return None
+    document = None
     if callback is not None:
         if type(callback) is not dict or "inline_message_id" in callback:
             raise TelegramIngressDenied("Unsupported Telegram callback source")
@@ -187,7 +222,12 @@ def _accept_bot_update(update: dict, *, bot_id: int, bindings: TelegramBindingLo
         sender = message.get("from")
         kind = "text"
         content = message.get("text")
-        if type(content) is str and _PAIRING_COMMAND.fullmatch(content):
+        if content is None and "document" in message:
+            document = _text_document(message["document"])
+            if document is not None:
+                kind = "document"
+                content = message.get("caption") or "Please use the attached text as reference."
+        if kind == "text" and type(content) is str and _PAIRING_COMMAND.fullmatch(content):
             return None  # Enrollment must never send either code to a model.
         callback_id = None
 
@@ -198,7 +238,7 @@ def _accept_bot_update(update: dict, *, bot_id: int, bindings: TelegramBindingLo
     chat = message.get("chat")
     if type(sender) is not dict or sender.get("is_bot") is not False or type(chat) is not dict:
         raise TelegramIngressDenied("Invalid Telegram sender")
-    if "sender_chat" in message and kind == "text":
+    if "sender_chat" in message and kind != "callback":
         raise TelegramIngressDenied("Telegram anonymous senders cannot be linked")
     sender_id = _id(sender.get("id"))
     chat_id = _id(chat.get("id"), minimum=-TELEGRAM_MAX_ID)
@@ -220,8 +260,8 @@ def _accept_bot_update(update: dict, *, bot_id: int, bindings: TelegramBindingLo
     ):
         raise TelegramIngressDenied("Telegram sender, chat or thread is not linked")
     message_id = _id(message.get("message_id"))
-    if kind == "text":
-        if content is None:  # Future attachment support has its own admission path.
+    if kind != "callback":
+        if content is None:  # Unsupported media is not forwarded.
             return None
         if not isinstance(content, str) or not 1 <= len(content) <= _MAX_TEXT or not content.strip():
             raise TelegramIngressDenied("Invalid Telegram message text")
@@ -233,7 +273,7 @@ def _accept_bot_update(update: dict, *, bot_id: int, bindings: TelegramBindingLo
         raise TelegramIngressDenied("Invalid Telegram callback data")
     accepted = TelegramInbound(
         _id(bot_id), update_id, sender_id, chat_id, thread_id, message_id, message["date"],
-        kind, content, callback_id, binding,
+        kind, content, callback_id, binding, document,
     )
     # Proof binds the exact accepted transport data, not a reconstructed
     # identity or a modified browser/client object.

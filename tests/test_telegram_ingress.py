@@ -101,3 +101,27 @@ def test_private_topics_cannot_fall_back_to_general_chat(binding):
         _accept(_message(thread=10), links)
     with pytest.raises(TelegramIngressDenied, match="identity"):
         _accept(_message(sender=3, chat=9), links)
+
+
+def test_only_small_native_text_documents_keep_a_sealed_reference(binding):
+    from dataclasses import replace
+    from src.telegram_ingress import TELEGRAM_TEXT_DOCUMENT_BYTES, require_telegram_inbound
+
+    raw = _message()
+    del raw["message"]["text"]
+    raw["message"]["caption"] = "Read the attached note"
+    descriptor = {"file_id": "opaque_file", "file_unique_id": "stable_ref", "file_size": 23,
+                  "file_name": "example.md", "mime_type": "text/markdown"}
+    raw["message"]["document"] = descriptor.copy()
+    result = _accept(raw, {(3, 3, None): binding})
+    assert result.kind == "document"
+    assert result.content == "Read the attached note" and result.document.size == 23
+    assert "opaque_file" not in repr(result)
+    with pytest.raises(TelegramIngressDenied):
+        require_telegram_inbound(replace(result, document=replace(result.document, size=19)))
+    for change in (
+        {"file_size": True}, {"file_size": TELEGRAM_TEXT_DOCUMENT_BYTES + 1},
+        {"file_id": "../path"}, {"mime_type": "text/html"}, {"file_name": "too-dangerous.exe"},
+    ):
+        raw["message"]["document"] = descriptor | change
+        assert _accept(raw, {(3, 3, None): binding}) is None

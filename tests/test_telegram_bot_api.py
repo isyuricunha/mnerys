@@ -185,3 +185,59 @@ def test_empty_poll_without_cursor_does_not_send_an_offset():
         return _body({"ok": True, "result": []})
 
     assert TelegramBotApi(TOKEN, transport=poll).get_updates(next_offset=None) == ()
+
+
+def test_bounded_telegram_file_download_uses_only_the_fixed_native_path():
+    from src.telegram_ingress import TelegramTextDocument
+
+    content = "Small synthetic attachment 🐈".encode("utf-8")
+    seen = []
+
+    def info(path, body):
+        assert path == f"/bot{TOKEN}/getFile" and json.loads(body) == {"file_id": "opaque"}
+        return _body({"ok": True, "result": {"file_unique_id": "same", "file_size": len(content),
+                                            "file_path": "documents/file_1.txt"}})
+
+    def download(path, limit):
+        seen.append((path, limit))
+        return 200, content
+
+    api = TelegramBotApi(TOKEN, transport=info, download_transport=download)
+    assert api.fetch_text_document(TelegramTextDocument("opaque", "same", len(content), ".txt")) == content
+    assert seen == [(f"/file/bot{TOKEN}/documents/file_1.txt", len(content))]
+
+
+@pytest.mark.parametrize("change", [
+    {"file_path": "https://outside.invalid/file"},
+    {"file_path": "documents/../token"},
+    {"file_path": "documents/%2fhidden"},
+    {"file_path": "documents/file?auth=1"},
+    {"file_unique_id": "other"},
+    {"file_size": 90},
+])
+def test_telegram_file_mismatch_never_reaches_the_download_stage(change):
+    from src.telegram_bot_api import TelegramDocumentRejected
+    from src.telegram_ingress import TelegramTextDocument
+
+    metadata = {"file_path": "documents/file_1.txt", "file_unique_id": "same", "file_size": 4} | change
+    api = TelegramBotApi(
+        TOKEN, transport=lambda *_: _body({"ok": True, "result": metadata}),
+        download_transport=lambda *_: pytest.fail("Unsafe file metadata reached download"),
+    )
+    with pytest.raises(TelegramDocumentRejected):
+        api.fetch_text_document(TelegramTextDocument("opaque", "same", 4, ".txt"))
+
+
+@pytest.mark.parametrize("content", [b"\x00abc", b"\xffabc", b"    ", b"too long"])
+def test_telegram_file_bytes_are_not_trusted_from_a_mime_label(content):
+    from src.telegram_bot_api import TelegramDocumentRejected
+    from src.telegram_ingress import TelegramTextDocument
+
+    api = TelegramBotApi(
+        TOKEN, transport=lambda *_: _body({"ok": True, "result": {
+            "file_path": "documents/file_1.txt", "file_unique_id": "same", "file_size": 4,
+        }}),
+        download_transport=lambda *_: (200, content),
+    )
+    with pytest.raises(TelegramDocumentRejected):
+        api.fetch_text_document(TelegramTextDocument("opaque", "same", 4, ".txt"))
