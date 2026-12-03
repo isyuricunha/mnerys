@@ -125,6 +125,22 @@ prompt or run inference; zero visible models is a valid connection
 that still needs a model configured. Omit the flag to configure a
 profile offline and test it later with `mnerys doctor`.
 
+## Setup checklist
+
+```bash
+mnerys onboarding status
+mnerys onboarding resume
+mnerys onboarding review identity
+mnerys onboarding skip
+```
+
+The authenticated account keeps its progress on the Gateway, so another
+client using the same owner can resume it. `status` lists the step names;
+use `finish` after reviewing them all or `restart` to clear their marks.
+`--json` prints the server's saved state. Reviewing or skipping a step
+does not edit your models, memory settings, permissions or Telegram
+links and does not run inference.
+
 ## Remote mode
 
 Remote mode points `chat`, `agents`, `models`, `tools` and `doctor` at an

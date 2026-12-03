@@ -60,7 +60,8 @@ def live_env(tmp_path_factory):
     server = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "tests.remote_gateway.cli_fixture_server:app",
          "--host", "127.0.0.1", "--port", str(port), "--log-level", "warning"],
-        cwd=REPO, env={**os.environ, "PYTHONPATH": str(REPO)},
+        cwd=REPO, env={**os.environ, "PYTHONPATH": str(REPO),
+                       "MNERYS_TEST_FIXTURE_PREFS_PATH": str(root / "fixture-prefs.json")},
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     try:
@@ -260,3 +261,22 @@ def test_live_verified_connect_preserves_saved_profile_on_denial(live_env):
         env={"MNERYS_ENDPOINT": "", "MNERYS_TOKEN": ""},
     )
     assert stored.returncode == 0
+
+
+
+def test_live_installed_cli_pauses_and_resumes_shared_onboarding(live_env):
+    import json
+
+    def progress(*args):
+        return json.loads(_cli(live_env, "onboarding", *args, "--json").stdout)
+
+    assert progress()["status"] == "not_started"
+    assert progress("resume")["revision"] == 1
+    assert progress("review", "identity")["reviewed"] == ["identity"]
+    assert progress("skip")["status"] == "skipped"
+    restored = progress("resume")
+    assert restored["status"] == "in_progress" and restored["reviewed"] == ["identity"]
+
+    unauthorized = _cli(live_env, "onboarding", "restart", token="wrong-token", check=False)
+    assert unauthorized.returncode == 4
+    assert progress()["reviewed"] == ["identity"]

@@ -7,6 +7,7 @@ detached run manager and the owner-scoped session surfaces without a
 provider. Binds loopback only; total test surface.
 """
 
+import os
 import uuid
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -174,6 +175,11 @@ with factory() as db:
     db.commit()
 
 app = FastAPI()
+if prefs_path := os.environ.get("MNERYS_TEST_FIXTURE_PREFS_PATH"):
+    from routes import prefs_routes
+
+    prefs_routes.PREFS_FILE = prefs_path
+    app.state.auth_manager = SimpleNamespace(users={"alice": {"created": 100.0}})
 app.state.session_manager = FixtureManager(factory)
 app.state.gateway_turns = FakeComposer()
 app.state.turn_service = TurnService()

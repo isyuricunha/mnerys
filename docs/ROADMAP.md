@@ -957,8 +957,9 @@ endpoints shared with or owned by the authenticated caller; it makes no
 provider requests. Gateway v1 stores authenticated checklist progress by
 account and exposes explicit resume, review, skip, restart and finish
 operations. Checklist completion records user review, not verified
-provider or permission readiness; the clients still need to present
-this lifecycle.
+provider or permission readiness. The installed CLI exercises this
+operation through the real loopback Gateway; the browser still needs to
+present the same lifecycle.
 
 - Introduce incremental Web/CLI onboarding for user/agent identity,
   language, provider/model, credential mode, memory backend, tool

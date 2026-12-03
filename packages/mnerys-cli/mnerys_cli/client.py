@@ -154,6 +154,34 @@ class GatewayClient:
             "GET", f"/api/v1/sessions/{session_id}/limits",
         ).json()
 
+    def onboarding(self) -> dict:
+        return self._onboarding_response(self._request("GET", "/api/v1/onboarding"))
+
+    def update_onboarding(self, action: str, revision: int, *, step: str | None = None) -> dict:
+        body: dict[str, Any] = {"action": action, "revision": revision}
+        if step is not None:
+            body["step"] = step
+        return self._onboarding_response(self._request("PATCH", "/api/v1/onboarding", json_body=body))
+
+    @staticmethod
+    def _onboarding_response(response: httpx.Response) -> dict:
+        try:
+            body = response.json()
+            if response.status_code != 200 or not isinstance(body, dict):
+                raise ValueError
+            status, steps, reviewed, revision = (body.get(key) for key in ("status", "steps", "reviewed", "revision"))
+            if (
+                status not in ("not_started", "in_progress", "skipped", "completed")
+                or type(revision) is not int or revision < 0
+                or not isinstance(steps, list) or not isinstance(reviewed, list)
+                or any(not isinstance(step, str) for step in steps)
+                or any(not isinstance(step, str) or step not in steps for step in reviewed)
+            ):
+                raise ValueError
+        except ValueError:
+            raise MnerysCliError("Gateway returned an invalid onboarding status") from None
+        return {"status": status, "steps": steps, "reviewed": reviewed, "revision": revision}
+
     def reasoning(self) -> dict:
         """Read the account-global Chat/Utility/Research reasoning preference."""
         return self._request("GET", "/api/v1/reasoning").json()

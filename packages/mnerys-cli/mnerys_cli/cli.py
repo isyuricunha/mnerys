@@ -112,6 +112,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     reasoning.add_argument("--json", action="store_true")
 
+    onboarding = _common_parser(
+        subparsers, "onboarding", "view or update the shared account setup checklist",
+    )
+    onboarding.add_argument(
+        "action", nargs="?", default="status",
+        choices=("status", "resume", "review", "skip", "restart", "finish"),
+    )
+    onboarding.add_argument("step", nargs="?", help="checklist step for the review action")
+    onboarding.add_argument("--json", action="store_true", help="structured output")
+
     limits = _common_parser(
         subparsers, "limits", "inspect the selected session's model context and output limits",
     )
@@ -192,6 +202,8 @@ def main(argv: list[str] | None = None) -> int:
             return commands._discover(args, "models")
         if args.command == "reasoning":
             return commands.cmd_reasoning(args)
+        if args.command == "onboarding":
+            return commands.cmd_onboarding(args)
         if args.command == "limits":
             return commands.cmd_limits(args)
         if args.command == "tools":

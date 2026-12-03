@@ -168,6 +168,31 @@ def cmd_reasoning(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# onboarding — account progress, not a provider or permission test
+# ---------------------------------------------------------------------------
+
+def cmd_onboarding(args: argparse.Namespace) -> int:
+    if (args.action == "review") != (args.step is not None):
+        raise UsageError("Only 'mnerys onboarding review' takes a checklist step")
+    _require_profile(args)
+    with _client_for(args) as client:
+        progress = client.onboarding()
+        if args.action != "status":
+            if args.step is not None and args.step not in progress["steps"]:
+                raise UsageError("Choose a step listed by 'mnerys onboarding status'")
+            progress = client.update_onboarding(args.action, progress["revision"], step=args.step)
+    if args.json:
+        print(json.dumps(progress, ensure_ascii=False, indent=2))
+        return 0
+    print("Onboarding: " + progress["status"].replace("_", " "))
+    for step in progress["steps"]:
+        mark = "x" if step in progress["reviewed"] else " "
+        print(f"  [{mark}] {step}")
+    print("The checklist records review only; it does not change settings or test inference.")
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # limits — truthful provider/catalog field values for an admitted session
 # ---------------------------------------------------------------------------
 
