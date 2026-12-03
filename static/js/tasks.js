@@ -25,6 +25,7 @@ let _tasks = [];
 let _tasksFetched = false;   // first-fetch sentinel — `false` → show loading row instead of "No tasks yet"
 let _escHandler = null;
 let _viewingRuns = null; // task id when viewing run history
+let _runsRequest = 0;
 let _clockInterval = null;
 let _taskFailurePending = false;
 let _taskCompletionPending = false;
@@ -191,9 +192,10 @@ async function _fetchRuns(taskId, limit = 10) {
   const res = await fetch(`${API_BASE}/api/tasks/${taskId}/runs?limit=${limit}`, {
     credentials: 'same-origin',
   });
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error('Task history unavailable');
   const data = await res.json();
-  return data.runs || [];
+  if (!Array.isArray(data?.runs)) throw new Error('Invalid task history');
+  return data;
 }
 
 let _outputTargets = null;
@@ -1893,6 +1895,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
 
 async function _showRunHistory(taskId, taskName) {
   _viewingRuns = taskId;
+  const attempt = ++_runsRequest;
   const modal = document.getElementById('tasks-modal');
   if (!modal) return;
   const body = modal.querySelector('.modal-body');
@@ -1901,14 +1904,18 @@ async function _showRunHistory(taskId, taskName) {
   body.innerHTML = '';
   body.appendChild(spinnerModule.createLoadingRow('Loading…'));
 
-  const runs = await _fetchRuns(taskId);
+  const history = await _fetchRuns(taskId).catch(() => null);
+  if (!_open || _viewingRuns !== taskId || attempt !== _runsRequest || !body.isConnected) return;
+  const runs = history?.runs ?? [];
 
   let html = `<div class="task-history-header">
     <button id="task-history-back" class="task-btn">← Back</button>
     <span style="font-size:13px;opacity:0.7;">${_esc(taskName)} — Run history</span>
   </div>`;
 
-  if (runs.length === 0) {
+  if (!history) {
+    html += '<p role="status">Could not load run history.</p>';
+  } else if (runs.length === 0) {
     html += '<div style="opacity:0.4;font-size:12px;text-align:center;padding:24px 0;">No runs yet.</div>';
   } else {
     html += '<div class="task-runs-list">';
@@ -1928,6 +1935,22 @@ async function _showRunHistory(taskId, taskName) {
   }
 
   body.innerHTML = html;
+  if (typeof history?.shared_history_url === 'string') {
+    let url = null;
+    try {
+      url = new URL(history.shared_history_url, window.location.origin);
+    } catch {
+      // An unavailable or malformed link does not replace the history.
+    }
+    if (url?.origin === window.location.origin && url.protocol === window.location.protocol &&
+        !url.username && !url.password &&
+        !url.search && !url.hash && url.pathname.endsWith('/workflows/' + encodeURIComponent(taskId) + '/runs')) {
+      const link = document.createElement('a');
+      link.href = url.href;
+      link.textContent = 'Read-only history and CLI command';
+      body.querySelector('.task-history-header').after(link);
+    }
+  }
 
   document.getElementById('task-history-back').addEventListener('click', () => {
     _viewingRuns = null;
@@ -2101,6 +2124,7 @@ function _syncPauseAllButton() {
 let _activeTab = 'tasks';
 
 function _switchTab(tab) {
+  _viewingRuns = null;
   _activeTab = tab;
   const modal = document.getElementById('tasks-modal');
   if (!modal) return;

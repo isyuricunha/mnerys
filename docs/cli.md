@@ -399,6 +399,9 @@ Open the link in a browser signed in to the same account to read the exact
 workflow's saved runs. A missing or unconfirmed workflow does not open a
 different one. The URL does not contain a token. The link requires a Gateway
 that confirms the workflow ID; older Gateways may still support `runs`.
+In Web Tasks, open the exact task's **History** and choose **Read-only
+history and CLI command** to reach the same view. The legacy task's full
+result is not included in that shared view.
 
 ## Private Web reminders
 

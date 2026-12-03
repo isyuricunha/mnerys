@@ -36,7 +36,42 @@ try {
       assert.equal(signed.status(), 200);
       const page = await context.newPage();
       page.setDefaultTimeout(7000);
-      const response = await page.goto(url, { waitUntil: 'load' });
+      await page.goto(base + '/tasks', { waitUntil: 'domcontentloaded' });
+      const tasks = page.locator('#tasks-modal');
+      await tasks.getByRole('tab', { name: /^Tasks/ }).click();
+      const paused = tasks.locator('#tasks-filter-chips').getByRole('button', { name: /^paused\s*\(/i });
+      await paused.click();
+      const openHistory = async () => {
+        const card = tasks.locator('.task-card[data-id="orchard"]');
+        await card.getByTitle('Actions', { exact: true }).click();
+        await page.getByText('History', { exact: true }).click();
+      };
+      if (width === 375) {
+        let release;
+        const held = new Promise(resolve => { release = resolve; });
+        const path = '**/api/tasks/orchard/runs?*';
+        await page.route(path, async route => {
+          await held;
+          await route.continue();
+        });
+        const started = page.waitForRequest(request => request.url().includes('/api/tasks/orchard/runs?'));
+        await openHistory();
+        await started;
+        await tasks.getByRole('tab', {name: /^Tasks/}).click();
+        const late = page.waitForResponse(response => response.url().includes('/api/tasks/orchard/runs?'));
+        release();
+        await (await late).finished();
+        await page.unroute(path);
+        await tasks.getByRole('heading', {name: /Ongoing Tasks/}).waitFor();
+        assert.equal(await page.getByRole('link', {name: 'Read-only history and CLI command'}).count(), 0);
+      }
+      await openHistory();
+      const receipt = page.getByRole('link', { name: 'Read-only history and CLI command' });
+      await receipt.waitFor();
+      assert.equal(new URL(await receipt.getAttribute('href'), base).href, url);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+      await receipt.focus();
+      const [response] = await Promise.all([page.waitForNavigation(), page.keyboard.press('Enter')]);
       assert.equal(response.status(), 200);
       await page.getByRole('heading', { name: 'Workflow history' }).waitFor();
       await page.getByText('orchard-run', { exact: true }).waitFor();
@@ -92,13 +127,25 @@ def test_installed_cli_opens_exact_read_only_workflow_run_history(live_env, tmp_
                     db.add(TaskRun(id=identifier + "-run", task_id=identifier, started_at=instant,
                                    finished_at=instant, status="success", result="Private fixture result"))
             shared = "/workflows/orchard/runs"
+            browser_history = web.get("/api/tasks/orchard/runs")
+            assert browser_history.status_code == 200
+            assert browser_history.headers["Cache-Control"] == "private, no-store"
+            assert browser_history.json()["shared_history_url"] == shared
             assert web.get(shared).status_code == 200
             assert web.get("/workflows/missing/runs").status_code == 404
             assert web.get("/workflows/recipes/runs").status_code == 404
+            assert web.get("/api/tasks/recipes/runs").status_code == 403
             with httpx.Client(base_url=endpoint, trust_env=False, timeout=5) as guest:
                 assert guest.get(shared, follow_redirects=False).status_code in (302, 303, 401)
                 delegated = guest.get(shared, headers={"Authorization": f"Bearer {token}"})
                 assert delegated.status_code in (302, 303, 401, 403)
+                delegated_history = guest.get(
+                    "/api/tasks/orchard/runs", headers={"Authorization": f"Bearer {token}"},
+                )
+                if delegated_history.status_code == 200:
+                    assert "shared_history_url" not in delegated_history.json()
+                else:
+                    assert delegated_history.status_code in (302, 303, 401, 403)
             url = json.loads(cli("workflows", "link", "orchard", "--json"))["url"]
             assert url == endpoint + shared
             assert token not in url
@@ -130,7 +177,10 @@ def test_installed_cli_opens_exact_read_only_workflow_run_history(live_env, tmp_
                 )
                 assert result.returncode == 0, result.stdout + result.stderr
             with factory() as db:
-                assert db.query(TaskRun).count() == 2
-                assert db.query(ScheduledTask.status).distinct().all() == [("paused",)]
+                fixture_ids = ("orchard", "seedlings", "recipes")
+                assert db.query(TaskRun).filter(TaskRun.task_id.in_(fixture_ids)).count() == 2
+                assert db.query(ScheduledTask.status).filter(
+                    ScheduledTask.id.in_(fixture_ids),
+                ).distinct().all() == [("paused",)]
         finally:
             engine.dispose()

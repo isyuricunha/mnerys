@@ -16,6 +16,21 @@ logger = logging.getLogger(__name__)
 _WORKFLOW_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 
 
+def private_workflow_history_url(request: Request, owner: str | None, workflow_id: str) -> str | None:
+    """Advertise the browser-only view only to the matching signed-in owner."""
+    if not owner or not _WORKFLOW_ID.fullmatch(workflow_id):
+        return None
+    if getattr(request.app.state, "gateway_workflow_views", None) is None:
+        return None
+    try:
+        browser_owner = saved_view_browser_owner(request, resource="workflow")
+    except HTTPException:
+        return None
+    if browser_owner != owner:
+        return None
+    return with_asgi_root_path(request.scope, f"/workflows/{workflow_id}/runs")
+
+
 def _time(value: str | None) -> str:
     if not value:
         return "not recorded"

@@ -23,6 +23,7 @@ from src.task_action_policy import (
 )
 from src.task_scheduler import compute_next_run, task_utc_instant, HOUSEKEEPING_DEFAULTS
 from routes.prefs_routes import _load_for_user, _save_for_user
+from routes.workflow_view_routes import private_workflow_history_url
 
 logger = logging.getLogger(__name__)
 
@@ -1055,7 +1056,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             db.close()
 
     @router.get("/{task_id}/runs")
-    async def list_runs(request: Request, task_id: str, limit: int = 20, offset: int = 0):
+    async def list_runs(request: Request, response: Response, task_id: str, limit: int = 20, offset: int = 0):
         user = _owner(request)
         db = SessionLocal()
         try:
@@ -1068,7 +1069,12 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 .order_by(TaskRun.started_at.desc())\
                 .offset(offset).limit(limit).all()
             total = db.query(TaskRun).filter(TaskRun.task_id == task_id).count()
-            return {"runs": [_run_to_dict(r) for r in runs], "total": total}
+            response.headers["Cache-Control"] = "private, no-store"
+            result = {"runs": [_run_to_dict(r) for r in runs], "total": total}
+            history_url = private_workflow_history_url(request, task.owner, task_id)
+            if history_url is not None:
+                result["shared_history_url"] = history_url
+            return result
         finally:
             db.close()
 
