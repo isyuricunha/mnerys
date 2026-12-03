@@ -119,3 +119,11 @@ providers, or a production cutover. Verify the profile you actually use.
 Keep a validated backup before server upgrades. App-source rollback does not
 undo database writes or migrations; test restoration separately and do not
 delete the original until the new installation is verified.
+
+For native data-directory snapshots, `scripts/odysseus-backup verify PATH`
+checks the archive structure. Use `scripts/odysseus-backup restore PATH --check`
+to stage that archive privately beside the configured data directory and
+check any SQLite databases in the staged copy. It does not replace or
+stop the running application, migrate schemas, or prove that a restored
+application boots. Leave space for the staged archive. The backup and
+restore workflow for the PostgreSQL primary database stays separate.

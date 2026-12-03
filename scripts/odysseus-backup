@@ -298,13 +298,17 @@ def cmd_restore(args):
     path = Path(args.path)
     if not path.is_file():
         fail(f"no file at {path}")
-    if not args.yes or not getattr(args, "writer_stopped", False):
+    check_only = getattr(args, "check", False)
+    if check_only and (args.yes or getattr(args, "writer_stopped", False)):
+        fail("use --check by itself, or --yes --writer-stopped to activate a restore")
+    if not check_only and (not args.yes or not getattr(args, "writer_stopped", False)):
         fail("stop all data writers, then use --yes --writer-stopped to confirm replacement")
     live = _checked_data_path()
     if (live.exists() and (not live.is_dir() or live.is_mount())) or not live.parent.is_dir():
         fail("restore requires a directory (not a mount point) under an existing parent")
 
     stash = None
+    sqlite_databases_checked = 0
     with tempfile.TemporaryDirectory(prefix=".mnerys-restore-", dir=live.parent) as stage:
         staged_root = Path(stage)
         staged_data = staged_root / "data"
@@ -318,8 +322,18 @@ def cmd_restore(args):
                 if file.is_file() and _is_sqlite_file(file, file.relative_to(staged_data)):
                     with closing(_sqlite_read_only(file)) as connection:
                         _check_sqlite(connection)
+                    sqlite_databases_checked += 1
         except (tarfile.TarError, OSError, sqlite3.Error, EOFError, zlib.error) as exc:
             fail(f"could not stage restore; current data is unchanged: {exc}")
+
+        if check_only:
+            emit({
+                "ok": True,
+                "restored": False,
+                "validation": "staged_archive_and_sqlite",
+                "sqlite_databases_checked": sqlite_databases_checked,
+            }, args)
+            return
 
         # Stage and live data share a filesystem. Keep the old state until
         # validation/extraction succeeds, and roll back a failed activation.
@@ -372,6 +386,8 @@ def _build_parser():
 
     pr = sub.add_parser("restore", parents=[common])
     pr.add_argument("path")
+    pr.add_argument("--check", action="store_true",
+                    help="stage the archive and validate SQLite without replacing live data")
     pr.add_argument("--yes", action="store_true", help="confirm replacing the application data directory")
     pr.add_argument("--writer-stopped", action="store_true", help="affirm all writers using this directory are stopped")
     pr.set_defaults(func=cmd_restore)
