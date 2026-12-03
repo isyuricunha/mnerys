@@ -65,7 +65,7 @@ def test_agent_calendar_writes_share_caldav_push_path():
 
 
 def test_database_declares_and_migrates_caldav_remote_metadata():
-    source = Path("core/database.py").read_text()
+    source = Path("src/database_schema.py").read_text() + Path("core/database.py").read_text()
 
     for needle in [
         "class CalendarDeletedEvent",

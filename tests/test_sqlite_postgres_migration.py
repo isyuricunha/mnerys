@@ -3,14 +3,18 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
-from sqlalchemy import create_engine, inspect, select
+from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.engine import make_url
 
 from scripts.migrate_sqlite_to_postgres import (
     MigrationError,
+    check_encrypted_storage,
     migrate,
+    storage_tables,
     verify_target_url,
 )
 
@@ -35,6 +39,45 @@ def test_migration_without_data_dir_is_blocked(tmp_path, monkeypatch):
         migrate(tmp_path / "app.db",
                 "postgresql+psycopg2://tester:<REDACTED>@db.example.com/mnerys_test_example",
                 apply=False)
+
+
+def test_migration_help_never_bootstraps_the_configured_application_database(tmp_path):
+    directory = tmp_path / "data"
+    directory.mkdir()
+    db = directory / "should-not-initialize.db"
+    root = Path(__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, "-m", "scripts.migrate_sqlite_to_postgres", "--help"],
+        env={
+            **os.environ, "PYTHONPATH": str(root), "ODYSSEUS_DATA_DIR": str(directory),
+            "DATABASE_URL": f"sqlite:///{db}", "PYTHON_DOTENV_DISABLED": "1",
+        },
+        cwd=tmp_path, capture_output=True, text=True, timeout=15,
+    )
+    assert result.returncode == 0 and "--writer-stopped" in result.stdout
+    assert not db.exists()
+
+
+def test_storage_projection_rejects_nonempty_plaintext_in_encrypted_fields():
+    from src.database_schema import Base, EncryptedText
+
+    engine = create_engine("sqlite://")
+    try:
+        Base.metadata.create_all(engine)
+        tables = storage_tables()
+        assert isinstance(Base.metadata.tables["model_endpoints"].c.api_key.type, EncryptedText)
+        endpoint_storage = next(table for table in tables if table.name == "model_endpoints")
+        with engine.begin() as conn:
+            conn.execute(endpoint_storage.insert(), {
+                "id": "synthetic", "name": "fixture", "base_url": "http://127.0.0.1:9",
+                "api_key": "unencrypted-fixture",
+            })
+            with pytest.raises(MigrationError, match=r"model_endpoints.api_key contains legacy plaintext"):
+                check_encrypted_storage(conn, tables)
+            conn.execute(text("UPDATE model_endpoints SET api_key = ''"))
+            check_encrypted_storage(conn, tables)
+    finally:
+        engine.dispose()
 
 
 def test_migrate_synthetic_sqlite_to_pg17(tmp_path, monkeypatch):

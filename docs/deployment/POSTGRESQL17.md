@@ -37,7 +37,8 @@ On startup, SQLAlchemy creates missing tables. Mnerys then inspects the PostgreS
 
 The repo contains `scripts/migrate_sqlite_to_postgres.py`, which works on a **consistent snapshot** of the SQLite main database and copies only mapped SQLAlchemy tables into a **completely empty PostgreSQL 17 database**.
 
-- The tool uses the SQLite online backup API, reads the source without modifying it and verifies its schema before transfer.
+- The tool imports the canonical mappings without initializing the configured application engine. It reads a copy produced by the [SQLite Online Backup API](https://www.sqlite.org/backup.html) and checks the source schema without running application startup migrations.
+- The migration copies encrypted ORM fields as stored, without decrypting or re-encrypting them. It rejects legacy plaintext in those fields. Keep the existing key material and verify the migrated application can still open its credentials; the migration does not validate decryption.
 - Data and DDL are inserted in a single PostgreSQL transaction. After every table is copied, logical row counts and contents are compared; a failed copy rolls the destination transaction back.
 - It rejects missing/extra source columns, nonempty targets, other PostgreSQL major versions, and `--apply` without an explicit **sole writer stopped** acknowledgment.
 - It does not configure the application, change the live database, restart `systemd`, delete SQLite, change auth files or migrate auxiliary SQLite/Chroma stores.
@@ -70,6 +71,15 @@ Run the unit portion locally (PostgreSQL integration is skipped if no disposable
 ```bash
 python3 -m pytest -q tests/test_postgresql_support.py tests/test_sqlite_postgres_migration.py
 ```
+
+A separate local test starts Mnerys on fresh SQLite data, creates a synthetic
+account and chat token, and stops the sole writer before running the documented
+migration command. It starts the native app on PostgreSQL 17 with the same
+private data directory and verifies the saved conversation and onboarding
+through both Web authentication and the Gateway chat credential. The migrated
+session still refuses a stale revision; an accepted PostgreSQL edit leaves
+the original SQLite file and its conversation unchanged. Returning to the
+original database in the drill does not copy new PostgreSQL writes back.
 
 The original PostgreSQL 17 integration tests used a temporary database. The maintainer preview's live cutover was validated separately: a consistent SQLite backup was preserved, mapped rows matched the PostgreSQL database, a PostgreSQL 17 archive was created and successfully restored to an isolated test database, and the live application passed health, login, authentication and trusted readiness checks. This does not replace full authenticated chat/agent end-to-end testing.
 
