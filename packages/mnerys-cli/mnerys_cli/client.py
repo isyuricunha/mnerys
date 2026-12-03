@@ -316,6 +316,10 @@ class GatewayClient:
     def sessions(self, *, archived: bool = False) -> list[dict]:
         params = {"archived": "true"} if archived else None
         response = self._request("GET", "/api/v1/sessions", params=params)
+        return self._require_session_list(response)
+
+    @staticmethod
+    def _require_session_list(response: httpx.Response) -> list[dict]:
         try:
             data = response.json()
             rows = data.get("sessions") if isinstance(data, dict) else None
@@ -388,6 +392,12 @@ class GatewayClient:
         response = self._request("POST", path, json_body={
             "archived": archived, "expected_revision": expected_revision,
         })
+        return self._require_archive_receipt(response, session_id, archived, expected_revision)
+
+    @staticmethod
+    def _require_archive_receipt(
+        response: httpx.Response, session_id: str, archived: bool, expected_revision: int | None,
+    ) -> dict:
         try:
             result = response.json()
             if (response.status_code != 200 or not isinstance(result, dict)

@@ -21,6 +21,8 @@ SESSION_KEYS = {
     "enter": "open",
     "n": "new",
     "c": "model",
+    "v": "switch archive view",
+    "x": "archive or restore",
     "escape": "close",
 }
 
@@ -33,12 +35,14 @@ class ModelRoute:
 
 
 class SessionsScreen(ModalScreen[str]):
-    """Owner-scoped session list: open, create or change the model."""
+    """Open, create, archive or restore an owner-scoped session."""
 
     BINDINGS = [
         Binding("enter", "open", "Open session", show=False),
         Binding("n", "new_session", "New session"),
         Binding("c", "change_model", "Change model"),
+        Binding("v", "toggle_archive_view", "Active / archived"),
+        Binding("x", "change_archive_state", "Archive / restore"),
         Binding("escape", "close", "Close"),
     ]
 
@@ -48,16 +52,21 @@ class SessionsScreen(ModalScreen[str]):
             self.session_id = session_id
             self.name = name
 
-    def __init__(self, client, current_session_id: str, *, on_model_changed=None):
+    def __init__(self, client, current_session_id: str, *, on_model_changed=None, on_archive_changed=None):
         super().__init__()
         self.client = client
         self.current_session_id = current_session_id
         self.on_model_changed = on_model_changed
+        self.on_archive_changed = on_archive_changed
+        self._archive_view = False
+        self._archive_busy = False
+        self._reload_generation = 0
         self._items: list[dict] = []
 
     def compose(self):
         with Vertical(id="session-panel"):
-            yield Label("Sessions", classes="help-title", markup=True)
+            self.title_label = Label("Sessions", classes="help-title", markup=True)
+            yield self.title_label
             yield Input(
                 placeholder="New session name (enter to create)",
                 id="new-session-input",
@@ -67,7 +76,7 @@ class SessionsScreen(ModalScreen[str]):
             self.notice = Label("", classes="help-line", markup=True)
             yield self.notice
             yield Label(
-                "[class='help-line']enter open · n new · c model · escape close[/]",
+                "[class='help-line']enter open · n new · c model · v view · x archive/restore · escape close[/]",
                 classes="help-line", markup=True,
             )
 
@@ -79,25 +88,35 @@ class SessionsScreen(ModalScreen[str]):
         await self._create_from_input()
 
     async def reload(self) -> None:
+        self._reload_generation += 1
+        generation = self._reload_generation
+        archived = self._archive_view
+        self._items = []
+        await self.list_view.clear()
         try:
-            sessions = await self.client.sessions()
+            sessions = await self.client.sessions(archived=True) if archived else await self.client.sessions()
         except MnerysCliError as exc:
-            self.notice.update(f"[class='error']{safe_markup(exc)}[/]")
+            if generation == self._reload_generation:
+                await self._notify(str(exc))
+            return
+        if generation != self._reload_generation:
             return
         self._items = sessions
-        await self.list_view.clear()
+        widgets = []
         for item in sessions:
             session_id = str(item.get("id") or "")
             name = str(item.get("name") or session_id)
             model = str(item.get("model") or "?")
             mode = str(item.get("mode") or "chat")
             marker = "▸" if session_id == self.current_session_id else " "
-            await self.list_view.append(
+            widgets.append(
                 ListItem(Label(
                     f"{marker} {safe_markup(name)}  [class='help-line']{safe_markup(model)} / {safe_markup(mode)}[/]",
                     markup=True,
                 ), id=f"session-{session_id}"),
             )
+
+        await self.list_view.extend(widgets)
 
     async def _notify(self, text: str) -> None:
         self.notice.update(f"[class='error']{safe_markup(text)}[/]")
@@ -108,22 +127,60 @@ class SessionsScreen(ModalScreen[str]):
     async def action_open(self) -> None:
         await self._open_highlighted()
 
-    async def _open_highlighted(self) -> None:
-        if self.app.screen is not self:
-            return  # already dismissed; never double-open
+    def _highlighted_session(self) -> dict | None:
         selected = self.list_view.highlighted_child
-        item = None
-        if selected is not None and hasattr(selected, "id") and selected.id:
-            session_id = str(selected.id).removeprefix("session-")
-            item = next(
-                (s for s in self._items if str(s.get("id")) == session_id), None,
-            )
+        if selected is None or not selected.id:
+            return None
+        session_id = str(selected.id).removeprefix("session-")
+        return next((row for row in self._items if row.get("id") == session_id), None)
+
+    async def _open_highlighted(self) -> None:
+        if self.app.screen is not self or self._archive_busy:
+            return
+        item = self._highlighted_session()
         if item is None:
             return
         self.post_message(self.SessionChosen(
             str(item.get("id")), str(item.get("name") or ""),
         ))
         self.dismiss(str(item.get("id")))
+
+    async def action_toggle_archive_view(self) -> None:
+        if self._archive_busy:
+            return
+        self._archive_view = not self._archive_view
+        self.title_label.update("Archived conversations" if self._archive_view else "Sessions")
+        self.notice.update("")
+        self.list_view.focus()
+        await self.reload()
+
+    async def action_change_archive_state(self) -> None:
+        if self._archive_busy or self.app.screen is not self:
+            return
+        item = self._highlighted_session()
+        if item is None:
+            await self._notify("Highlight an exact conversation first.")
+            return
+        session_id = item["id"]
+        archived = not self._archive_view
+        self._archive_busy = True
+        try:
+            settings = await self.client.session_settings(session_id)
+            if "revision" not in settings:
+                raise MnerysCliError("The Gateway did not confirm the conversation revision.")
+            receipt = await self.client.set_session_archived(
+                session_id, archived=archived, expected_revision=settings["revision"],
+            )
+            if self.on_archive_changed is not None:
+                self.on_archive_changed(session_id, archived, receipt["revision"])
+            if self.app.screen is self:
+                self.notice.update("Conversation archived." if archived else "Conversation restored.")
+                await self.reload()
+        except MnerysCliError as exc:
+            if self.app.screen is self:
+                await self._notify(f"Change not confirmed. {exc}")
+        finally:
+            self._archive_busy = False
 
     async def action_new_session(self) -> None:
         name_box = self.query_one("#new-session-input", Input)

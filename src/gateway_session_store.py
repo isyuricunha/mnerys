@@ -92,6 +92,7 @@ def _read_session_metadata(db, session_id: str, owner: str):
     parent = db.query(
         DbSession.id, DbSession.name, DbSession.model, DbSession.mode, DbSession.cwd, DbSession.endpoint_id,
         DbSession.yolo_enabled, DbSession.reasoning_effort, DbSession.revision, DbSession.incarnation_id,
+        DbSession.archived,
     ).filter(DbSession.id == session_id, DbSession.owner == owner).first()
     if parent is None:
         raise SessionStoreError("Session not found", status_code=404)
@@ -167,7 +168,7 @@ def session_history_page(
                 "metadata": meta,
             })
         return {
-            "session": _public_session_metadata(parent),
+            "session": {**_public_session_metadata(parent), "archived": parent.archived is True},
             "history": history,
             "total": total,
             "offset": page_offset,

@@ -70,6 +70,7 @@ class ChatScreen(Screen[None]):
         self.client = client
         self.session_id = session_id
         self.session_name = session_name
+        self._session_archived = False
         self.session_model: str | None = None
         self.session_endpoint_id: str | None = None
         self.session_revision: int | None = None
@@ -105,7 +106,7 @@ class ChatScreen(Screen[None]):
             )
             yield ChatInput(
                 id="composer", placeholder="Message the Gateway… (Enter sends, Alt+Enter newline)",
-                soft_wrap=True,
+                soft_wrap=True, disabled=self._session_archived,
             )
 
     async def on_mount(self) -> None:
@@ -118,7 +119,8 @@ class ChatScreen(Screen[None]):
 
     async def _focus_composer(self) -> None:
         composer = self.query_one(ChatInput)
-        composer.focus()
+        if not composer.disabled:
+            composer.focus()
 
     async def _load_reasoning_preference(self) -> None:
         self._loading_reasoning = True
@@ -177,9 +179,10 @@ class ChatScreen(Screen[None]):
             f"context {fmt('context_length', 'context_source')}"
             f" · max output {fmt('max_output_tokens', 'max_output_source')}"
         )
+        archived = " · archived · read-only" if self._session_archived else ""
         self.header.update(
             f"[b]{name}[/]  [class='help-line']model {model}{route} · "
-            f"{size} · ctrl+s sessions[/]"
+            f"{size}{archived} · ctrl+s sessions[/]"
         )
 
     def _limit_route(self) -> tuple[str | None, str | None, int | None]:
@@ -217,6 +220,9 @@ class ChatScreen(Screen[None]):
             )
             return
         meta = detail.get("session") or {}
+        if type(meta.get("archived")) is bool:
+            self._session_archived = meta["archived"]
+            self.query_one(ChatInput).disabled = self._session_archived
         self.session_model = meta.get("model") or self.session_model
         self.session_endpoint_id = meta.get("endpoint_id") or None
         revision = meta.get("revision")
@@ -239,8 +245,17 @@ class ChatScreen(Screen[None]):
                 self._refresh_model_limits(), exclusive=False, exit_on_error=False,
             )
 
+        def on_archive_changed(session_id: str, archived: bool, revision: int | None) -> None:
+            if session_id != self.session_id:
+                return
+            self._session_archived = archived
+            self.session_revision = revision
+            self.query_one(ChatInput).disabled = archived
+            self._update_header()
+
         screen = SessionsScreen(
             self.client, self.session_id, on_model_changed=on_model_changed,
+            on_archive_changed=on_archive_changed,
         )
         self.app.push_screen(screen, callback=self._on_session_picked)
 
@@ -257,6 +272,7 @@ class ChatScreen(Screen[None]):
         new_chat = ChatScreen(
             self.client, selected, session_name=name,
         )
+        new_chat._session_archived = meta.get("archived") is True
         new_chat.session_model = meta.get("model") or None
         new_chat.session_endpoint_id = meta.get("endpoint_id") or None
         revision = meta.get("revision")
@@ -286,6 +302,11 @@ class ChatScreen(Screen[None]):
         the turn, so a second Enter during the create-then-mount window can
         never start a duplicate turn.
         """
+        if self._session_archived:
+            await self.conversation.mount(SystemNotice(
+                "Restore this archived conversation before sending a message.", tone="pending",
+            ))
+            return
         if self._sending or self._tracker_is_live():
             await self.conversation.mount(SystemNotice(
                 "a turn is already streaming; cancel it first (escape)",

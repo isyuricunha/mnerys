@@ -218,6 +218,12 @@ an intervening edit does not increment the revision. Use
 `--expected-revision REV` to require an exact reviewed version; a conflict
 does not overwrite the other client's change.
 
+In `mnerys tui`, open **Sessions** with **Ctrl+S**. Press **V** to switch
+between active and archived conversations. Highlight a conversation and
+press **X** to archive or restore it. **Enter** opens its history; archived
+conversations are read-only until restored. Archiving does not cancel an
+already-running turn.
+
 If saved storage is temporarily unavailable, the Gateway reports an
 error rather than falling back to an incomplete list.
 `new` starts an empty conversation without generating a reply or reusing

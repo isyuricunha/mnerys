@@ -139,9 +139,19 @@ class AsyncGatewayClient:
         )
         return response.json()
 
-    async def sessions(self) -> list[dict]:
-        response = await self._request("GET", "/api/v1/sessions")
-        return (response.json() or {}).get("sessions", [])
+    async def sessions(self, *, archived: bool = False) -> list[dict]:
+        params = {"archived": "true"} if archived else None
+        response = await self._request("GET", "/api/v1/sessions", params=params)
+        return GatewayClient._require_session_list(response)
+
+    async def set_session_archived(
+        self, session_id: str, *, archived: bool, expected_revision: int | None,
+    ) -> dict:
+        path = "/api/v1/sessions/" + quote(session_id, safe="") + "/archive"
+        response = await self._request("POST", path, json_body={
+            "archived": archived, "expected_revision": expected_revision,
+        })
+        return GatewayClient._require_archive_receipt(response, session_id, archived, expected_revision)
 
     async def create_session(
         self, *, name: str = "", endpoint_id: str | None = None,
