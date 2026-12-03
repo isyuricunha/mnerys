@@ -58,6 +58,16 @@ def _db():
     return core_database.SessionLocal()
 
 
+def durable_session_ownership(session_id: str):
+    """Look up only the stored owner; never hydrate or touch the session."""
+    from src.session_repository import SqlSessionOwnershipLookup
+
+    try:
+        return SqlSessionOwnershipLookup(_db, DbSession)(session_id)
+    except SQLAlchemyError as exc:
+        raise SessionStoreError("Conversation ownership is temporarily unavailable", status_code=503) from exc
+
+
 def list_owner_sessions(owner: str, *, archived: bool = False) -> list[dict]:
     """Return durable active or archived, explicitly owned conversation metadata."""
     statement = (

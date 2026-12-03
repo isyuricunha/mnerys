@@ -679,17 +679,16 @@ class SessionArchiveBody(BaseModel):
 @router.post("/sessions/{session_id}/archive")
 def archive_session(session_id: str, body: SessionArchiveBody, request: Request, response: Response) -> dict:
     """Reversibly archive or restore the named conversation without touching history."""
-    from core import database
-    from src.gateway_session_store import SessionStoreError, set_session_archived
-    from src.session_repository import SqlSessionOwnershipLookup
+    from src.gateway_session_store import SessionStoreError, durable_session_ownership, set_session_archived
 
     _require_owner(request)
     manager = _session_manager(request)
     if manager is None:
         raise HTTPException(503, "Session manager unavailable")
-    lookup = SqlSessionOwnershipLookup(database.SessionLocal, database.Session)
     try:
-        admission = GatewayAdmission().admit(principal_for_chat_request(request), session_id, lookup)
+        admission = GatewayAdmission().admit(
+            principal_for_chat_request(request), session_id, durable_session_ownership,
+        )
         response.headers["Cache-Control"] = "private, no-store"
         return set_session_archived(
             manager, admission, archived=body.archived, expected_revision=body.expected_revision,
