@@ -147,14 +147,13 @@ export function initWebReminders(apiBase) {
       const detail = document.createElement('span');
       detail.textContent = LABEL[row.status] + ' · ' + localLabel(row.scheduled_at);
       item.append(title, detail);
-      if (row.status === 'active') {
+      if (row.status === 'active' && Number.isSafeInteger(row.revision) && row.revision >= 0) {
         const button = document.createElement('button');
         button.type = 'button';
         button.textContent = 'Cancel';
         button.setAttribute('aria-label', 'Cancel reminder: ' + row.name);
-        button.addEventListener('click', () => void cancel(row.id));
-        item.append(button);
-        if (Number.isSafeInteger(row.revision) && row.revision >= 0) item.append(rescheduleForm(row));
+        button.addEventListener('click', () => void cancel(row));
+        item.append(button, rescheduleForm(row));
       }
       list.append(item);
     }
@@ -225,13 +224,16 @@ export function initWebReminders(apiBase) {
     }
   }
 
-  async function cancel(id) {
-    if (busy || !available || !ID.test(id)) return;
+  async function cancel(row) {
+    if (busy || !available || !ID.test(row.id)) return;
     busy = true;
     lock();
     try {
-      const row = await request('/' + encodeURIComponent(id) + '/cancel', 'POST');
-      if (!reminderPayload(row) || row.status !== 'cancelled') throw new Error('Invalid cancellation');
+      const saved = await request('/' + encodeURIComponent(row.id) + '/cancel', 'PATCH', {
+        expected_revision: row.revision,
+      });
+      if (!reminderPayload(saved) || saved.id !== row.id || saved.status !== 'cancelled'
+          || saved.revision !== row.revision) throw new Error('Invalid cancellation');
       status.textContent = 'Reminder cancelled.';
       try {
         await readList();
@@ -240,7 +242,7 @@ export function initWebReminders(apiBase) {
         status.textContent += ' Reload the list to see it.';
       }
     } catch (error) {
-      status.textContent = error.status === 409 ? 'It was no longer pending. Reload the list.'
+      status.textContent = error.status === 409 ? 'The reminder changed or is no longer pending. Reload the list.'
         : 'Cancellation not confirmed. Reload to check.';
     } finally {
       busy = false;

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { chromium } from 'playwright';
 
@@ -111,8 +112,26 @@ test('mobile Web form preserves the exact idempotency key after a lost response'
     const entries = (await persisted.json()).reminders.filter(row => row.name === 'CLI and Web fixture');
     assert.equal(entries.length, 1);
     assert.equal(entries[0].revision, 1);
+    const cli = (...args) => spawnSync(process.env.MNERYS_FIXTURE_PYTHON, ['-m', 'mnerys_cli', 'reminders', ...args], {
+      encoding: 'utf8', timeout: 5000,
+    });
+    const id = entries[0].id;
+    const movedAt = new Date(Date.parse(entries[0].scheduled_at) + 60 * 60_000).toISOString();
+    const movedWithCli = cli('reschedule', id, '--at', movedAt, '--expected-revision', '1', '--json');
+    assert.equal(movedWithCli.status, 0, movedWithCli.stderr);
+    assert.equal(JSON.parse(movedWithCli.stdout).revision, 2);
+    const staleCli = cli('cancel', id, '--expected-revision', '1');
+    assert.equal(staleCli.status, 1, staleCli.stderr);
+    assert.match(staleCli.stderr, /Gateway error 409/);
+    await dialog.getByRole('button', {name: 'Cancel reminder: CLI and Web fixture'}).click();
+    await dialog.getByText('The reminder changed or is no longer pending. Reload the list.').waitFor();
+    await dialog.getByRole('button', {name: 'Reload reminders'}).click();
+    await dialog.getByText('Reminders loaded.').waitFor();
     await dialog.getByRole('button', {name: 'Cancel reminder: CLI and Web fixture'}).click();
     await dialog.getByText('Reminder cancelled.').waitFor();
+    const repeated = cli('cancel', id, '--expected-revision', '2', '--json');
+    assert.equal(repeated.status, 0, repeated.stderr);
+    assert.equal(JSON.parse(repeated.stdout).status, 'cancelled');
     await dialog.getByText(/Cancelled ·/).waitFor();
     await page.keyboard.press('Escape');
     await dialog.waitFor({state: 'hidden'});

@@ -337,8 +337,14 @@ def test_live_installed_cli_schedules_replays_and_cancels_private_reminder(live_
     assert moved["id"] == created["id"] and moved["revision"] == 1
     assert json.loads(_cli(live_env, *move).stdout) == moved
     assert add() == moved
-    cancelled = json.loads(_cli(live_env, "reminders", "cancel", created["id"], "--json").stdout)
-    assert cancelled["status"] == "cancelled"
+    cancel = ("reminders", "cancel", created["id"], "--expected-revision")
+    stale = _cli(live_env, *cancel, str(created["revision"]), check=False)
+    assert stale.returncode == 1
+    assert "Gateway error 409" in stale.stderr
+    cancelled = json.loads(_cli(live_env, *cancel, str(moved["revision"]), "--json").stdout)
+    assert cancelled["status"] == "cancelled" and cancelled["revision"] == moved["revision"]
+    assert json.loads(_cli(live_env, *cancel, str(moved["revision"]), "--json").stdout) == cancelled
+    assert json.loads(_cli(live_env, "reminders", "cancel", created["id"], "--json").stdout) == cancelled
     assert add() == cancelled
 
 

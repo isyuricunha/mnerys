@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -52,7 +53,13 @@ def test_private_reminder_renders_without_os_notification_or_duplicate(tmp_path,
 
     @app.middleware("http")
     async def identity(request, call_next):
-        request.state.current_user = owner
+        if request.headers.get("Authorization") == "Bearer fixture-reminder-cli":
+            request.state.current_user = "api"
+            request.state.api_token = True
+            request.state.api_token_owner = owner
+            request.state.api_token_scopes = ["chat"]
+        else:
+            request.state.current_user = owner
         return await call_next(request)
 
     @app.get("/", response_class=HTMLResponse)
@@ -98,7 +105,13 @@ def test_private_reminder_renders_without_os_notification_or_duplicate(tmp_path,
         assert server.started
         result = subprocess.run(
             [node, "--test", "tests/webReminderBrowser.test.mjs"], cwd=ROOT,
-            env={**os.environ, "MNERYS_WEB_NOTICE_BROWSER_FIXTURE": base},
+            env={
+                **os.environ, "MNERYS_WEB_NOTICE_BROWSER_FIXTURE": base,
+                "MNERYS_FIXTURE_PYTHON": sys.executable,
+                "MNERYS_ENDPOINT": base, "MNERYS_TOKEN": "fixture-reminder-cli",
+                "PYTHONPATH": str(ROOT / "packages/mnerys-cli"),
+                "XDG_CONFIG_HOME": str(tmp_path / "config"),
+            },
             text=True, capture_output=True, timeout=45,
         )
         assert result.returncode == 0, result.stdout + result.stderr

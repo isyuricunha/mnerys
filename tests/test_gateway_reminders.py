@@ -192,6 +192,15 @@ async def test_gateway_schedules_once_and_existing_web_notification_routes_recei
         moved = await client.patch(patch, headers=cli, json=reschedule)
         assert moved.status_code == 200, moved.text
         assert moved.json()["revision"] == 1
+        cancel = f"{patch}/cancel"
+        assert (await client.patch(cancel, headers=alice, json={"expected_revision": 0})).status_code == 409
+        assert (await client.patch(cancel, headers=alice)).status_code == 422
+        untrusted_cancel = await client.patch(
+            cancel, headers=alice | {"Origin": "http://not-this-host"}, json={"expected_revision": 1},
+        )
+        assert untrusted_cancel.status_code == 403
+        assert (await client.patch(cancel, headers=cli, json={"expected_revision": True})).status_code == 422
+        assert (await client.patch(cancel, headers=bob, json={"expected_revision": 1})).status_code == 404
         assert (await client.patch(patch, headers=alice, json=reschedule)).json() == moved.json()
         assert (await client.patch(patch, headers=alice, json=reschedule | {"scheduled_at": due.isoformat()})).status_code == 409
         assert (await client.get(f"/api/tasks/{identifier}", headers=alice)).status_code == 404
@@ -347,3 +356,37 @@ def test_reschedule_and_delivery_compete_for_same_exact_reminder(service):
         assert len(immediately) == 1 and adapter.dispatch(next_time) == []
     with factory() as db:
         assert db.query(TaskRun).count() == db.query(NotificationLog).count() == 1
+
+
+def test_reviewed_cancellation_cannot_overwrite_a_concurrent_reschedule(service):
+    adapter, factory, _, engine = service
+    if engine.dialect.name != "postgresql":
+        pytest.skip("Exercise the concurrent write against PostgreSQL row semantics")
+    original, _ = _create(adapter)
+    identifier = original["id"]
+    moved_at = NOW + timedelta(minutes=7)
+    owner = {"owner": "alice", "epoch": 100}
+    moves = []
+
+    def concurrent_move(conn, cursor, sql, parameters, context, executemany):
+        if not moves and sql.lstrip().upper().startswith("UPDATE SCHEDULED_TASKS"):
+            moves.append(None)  # Leave the nested update alone.
+            moves[0] = adapter.reschedule(
+                identifier, **owner, expected_revision=0, scheduled_at=moved_at, now=NOW,
+            )
+
+    event.listen(engine, "before_cursor_execute", concurrent_move)
+    try:
+        with pytest.raises(ReminderConflict, match="changed"):
+            adapter.cancel(identifier, **owner, expected_revision=0)
+    finally:
+        event.remove(engine, "before_cursor_execute", concurrent_move)
+    assert moves and moves[0]["status"] == "active" and moves[0]["revision"] == 1
+    cancelled = adapter.cancel(identifier, **owner, expected_revision=1)
+    assert cancelled["status"] == "cancelled" and cancelled["revision"] == 1
+    assert adapter.cancel(identifier, **owner, expected_revision=1) == cancelled
+    with pytest.raises(ReminderConflict, match="changed"):
+        adapter.cancel(identifier, **owner, expected_revision=0)
+    assert adapter.dispatch(moved_at) == []
+    with factory() as db:
+        assert db.query(TaskRun).count() == db.query(NotificationLog).count() == 0

@@ -601,3 +601,19 @@ def test_watch_reads_exact_status_and_explicitly_reports_timeout(monkeypatch, ca
     assert main(["turns", "watch", "named-turn", "--wait", "1", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["timed_out"] is True
     assert calls == [("GET", "/api/v1/turns/named-turn/saved-view")] * 3
+
+
+def test_reviewed_reminder_cancel_does_not_retry_without_revision_on_legacy_gateway():
+    calls = []
+    identifier = "gwr-" + "c" * 32
+
+    def handler(request):
+        calls.append(request.method)
+        assert request.url.path == f"/api/v1/workflows/reminders/{identifier}/cancel"
+        assert json.loads(request.content) == {"expected_revision": 3}
+        return _ok_json({"detail": "Method Not Allowed"}, status=405)
+
+    with GatewayClient("https://gateway.test", "fixture", transport=_transport(handler)) as client:
+        with pytest.raises(MnerysCliError, match="405"):
+            client.cancel_reminder(identifier, expected_revision=3)
+    assert calls == ["PATCH"]

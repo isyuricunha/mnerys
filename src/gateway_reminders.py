@@ -202,28 +202,38 @@ class GatewayReminders:
                 raise ReminderConflict("The reminder changed or is no longer pending")
             return _report(current, current_data)
 
-    def cancel(self, identifier, *, owner, epoch) -> dict | None:
+    def cancel(self, identifier, *, owner, epoch, expected_revision=None) -> dict | None:
         if not identifier.startswith(_notice_prefix(epoch)):
             return None
         with self._sessions.begin() as db:
             task = db.get(ScheduledTask, identifier)
             if task is None or task.owner != owner or task.action != REMINDER_KIND:
                 return None
-            if _from_record(task)["account_created"] != epoch:
+            data = _from_record(task)
+            if data["account_created"] != epoch:
                 return None
+            if expected_revision is not None and data["schedule_revision"] != expected_revision:
+                raise ReminderConflict("The reminder changed or is no longer pending")
             if task.status == "cancelled":
-                return _report(task)
+                return _report(task, data)
             changed = db.execute(update(ScheduledTask).where(
                 ScheduledTask.id == identifier, ScheduledTask.owner == owner,
                 ScheduledTask.action == REMINDER_KIND, ScheduledTask.status == "active",
+                ScheduledTask.prompt == task.prompt,
             ).values(status="cancelled", next_run=None).execution_options(synchronize_session=False))
             db.expire(task)
             current = db.get(ScheduledTask, identifier)
             if current is None or current.owner != owner or current.action != REMINDER_KIND:
                 return None
-            if changed.rowcount != 1 and current.status != "cancelled":
-                raise ReminderConflict("The reminder is no longer pending")
-            return _report(current)
+            current_data = _from_record(current)
+            if current_data["account_created"] != epoch:
+                return None
+            if changed.rowcount != 1 and (
+                current.status != "cancelled"
+                or (expected_revision is not None and current_data["schedule_revision"] != expected_revision)
+            ):
+                raise ReminderConflict("The reminder changed or is no longer pending")
+            return _report(current, current_data)
 
     def owns(self, identifier: str) -> bool:
         with self._sessions() as db:

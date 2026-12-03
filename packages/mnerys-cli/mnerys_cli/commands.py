@@ -493,10 +493,13 @@ def cmd_reminders(args: argparse.Namespace) -> int:
         raise UsageError("--at is only for adding or rescheduling a reminder")
     if (args.action in {"cancel", "reschedule"}) != (args.reminder_id is not None):
         raise UsageError("Rescheduling and cancellation require an exact reminder ID")
-    if args.action != "reschedule" and args.expected_revision is not None:
-        raise UsageError("--expected-revision is only for rescheduling")
+    if args.expected_revision is not None:
+        if args.action not in {"reschedule", "cancel"}:
+            raise UsageError("--expected-revision is only for rescheduling or cancelling")
+        if not 0 <= args.expected_revision < (1 << 53):
+            raise UsageError("Invalid reminder revision")
     if args.action == "reschedule" and (
-        not args.at or args.expected_revision is None or not 0 <= args.expected_revision < (1 << 53)
+        not args.at or args.expected_revision is None
     ):
         raise UsageError("Use 'reminders reschedule ID --at TIME --expected-revision REVISION'")
     if args.reminder_id and not re.fullmatch(r"gwr-[a-f0-9-]{30,100}", args.reminder_id):
@@ -514,7 +517,7 @@ def cmd_reminders(args: argparse.Namespace) -> int:
         if args.action == "add":
             result = client.add_reminder(key=args.key, name=args.name, message=message, scheduled_at=args.at)
         elif args.action == "cancel":
-            result = client.cancel_reminder(args.reminder_id)
+            result = client.cancel_reminder(args.reminder_id, expected_revision=args.expected_revision)
         elif args.action == "reschedule":
             result = client.reschedule_reminder(args.reminder_id, scheduled_at=args.at,
                                                 expected_revision=args.expected_revision)

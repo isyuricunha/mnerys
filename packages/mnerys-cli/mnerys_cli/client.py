@@ -530,9 +530,17 @@ class GatewayClient:
             raise MnerysCliError("Gateway did not confirm the requested reminder time") from None
         return result
 
-    def cancel_reminder(self, identifier: str) -> dict:
+    def cancel_reminder(self, identifier: str, *, expected_revision: int | None = None) -> dict:
         path = "/api/v1/workflows/reminders/" + quote(identifier, safe="") + "/cancel"
-        return self._reminder_summary(self._json_reminder(self._request("POST", path)))
+        if expected_revision is None:
+            response = self._request("POST", path)
+        else:
+            response = self._request("PATCH", path, json_body={"expected_revision": expected_revision})
+        result = self._reminder_summary(self._json_reminder(response))
+        if (result["id"] != identifier or result["status"] != "cancelled"
+                or (expected_revision is not None and result.get("revision") != expected_revision)):
+            raise MnerysCliError("Gateway did not confirm the requested reminder cancellation")
+        return result
 
     @staticmethod
     def _json_reminder(response: httpx.Response) -> dict:

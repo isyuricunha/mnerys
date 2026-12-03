@@ -951,9 +951,12 @@ class WebReminderCreate(BaseModel):
     scheduled_at: str = Field(min_length=20, max_length=40)
 
 
-class WebReminderReschedule(BaseModel):
+class WebReminderCancel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     expected_revision: int = Field(ge=0, le=(1 << 53) - 1)
+
+
+class WebReminderReschedule(WebReminderCancel):
     scheduled_at: str = Field(min_length=20, max_length=40)
 
 
@@ -1037,11 +1040,22 @@ def reschedule_reminder(
 
 @router.post("/workflows/reminders/{reminder_id}/cancel")
 def cancel_reminder(reminder_id: str, request: Request, response: Response) -> dict:
+    return _cancel_reminder(reminder_id, request, response)
+
+
+@router.patch("/workflows/reminders/{reminder_id}/cancel")
+def cancel_reviewed_reminder(
+    reminder_id: str, body: WebReminderCancel, request: Request, response: Response,
+) -> dict:
+    return _cancel_reminder(reminder_id, request, response, expected_revision=body.expected_revision)
+
+
+def _cancel_reminder(reminder_id: str, request: Request, response: Response, *, expected_revision=None) -> dict:
     from src.gateway_reminders import ReminderConflict
 
     store, owner, epoch = _reminder_context(request, write=True)
     try:
-        record = store.cancel(reminder_id, owner=owner, epoch=epoch)
+        record = store.cancel(reminder_id, owner=owner, epoch=epoch, expected_revision=expected_revision)
     except ReminderConflict as exc:
         raise HTTPException(409, str(exc)) from None
     if record is None:

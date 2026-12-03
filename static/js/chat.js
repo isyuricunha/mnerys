@@ -6,7 +6,7 @@
 // ES6 module — IIFE removed
 
 import Storage from './storage.js';
-import { initWebReminders } from './webReminders.js?v=20261203reminders1';
+import { initWebReminders } from './webReminders.js?v=20261203reviewedreminders1';
 import { initOnboarding } from './onboarding.js?v=20261203onboarding1';
 import { appendTelegramNotesReview, initTelegramLink } from './telegramLink.js?v=20261203telegram2';
 import { appendAgentProfileSelection, initAgentProfiles } from './agentProfiles.js?v=20261203profilememory2';

@@ -333,7 +333,7 @@ printf '%s\n' 'Water the plants.' | mnerys reminders add \
 mnerys reminders list
 mnerys reminders reschedule REMINDER_ID --expected-revision REVISION \
   --at 'YYYY-MM-DDT20:00:00-03:00'
-mnerys reminders cancel REMINDER_ID
+mnerys reminders cancel REMINDER_ID --expected-revision REVISION
 ```
 
 Replace the example date with a future instant within 366 days. Reuse
@@ -343,8 +343,11 @@ time, use the revision shown in the list. A stale edit is refused; reload
 rather than overwriting a newer change. After an unconfirmed reply,
 repeat the exact ID, time and revision to retry the same edit. Rescheduling
 does not create a second reminder and cannot reopen a delivered reminder.
-Pending reminders can be cancelled, and reminders missed by more than
-24 hours expire.
+For cancellation, use the reviewed revision to refuse a stale request,
+for example if another client moved the reminder first. The same ID and
+revision can be retried if confirmation was lost. The old CLI syntax
+without a revision remains supported but does not protect a prior view.
+Reminders missed by more than 24 hours expire.
 
 Use **More tools → Private reminders** in Web to schedule, change the
 time, or cancel. Web shows the device time and the exact UTC instant

@@ -1009,10 +1009,14 @@ browser renders the in-app toast without creating a second log row or
 an operating-system notification. Installed CLI tests exercise
 schedule, repeat, list, reschedule and cancel. Web supports the same
 operations. The same revision-checked time change refuses stale or
-delivered reminders and keeps the original creation key valid. Chromium
+delivered reminders and keeps the original creation key valid. Web and
+the CLI's reviewed cancellation refuse a stale revision, including a
+reschedule committed between the cancellation's read and write. Chromium
 verified local-time conversion, deliberately lost create and edit replies,
-retries without duplication, and cancellation on mobile. General workflow definitions, longer
-resumable runs and Telegram notification delivery remain open. On
+retries without duplication, and a CLI reschedule followed by a rejected
+stale Web cancellation and a successful cancellation after reloading.
+General workflow definitions, longer resumable runs and Telegram
+notification delivery remain open. On
 startup, an existing one-time workflow that began before a crash pauses
 for review instead of silently repeating potentially completed effects;
 a merely queued one remains eligible.
