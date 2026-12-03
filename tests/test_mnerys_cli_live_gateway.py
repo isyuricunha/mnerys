@@ -607,6 +607,7 @@ socket.getaddrinfo = checked_resolve
             "name": "Loopback acceptance provider", "base_url": provider_base,
             "endpoint_kind": "local", "skip_probe": "true",
             "container_local": "true", "shared": "false",
+            "pinned_models": '["native-text-fixture"]',
         })
         assert registered.status_code == 200, registered.text
         session = browser.post("/api/session", data={
@@ -696,6 +697,21 @@ socket.getaddrinfo = checked_resolve
                 origin_fields={"mode": "agent"},
             )
             assert ordinary_saved["turn_id"] != shared_id
+            model_route = next(row for row in json.loads(cli("models", "--json"))
+                               if row["id"] == "native-text-fixture")
+            cli_created = json.loads(cli(
+                "sessions", "new", "--name", "Created in installed CLI",
+                "--endpoint-id", model_route["endpoint_id"], "--model", model_route["id"], "--json",
+            ))
+            cli_session_id = cli_created["id"]
+            assert cli_session_id not in {strict_session_id, ordinary_session_id}
+            # Use the Web export endpoint and the exact same durable session.
+            web_export = browser.get(f"/api/session/{cli_session_id}/export", params={"fmt": "json"})
+            assert web_export.status_code == 200
+            assert web_export.json()["name"] == cli_created["name"] == "Created in installed CLI"
+            assert web_export.json()["model"] == cli_created["model"] == "native-text-fixture"
+            assert web_export.json()["messages"] == []
+            assert len(provider_calls) == 1  # Creating a session does not generate a reply.
             # The normal composer did not explicitly select private context.
             assert private_documents["SOUL.md"] not in json.dumps(provider_calls)
             assert private_entry["text"] not in json.dumps(provider_calls)
@@ -723,6 +739,9 @@ socket.getaddrinfo = checked_resolve
             assert json.loads(cli("onboarding", "--json")) == browser.get(checklist).json() == progress
             assert json.loads(cli("turns", "watch", shared_id, "--json")) == expected_saved
             assert json.loads(cli("turns", "watch", ordinary_saved["turn_id"], "--json")) == ordinary_saved
+            restored_created = json.loads(cli("sessions", "settings", cli_session_id, "--json"))
+            assert restored_created["name"] == cli_created["name"]
+            assert restored_created["model"] == cli_created["model"]
             for known, conversation in ((expected_saved, strict_session_id), (ordinary_saved, ordinary_session_id)):
                 restored_index = json.loads(cli("turns", "list", "--session", conversation, "--json"))
                 assert [row["turn_id"] for row in restored_index["turns"]] == [known["turn_id"]]

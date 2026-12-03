@@ -55,7 +55,8 @@ def empty_live_env(tmp_path_factory):
     venv = root / "venv"
     _run([sys.executable, "-m", "venv", str(venv)], root)
     bin_dir = venv / ("Scripts" if os.name == "nt" else "bin")
-    _run([str(bin_dir / "pip"), "install", str(wheels[0])], root)
+    wheel_python = bin_dir / ("python.exe" if os.name == "nt" else "python")
+    _run([uv, "pip", "install", "--python", str(wheel_python), str(wheels[0])], root)
     entry = bin_dir / ("mnerys" + (".exe" if os.name == "nt" else ""))
     assert entry.is_file()
 

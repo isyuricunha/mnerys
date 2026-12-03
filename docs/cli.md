@@ -146,11 +146,20 @@ links and does not run inference.
 
 ```bash
 mnerys sessions list
+mnerys sessions new --name "Release planning" --model MODEL_ID --endpoint-id ENDPOINT_ID
 mnerys sessions show SESSION_ID --limit 50 --offset 0
 mnerys chat --session SESSION_ID 'Continue this conversation.'
 ```
 
 The list and history use the same account's persisted conversations.
+`new` starts an empty conversation without generating a reply or reusing
+another chat. It prints the exact conversation ID (also available with
+`--json`); use that ID to continue in the CLI, or open the new conversation
+in Web. The Gateway chooses a registered endpoint/model when you omit
+them, and may check model availability if the endpoint has no saved
+inventory. Pass `--cwd` only for a directory on the Gateway host.
+If creation times out or the reply cannot be confirmed, list conversations
+before retrying. Repeating `new` can create another conversation.
 `show` reads a page of message text without calling a model. Use
 `--json` for the page metadata and avoid forwarding output that contains
 private conversation text.

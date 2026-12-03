@@ -358,7 +358,7 @@ class GatewayClient:
 
     def create_session(
         self, *, name: str = "", endpoint_id: str | None = None,
-        model: str | None = None,
+        model: str | None = None, cwd: str | None = None,
     ) -> dict:
         """Create one owner-scoped session (server-validated endpoint/model)."""
         body: dict[str, Any] = {"name": name}
@@ -366,8 +366,30 @@ class GatewayClient:
             body["endpoint_id"] = endpoint_id
         if model:
             body["model"] = model
-        response = self._request("POST", "/api/v1/sessions", json_body=body)
-        return response.json()
+        if cwd is not None:
+            body["cwd"] = cwd
+        unconfirmed = "Gateway did not confirm creation. Check 'mnerys sessions list' before retrying."
+        try:
+            response = self._request("POST", "/api/v1/sessions", json_body=body)
+        except MnerysCliError as exc:
+            if isinstance(exc.__cause__, httpx.TransportError):
+                raise MnerysCliError(unconfirmed) from None
+            raise
+        try:
+            data = response.json()
+            identifier = data.get("id") if isinstance(data, dict) else None
+            if (
+                response.status_code != 201 or not isinstance(identifier, str)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", identifier)
+                or data.get("session_id") != identifier
+            ):
+                raise ValueError
+            fields = ("id", "session_id", "name", "model", "mode", "cwd")
+            if any(key in data and not isinstance(data[key], (str, type(None))) for key in fields):
+                raise ValueError
+            return {key: data[key] for key in fields if key in data}
+        except ValueError:
+            raise MnerysCliError(unconfirmed) from None
 
     def model_limits(self, session_id: str) -> dict:
         """Provider/model limits for one admitted Gateway session."""

@@ -291,6 +291,59 @@ def test_cli_session_history_pages_and_keeps_internal_metadata_out(monkeypatch, 
     assert requests[-1].method == "GET" and dict(requests[-1].url.params) == {"limit": "10", "offset": "4"}
 
 
+def test_explicit_conversation_creation_uses_one_gateway_request(monkeypatch, capsys, tmp_path):
+    from mnerys_cli.cli import main
+
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    requests = []
+    public = {
+        "id": "new-chat", "session_id": "new-chat", "name": "New plan",
+        "model": "vendor/model", "mode": "chat", "cwd": None,
+    }
+
+    def respond(request):
+        requests.append(request)
+        return _ok_json(public | {"ignored": "unrecognized server field"}, 201)
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token, **kwargs: GatewayClient(
+        endpoint, token, transport=_transport(respond), **kwargs,
+    ))
+    arguments = ["sessions", "new", "--name", "New plan", "--endpoint-id", "fixture",
+                 "--model", "vendor/model", "--cwd", "/workspace/project"]
+    assert main(arguments + ["--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == public
+    request, = requests
+    assert request.method == "POST" and request.url.path == "/api/v1/sessions"
+    assert json.loads(request.content) == {
+        "name": "New plan", "endpoint_id": "fixture", "model": "vendor/model", "cwd": "/workspace/project",
+    }
+    for invalid in (["chat-id"], ["--clear-cwd"], ["--reasoning", "high"],
+                    ["--model", " "], ["--expected-revision", "1"], ["--limit", "3"]):
+        assert main(["sessions", "new", *invalid]) == 2
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("kind", ["lost", "redirect", "invalid", "mismatched"])
+def test_conversation_creation_does_not_retry_unconfirmed_write(kind):
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        if kind == "lost":
+            raise httpx.ReadTimeout("simulated lost response")
+        if kind == "redirect":
+            return httpx.Response(307, headers={"Location": "https://other.invalid/api/v1/sessions"})
+        if kind == "invalid":
+            return _ok_json({"id": "unsafe\ncommand", "session_id": "unsafe\ncommand"}, 201)
+        return _ok_json({"id": "session-1", "session_id": "different"}, 201)
+
+    with GatewayClient("https://fixture.invalid", None, transport=_transport(respond)) as client:
+        with pytest.raises(MnerysCliError, match="sessions list.*before retrying"):
+            client.create_session()
+    assert len(requests) == 1
+
+
 def test_cli_approvals_display_without_exposing_or_sending_actions(monkeypatch, capsys, tmp_path):
     from mnerys_cli.cli import main
 

@@ -188,8 +188,8 @@ def _terminal_text(value: str, *, multiline: bool = False) -> str:
 
 
 def cmd_sessions(args: argparse.Namespace) -> int:
-    if (args.view != "list") != (args.session_id is not None):
-        raise UsageError("Show, settings, edit and export require one conversation ID")
+    if (args.view not in {"list", "new"}) != (args.session_id is not None):
+        raise UsageError("Only show, settings, edit and export take a conversation ID")
     if args.session_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.session_id):
         raise UsageError("Invalid conversation ID")
     if args.view != "show" and (args.limit is not None or args.offset is not None):
@@ -202,13 +202,24 @@ def cmd_sessions(args: argparse.Namespace) -> int:
         "cwd": "" if args.clear_cwd else args.cwd,
         "reasoning_effort": "" if args.clear_reasoning else args.reasoning,
     }.items() if value is not None}
-    if args.view != "edit" and (patch or args.expected_revision is not None):
-        raise UsageError("Changes are only supported by 'mnerys sessions edit'")
+    if args.view == "new":
+        if args.clear_cwd or "reasoning_effort" in patch or args.expected_revision is not None:
+            raise UsageError("Use --name, --model, --endpoint-id or --cwd with 'mnerys sessions new'")
+        for option, value, maximum in (
+            ("--name", args.name, 200), ("--model", args.model, 256),
+            ("--endpoint-id", args.endpoint_id, 128), ("--cwd", args.cwd, 4096),
+        ):
+            if value is not None and (not value.strip() or len(value) > maximum):
+                raise UsageError(f"{option} requires a nonblank value of at most {maximum} characters")
+    elif args.view != "edit" and (patch or args.expected_revision is not None):
+        raise UsageError("Changes are only supported by 'mnerys sessions edit' or 'mnerys sessions new'")
     if args.view == "edit" and (not patch or args.expected_revision is not None and args.expected_revision < 0):
         raise UsageError("Provide at least one setting to edit and a valid revision if specified")
     _require_profile(args)
     with _client_for(args) as client:
-        if args.view == "export":
+        if args.view == "new":
+            result = client.create_session(**patch)
+        elif args.view == "export":
             result = client.session_export(args.session_id)
         elif args.view == "settings":
             result = client.session_settings(args.session_id)
@@ -232,7 +243,10 @@ def cmd_sessions(args: argparse.Namespace) -> int:
     if args.json or args.view == "export":
         print(json.dumps(result, ensure_ascii=True, indent=2))
         return 0
-    if args.view in {"settings", "edit"}:
+    if args.view == "new":
+        print("Created conversation: " + result["id"])
+        print("Continue with: mnerys chat --session " + result["id"] + " MESSAGE")
+    elif args.view in {"settings", "edit"}:
         for key, value in result.items():
             print(_terminal_text(f"{key}: {value if value is not None else 'not set'}"))
     elif args.view == "show":
