@@ -113,6 +113,8 @@ def require_telegram_inbound(value: TelegramInbound) -> None:
 
 
 _PAIRING_COMMAND = re.compile(r"/start ([A-Za-z0-9_-]{43})")
+_START_CONTROL = re.compile(r"/start(?:@[A-Za-z0-9_]{5,32})?(?=\s|$)", re.IGNORECASE)
+_BOT_COMMAND = re.compile(r"/[A-Za-z0-9_]{1,32}(?:@[A-Za-z0-9_]{5,32})?(?=\s|$)")
 _PAIRING_PROOF = object()
 
 
@@ -192,6 +194,20 @@ def accept_telegram_update(
     return _accept_bot_update(update, bot_id=bot_id, bindings=bindings)
 
 
+def _has_native_command_prefix(content: str, entities) -> bool:
+    match = _BOT_COMMAND.match(content)
+    if match is None or not isinstance(entities, list) or len(entities) > 128:
+        return False
+    # This prefix is strictly ASCII, so its Python length is also the
+    # Telegram MessageEntity length in UTF-16 code units.
+    return any(
+        isinstance(entity, dict) and entity.get("type") == "bot_command"
+        and type(entity.get("offset")) is int and entity["offset"] == 0
+        and type(entity.get("length")) is int and entity["length"] == match.end()
+        for entity in entities
+    )
+
+
 def _accept_bot_update(update: dict, *, bot_id: int, bindings: TelegramBindingLookup) -> TelegramInbound | None:
     if type(update) is not dict:
         raise TelegramIngressDenied("Invalid Telegram update")
@@ -227,8 +243,8 @@ def _accept_bot_update(update: dict, *, bot_id: int, bindings: TelegramBindingLo
             if document is not None:
                 kind = "document"
                 content = message.get("caption") or "Please use the attached text as reference."
-        if kind == "text" and type(content) is str and _PAIRING_COMMAND.fullmatch(content):
-            return None  # Enrollment must never send either code to a model.
+        if kind == "text" and type(content) is str and _START_CONTROL.match(content):
+            return None  # Even obsolete or malformed enrollment controls stay out of chat.
         callback_id = None
 
     # Telegram's InaccessibleMessage variant has date == 0. Do not let
@@ -260,6 +276,8 @@ def _accept_bot_update(update: dict, *, bot_id: int, bindings: TelegramBindingLo
     ):
         raise TelegramIngressDenied("Telegram sender, chat or thread is not linked")
     message_id = _id(message.get("message_id"))
+    if kind == "text" and isinstance(content, str) and _has_native_command_prefix(content, message.get("entities")):
+        return None  # Other bot commands have no registered handler yet.
     if kind != "callback":
         if content is None:  # Unsupported media is not forwarded.
             return None

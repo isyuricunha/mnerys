@@ -125,3 +125,28 @@ def test_only_small_native_text_documents_keep_a_sealed_reference(binding):
     ):
         raw["message"]["document"] = descriptor | change
         assert _accept(raw, {(3, 3, None): binding}) is None
+
+
+@pytest.mark.parametrize("content,command,offset", [
+    ("/cancel", "/cancel", 0),
+    ("/resume@mnerys_bot details", "/resume@mnerys_bot", 0),
+    ("/start malformed-enrollment", None, 0),
+    ("/start@mnerys_bot short", None, 0),
+])
+def test_bot_commands_without_a_native_handler_never_become_model_input(binding, content, command, offset):
+    data = _message()
+    data["message"]["text"] = content
+    if command is not None:
+        data["message"]["entities"] = [{"type": "bot_command", "offset": offset, "length": len(command)}]
+    assert _accept(data, {(3, 3, None): binding}) is None
+
+
+@pytest.mark.parametrize("content,entities", [
+    ("/workspace/readme", []),
+    ("Explain /cancel", [{"type": "bot_command", "offset": 8, "length": 7}]),
+    ("/cancel was typed", [{"type": "bot_command", "offset": False, "length": 7}]),
+])
+def test_plain_paths_and_nonleading_commands_remain_regular_message_text(binding, content, entities):
+    data = _message()
+    data["message"].update(text=content, entities=entities)
+    assert _accept(data, {(3, 3, None): binding}).content == content

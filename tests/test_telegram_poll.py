@@ -149,3 +149,29 @@ async def test_poll_does_not_remove_an_existing_webhook_or_advance_offset(sqlite
         )
     assert calls == ["getUpdates"]
     assert cursor.read().offset(BASE_TIME) is None
+
+
+@pytest.mark.asyncio
+async def test_unimplemented_bot_command_is_acknowledged_without_starting_a_turn(sqlite, monkeypatch):
+    enrollment = SqlTelegramEnrollment(sqlite, BOT, clock=lambda: BASE_TIME)
+    _enroll(enrollment)
+    command = _message(10, text="/cancel")
+    command["message"]["entities"] = [{"type": "bot_command", "offset": 0, "length": 7}]
+    api = TelegramBotApi(f"{BOT}:synthetic", transport=lambda *_: _result(
+        {"ok": True, "result": [command, _message(11, text="Ordinary text")]},
+    ))
+    started = []
+
+    def launch(_services, update, **_options):
+        started.append(update.content)
+        return {"replayed": False}
+
+    monkeypatch.setattr("src.telegram_poll.start_linked_telegram_text", launch)
+    cursor = SqlTelegramPollCursor(sqlite, BOT)
+    report = await run_telegram_poll_cycle(
+        SimpleNamespace(gateway_turn_records=object()), api=api, cursor=cursor,
+        enrollment=enrollment, load_session=lambda _: None, clock=lambda: BASE_TIME + 1,
+    )
+    assert report == TelegramPollCycle(2, 1, 0, paused=False)
+    assert started == ["Ordinary text"]
+    assert cursor.read().offset(BASE_TIME + 1) == 12

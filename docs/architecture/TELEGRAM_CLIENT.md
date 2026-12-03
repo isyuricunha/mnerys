@@ -38,7 +38,10 @@ generation; it never takes over someone else's route.
 
 Linked messages become turns in the selected conversation. The same
 model allowlist and message limit as Web apply, and a retired Mnerys
-account can no longer start a turn or receive a pending reply. Only final
+account can no longer start a turn or receive a pending reply. Recognized
+Telegram bot-command messages are kept out of model input unless a native
+handler explicitly supports them. At present, only enrollment uses a
+command; /cancel and /resume are not implemented. Only final
 assistant text goes back to Telegram. An active turn can show Telegram's
 ephemeral typing indicator without sending draft text. Private profile configuration,
 automatic tool approval and intermediate tool/approval outputs are not

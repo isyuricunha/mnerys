@@ -151,8 +151,6 @@ class TelegramBotApi:
             else:
                 status, raw = self._transport(path, body)
             if len(raw) > _RESPONSE_LIMIT:
-                if method == "GET" and reply.status == 200:
-                    raise TelegramDocumentRejected("Telegram returned an oversized text document")
                 raise TelegramDeliveryUnknown("Telegram returned an oversized response")
             result = json.loads(raw)
         except (ValueError, RecursionError, HTTPException, OSError):
