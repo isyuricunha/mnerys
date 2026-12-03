@@ -2017,7 +2017,9 @@ import { invalidateSettings } from './appConfig.js';
   export async function handleChatSubmit(e) {
     e.preventDefault();
     if (sessionModule.savedConversationSubmitBlocked?.()) {
-      uiModule.showError('Open a saved conversation successfully or start a new chat before sending.');
+      uiModule.showError(sessionModule.currentConversationIsArchiveReadOnly?.()
+        ? 'Restore the archived conversation before sending.'
+        : 'Open a saved conversation successfully or start a new chat before sending.');
       return;
     }
     const linkedConversation = sessionModule.savedConversationLinkTarget?.();

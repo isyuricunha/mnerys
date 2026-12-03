@@ -2741,7 +2741,10 @@ function _setLibraryCountChipContent(chip, label, count) {
         const cb = card.querySelector('.memory-select-cb');
         if (cb) { cb.addEventListener('click', e => e.stopPropagation()); cb.addEventListener('change', () => { if (cb.checked) _arcSelected.add('chats:' + s.id); else _arcSelected.delete('chats:' + s.id); _updateArcCount(); }); }
         card.querySelector('._arc-menu').addEventListener('click', (e) => { e.stopPropagation(); _showLibDropdown(e.currentTarget, [
-          { label: 'Open', action: () => { if (window.sessionModule) window.sessionModule.selectSession(s.id); } },
+          { label: 'Open', action: () => {
+            closeLibrary();
+            window.sessionModule?.openArchivedConversation?.(s.id);
+          } },
           { label: 'Copy', action: () => _copyChatById(s.id) },
           { label: 'Restore', action: () => _changeChatArchive(s.id, false) },
           { label: 'Delete', action: async () => {

@@ -337,7 +337,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
         with SessionLocal() as db:
             saved = db.query(
                 DbSession.owner, DbSession.incarnation_id, DbSession.model,
-                DbSession.endpoint_url, DbSession.endpoint_id, DbSession.name,
+                DbSession.endpoint_url, DbSession.endpoint_id, DbSession.name, DbSession.archived,
             ).filter(DbSession.id == session_id).first()
             if saved is not None:
                 if owner is not None and saved.owner != owner:
@@ -368,6 +368,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                     "endpoint_url": saved.endpoint_url,
                     "endpoint_id": saved.endpoint_id,
                     "name": saved.name,
+                    "archived": saved.archived is True,
                     **paging,
                 }
 
@@ -399,6 +400,7 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
             "endpoint_url": session.endpoint_url,
             "endpoint_id": getattr(session, "endpoint_id", None),
             "name": session.name,
+            "archived": getattr(session, "archived", False) is True,
         }
 
     @router.post("/api/session/{session_id}/truncate")
