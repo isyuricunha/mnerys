@@ -76,6 +76,7 @@ class ChatScreen(Screen[None]):
         self.model_limits: dict | None = None
         self.active_pump: TurnPump | None = None
         self.pending_approval_id: str | None = None
+        self._decision_allowed_here = False
         self._approval_bar = None
         self._sending = False
         self._active_message: AssistantMessage | None = None
@@ -358,31 +359,43 @@ class ChatScreen(Screen[None]):
             ))
             return
         self.pending_approval_id = approval_id
+        self._decision_allowed_here = False
         bar = ApprovalBar(approval_id, "the Gateway needs a decision")
         self._approval_bar = bar
         await self.conversation.mount(bar)
         self.conversation.scroll_end(animate=False, force=True)
-        # Approve/deny bindings are screen-level; they only win while the
-        # text composer is not the focused widget, so the pending card
-        # takes the focus for the duration of the decision window.
-        bar.focus()
         try:
             payload = await self.client.approval_preview(approval_id, self.session_id)
-            if isinstance(payload, dict) and payload.get("question"):
-                bar.update(
-                    f"[b]Approval required[/b]  {safe_markup(payload['question'])}\n"
-                    "[class='help-line']a approve · d deny (decision recorded server-side)[/]",
-                )
         except MnerysCliError:
-            pass  # the pending state itself is still true; the card stays
+            payload = None
+        if self._approval_bar is not bar or self.pending_approval_id != approval_id:
+            return
+        valid = (
+            isinstance(payload, dict) and payload.get("approval_id") == approval_id
+            and payload.get("session_id") == self.session_id
+        )
+        question = payload.get("question") if valid else None
+        self._decision_allowed_here = valid and payload.get("decision_allowed_here") is True
+        bar.set_pending(
+            question if isinstance(question, str) and question else "The Gateway needs a decision.",
+            can_decide=self._decision_allowed_here,
+        )
+        if self._decision_allowed_here:
+            bar.focus()
 
     async def _clear_approval(self, *, outcome="decided by the Gateway") -> None:
         if self._approval_bar is not None:
             self._approval_bar.set_outcome(outcome)
         self.pending_approval_id = None
+        self._decision_allowed_here = False
         self._approval_bar = None
         # The decision window is over; typing returns to the composer.
         await self._focus_composer()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action in {"approve", "deny"}:
+            return self._decision_allowed_here and self.focused is self._approval_bar
+        return super().check_action(action, parameters)
 
     async def action_approve(self) -> None:
         await self._decide("approve")
@@ -394,18 +407,22 @@ class ChatScreen(Screen[None]):
         """Submit one decision through the sealed server store."""
         approval_id = self.pending_approval_id
         bar = self._approval_bar
-        if not approval_id or bar is None:
+        if not approval_id or bar is None or not self._decision_allowed_here:
             return
-        self.pending_approval_id = None
+        self._decision_allowed_here = False
+        status = "denied" if decision == "deny" else "consumed"
         try:
-            result = await self.client.decide_approval(
-                approval_id, self.session_id, decision,
-            )
-        except MnerysCliError as exc:
-            bar.set_outcome(f"rejected by the Gateway: {safe_markup(exc)}")
-            return
-        bar.set_outcome(str(result.get("status") or result.get("decision") or "decided"))
-        self._approval_bar = None
+            result = await self.client.decide_approval(approval_id, self.session_id, decision)
+            if (
+                not isinstance(result, dict) or result.get("approval_id") != approval_id
+                or result.get("decision") != decision or result.get("status") != status
+            ):
+                raise MnerysCliError("Gateway did not confirm the exact decision")
+        except MnerysCliError:
+            status = "decision not confirmed; check the saved state in Web."
+        if self._approval_bar is bar:
+            bar.set_outcome(status)
+            await self._focus_composer()
 
     def _tracker_is_live(self) -> bool:
         return self.active_pump is not None and not self.active_pump._cancel_requested

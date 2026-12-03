@@ -93,9 +93,11 @@ connection state (endpoint, version, discovery counts); the conversation
 screen loads the session's persisted history and streams turns, with `q`
 quit, `ctrl+q` quit anywhere, `?` help, `r` refresh, `ctrl+s` sessions, `enter` send,
 `alt+enter` newline and `escape` cancelling the active turn. Tool activity
-renders as human-readable status lines and pending approvals show a card
-whose `a` (approve) and `d` (deny) keys submit the decision through the
-sealed server store; the displayed outcome is always the server's.
+renders as human-readable status lines. Pending reviews are read-only on
+a regular CLI token. Review and decide from the signed-in Web interface.
+The TUI activates decision keys only if the Gateway confirms that the
+current request is interactive and eligible. Only the exact confirmed
+receipt is shown as successful; uncertain decisions are not retried.
 
 Under `ctrl+s`, press `c` to choose the current conversation's registered
 model and endpoint. Routes with the same model name remain distinct.

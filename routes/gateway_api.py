@@ -573,7 +573,7 @@ async def approval_preview(
     session_id = request.query_params.get("session_id")
     if not session_id:
         raise HTTPException(status_code=422, detail="session_id query parameter required")
-    _admission, _session = _admit(request, session_id)
+    admission, _session = _admit(request, session_id)
     store = getattr(request.app.state, "tool_approval_store", None)
     if store is None:
         raise HTTPException(status_code=503, detail="Approval store unavailable")
@@ -603,7 +603,9 @@ async def approval_preview(
             "approval_id": approval_id, "session_id": session_id,
             "action": {"tool": action.get("tool"), "effects": action.get("effects", [])},
         }
-    return payload
+    # Credential eligibility is only a display hint. The decision route
+    # still checks the exact, current approval and consumes it once.
+    return {**payload, "decision_allowed_here": admission.principal.credential_kind == "browser"}
 
 
 @router.patch("/sessions/{session_id}")

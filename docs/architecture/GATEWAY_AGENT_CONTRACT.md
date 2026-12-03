@@ -655,6 +655,11 @@ These are candidate routes; retain existing Web chat routes during migration.
   means the durable read succeeded. Successful responses are private and
   non-cacheable.
 - GET /api/v1/sessions/{session_id} — owner-scoped session data.
+- GET /api/v1/approvals/{approval_id}?session_id=ID — read a pending
+  review. The full preview's `decision_allowed_here` describes credential
+  eligibility for the interactive decision route. It is not a grant or an
+  assurance that the approval is still pending by the time a decision is
+  submitted. The summary variant is read-only and remains unchanged.
 - GET /api/v1/models, GET /api/v1/agents and GET /api/v1/tools — filtered capability discovery, **not** execution permission.
 
 CLI/TUI may use the same HTTP+SSE transport. Local CLI mode can use an in-process Gateway service facade but **must still establish a trusted local Principal and call the same authorization boundary**. Do not expose raw Python tool entry points directly to the CLI.

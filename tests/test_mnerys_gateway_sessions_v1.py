@@ -436,7 +436,7 @@ def test_session_approvals_listing_and_records_gate(v1_app, client):
     v1_app.state.gateway_turn_records = records
 
 
-def test_approval_preview_is_owner_checked_and_never_consumes(client, v1_app):
+def test_approval_preview_is_owner_checked_and_never_consumes(client, v1_app, monkeypatch):
     engine = v1_app.state.test_engine
     _seed_endpoint(engine, _endpoint_row())
     _auth(client)
@@ -449,6 +449,12 @@ def test_approval_preview_is_owner_checked_and_never_consumes(client, v1_app):
     )
     assert preview.status_code == 200, preview.text
     assert preview.json()["approval_id"] == approval_id
+    assert preview.json()["decision_allowed_here"] is False
+    with monkeypatch.context() as patch:
+        patch.setattr(gateway_api, "principal_for_chat_request", lambda _req: Principal(OWNER, "browser"))
+        interactive = client.get(f"/api/v1/approvals/{approval_id}", params={"session_id": session_id})
+        assert interactive.status_code == 200 and interactive.json()["decision_allowed_here"] is True
+    assert approval_id in store.pending
     summary = client.get(f"/api/v1/approvals/{approval_id}",
                          params={"session_id": session_id, "summary": "true"})
     assert summary.status_code == 200
