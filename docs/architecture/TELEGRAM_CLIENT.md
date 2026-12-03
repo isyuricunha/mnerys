@@ -58,7 +58,7 @@ synthetic Bot API transport. A live bot remains a separate acceptance step.
 
 A linked private chat can send a UTF-8 `.txt` or `.md` document of up to
 32 KiB with its prompt in the caption. If there is no caption, Mnerys
-uses a generic request to summarize. The connector downloads bytes
+uses a generic request to refer to the attached text. The connector downloads bytes
 through the native [getFile](https://core.telegram.org/bots/api#getfile)
 API after checking the live link, owner, model limits and update record.
 The same owner-scoped upload mechanism as Web stores the file. The model

@@ -8,7 +8,10 @@ history by the CLI itself.
 
 import json
 import os
+import re
 import sys
+from tempfile import NamedTemporaryFile
+from uuid import uuid4
 from pathlib import Path
 
 from mnerys_cli.errors import ConfigError
@@ -16,6 +19,8 @@ from mnerys_cli.errors import ConfigError
 CONFIG_DIR_NAME = "mnerys"
 PROFILES_FILE = "profiles.json"
 CREDENTIALS_DIR = "credentials"
+_MANAGED_CREDENTIALS = "v2"
+_CREDENTIAL_ID = re.compile(r"[0-9a-f]{32}")
 
 
 def config_dir() -> Path:
@@ -90,17 +95,34 @@ def resolve_endpoint(profiles: dict, profile: str | None) -> tuple[str, str | No
     endpoint = entry.get("endpoint")
     if not endpoint:
         raise ConfigError(f"Profile {name!r} has no endpoint")
-    stored = _read_credential(name)
-    return endpoint, token or stored
+    return endpoint, token or _read_credential(name, entry, profiles["profiles"])
 
 
-def _read_credential(profile: str) -> str | None:
+def _managed_credential_path(creds: Path, identifier: object) -> Path | None:
+    if not isinstance(identifier, str) or not _CREDENTIAL_ID.fullmatch(identifier):
+        return None
+    return creds / _MANAGED_CREDENTIALS / (identifier + ".token")
+
+
+def _read_credential(profile: str, entry: dict, entries: dict) -> str | None:
     _, creds = _paths(None)
-    path = creds / _credential_name(profile)
+    if "credential_id" in entry:
+        path = _managed_credential_path(creds, entry["credential_id"])
+        if path is None:
+            return None  # Explicitly anonymous; never try a stale legacy file.
+    else:
+        legacy_name = _credential_name(profile)
+        if any(other != profile and isinstance(value, dict) and "credential_id" not in value
+               and _credential_name(other).casefold() == legacy_name.casefold()
+               for other, value in entries.items()):
+            raise ConfigError("Ambiguous legacy credentials; reconnect the affected profile")
+        path = creds / legacy_name
     try:
         return path.read_text(encoding="utf-8").strip() or None
-    except OSError:
+    except FileNotFoundError:
         return None
+    except (OSError, UnicodeError):
+        raise ConfigError("The mnerys profile credential could not be read") from None
 
 
 def _credential_name(profile: str) -> str:
@@ -115,27 +137,60 @@ def save_profile(
 ) -> None:
     if not name or not endpoint:
         raise ConfigError("connect requires --profile and --endpoint")
-    profiles_file, creds = _paths(root)
-    _mkdir_private(profiles_file.parent)
-    _mkdir_private(creds)
-    profiles = load_profiles(root)
-    profiles.setdefault("profiles", {})
-    profiles["profiles"][name] = {"endpoint": endpoint.rstrip("/")}
-    profiles["active"] = name
-    profiles_file.write_text(
-        json.dumps(profiles, indent=2, sort_keys=True) + "\n", encoding="utf-8",
-    )
     try:
-        profiles_file.chmod(0o600)
+        profiles_file, creds = _paths(root)
+        _mkdir_private(profiles_file.parent)
+        _mkdir_private(creds)
     except OSError:
-        pass
-    if token:
-        token_path = creds / _credential_name(name)
-        token_path.write_text(token.strip(), encoding="utf-8")
+        raise ConfigError("Could not open the Mnerys profile directory") from None
+    profiles = load_profiles(root)
+    entries = profiles["profiles"]
+    if not isinstance(entries, dict):
+        raise ConfigError("The mnerys profiles are malformed")
+    previous = entries.get(name)
+    previous_path = _managed_credential_path(
+        creds, previous.get("credential_id") if isinstance(previous, dict) else None,
+    )
+    token = token.strip() if token else ""
+    identifier = uuid4().hex if token else None
+    token_path = _managed_credential_path(creds, identifier)
+    entries[name] = {"endpoint": endpoint.rstrip("/"), "credential_id": identifier}
+    profiles["active"] = name
+    try:
+        if token_path is not None:
+            _mkdir_private(token_path.parent)
+            _write_atomic(token_path, token)
+        _write_atomic(profiles_file, json.dumps(profiles, indent=2, sort_keys=True) + "\n")
+    except OSError:
+        _discard(token_path)
+        raise ConfigError("Could not save the Mnerys profile; the old profile was kept") from None
+
+    # Legacy files may belong to more than one historical spelling. Do not
+    # delete them; new entries never fall back to them. A managed credential
+    # belongs to the old immutable profile snapshot and can now be retired.
+    _discard(previous_path)
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    temp_path = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+            temp_path = Path(handle.name)
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, path)
+        temp_path = None
+    finally:
+        _discard(temp_path)
+
+
+def _discard(path: Path | None) -> None:
+    if path is not None:
         try:
-            token_path.chmod(0o600)
+            path.unlink(missing_ok=True)
         except OSError:
-            pass
+            pass  # Never remove the new profile due to a retired-file cleanup issue.
 
 
 def describe_root() -> Path:

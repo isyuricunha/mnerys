@@ -75,7 +75,7 @@ def test_profile_and_credentials_are_stored_restrictively(tmp_path, monkeypatch)
     profiles_file = root / "profiles.json"
     assert profiles_file.is_file()
     assert (profiles_file.stat().st_mode & 0o777) == 0o600
-    token_file = root / "credentials" / "default.token"
+    token_file = next((root / "credentials" / "v2").glob("*.token"))
     assert token_file.read_text(encoding="utf-8") == "secret-token"
     assert (token_file.stat().st_mode & 0o777) == 0o600
     data = load_profiles()
@@ -146,3 +146,72 @@ def _args(**overrides):
     for key, value in overrides.items():
         setattr(namespace, key, value)
     return namespace
+
+def test_reconfigured_anonymous_profile_never_reuses_previous_credential(tmp_path, monkeypatch):
+    from mnerys_cli.config import resolve_endpoint
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.delenv("MNERYS_ENDPOINT", raising=False)
+    monkeypatch.delenv("MNERYS_TOKEN", raising=False)
+    save_profile("work", "https://original.invalid", "synthetic-original")
+    save_profile("other", "https://other.invalid", "synthetic-other")
+    save_profile("work", "https://replacement.invalid", None)
+
+    fresh = load_profiles()
+    assert resolve_endpoint(fresh, "work") == ("https://replacement.invalid", None)
+    assert resolve_endpoint(fresh, "other") == ("https://other.invalid", "synthetic-other")
+
+
+def test_profile_write_failure_preserves_old_binding_and_cleans_candidate(tmp_path, monkeypatch):
+    from mnerys_cli import config
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.delenv("MNERYS_ENDPOINT", raising=False)
+    monkeypatch.delenv("MNERYS_TOKEN", raising=False)
+    save_profile("work", "https://original.invalid", "old-fixture")
+    original = load_profiles()
+    files = set((config.config_dir() / "credentials" / "v2").iterdir())
+    replace = config.os.replace
+
+    def fail_metadata(source, destination):
+        if destination.name == config.PROFILES_FILE:
+            raise OSError("simulated replacement failure")
+        return replace(source, destination)
+
+    monkeypatch.setattr(config.os, "replace", fail_metadata)
+    with pytest.raises(ConfigError, match="old profile was kept"):
+        save_profile("work", "https://replacement.invalid", "new-fixture")
+    assert load_profiles() == original
+    assert config.resolve_endpoint(original, "work") == ("https://original.invalid", "old-fixture")
+    assert set((config.config_dir() / "credentials" / "v2").iterdir()) == files
+
+
+def test_legacy_profile_reconnects_without_reusing_legacy_token(tmp_path, monkeypatch):
+    from mnerys_cli import config
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.delenv("MNERYS_ENDPOINT", raising=False)
+    monkeypatch.delenv("MNERYS_TOKEN", raising=False)
+    metadata, creds = config.profile_paths()
+    metadata.write_text(json.dumps({"active": "work", "profiles": {
+        "work": {"endpoint": "https://original.invalid"},
+    }}))
+    (creds / "work.token").write_text("legacy-fixture")
+    assert config.resolve_endpoint(load_profiles(), None) == ("https://original.invalid", "legacy-fixture")
+    save_profile("work", "https://new.invalid", "fresh-fixture")
+    assert config.resolve_endpoint(load_profiles(), None) == ("https://new.invalid", "fresh-fixture")
+    save_profile("work", "https://new.invalid", None)
+    assert config.resolve_endpoint(load_profiles(), None) == ("https://new.invalid", None)
+
+
+def test_new_profile_spelling_does_not_alias_another_credential(tmp_path, monkeypatch):
+    from mnerys_cli import config
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.delenv("MNERYS_ENDPOINT", raising=False)
+    monkeypatch.delenv("MNERYS_TOKEN", raising=False)
+    save_profile("test/work", "https://first.invalid", "first-fixture")
+    save_profile("test_work", "https://second.invalid", "second-fixture")
+    reread = load_profiles()
+    assert config.resolve_endpoint(reread, "test/work") == ("https://first.invalid", "first-fixture")
+    assert config.resolve_endpoint(reread, "test_work") == ("https://second.invalid", "second-fixture")

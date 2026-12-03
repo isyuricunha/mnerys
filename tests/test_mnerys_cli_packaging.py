@@ -234,7 +234,7 @@ def test_reinstall_preserves_profiles_and_tokens(built_distributions, tmp_path):
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-    token_path = creds / "default.token"
+    token_path = next((creds / "v2").glob("*.token"))
     assert token_path.read_text(encoding="utf-8") == "tok-upgrade-check"
 
     _run(
