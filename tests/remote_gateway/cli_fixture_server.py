@@ -34,6 +34,7 @@ from routes import gateway_api
 from routes.gateway_api import router as gateway_router
 from src import llm_core
 from src.gateway_admission import Principal
+from src.gateway_reminders import GatewayReminders
 from src.gateway_turn_events import TurnEvent, TurnOutcome, TypedTurnDelivery
 from src.gateway_workflow_views import GatewayWorkflowViews
 from src.turn_service import TurnService
@@ -189,6 +190,7 @@ if prefs_path := os.environ.get("MNERYS_TEST_FIXTURE_PREFS_PATH"):
 
     prefs_routes.PREFS_FILE = prefs_path
     app.state.auth_manager = SimpleNamespace(users={"alice": {"created": 100.0}})
+    app.state.gateway_reminders = GatewayReminders(factory, {"alice": 100.0}.get)
 app.state.session_manager = FixtureManager(factory)
 app.state.gateway_turns = FakeComposer()
 app.state.turn_service = TurnService()

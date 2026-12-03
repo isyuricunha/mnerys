@@ -871,8 +871,13 @@ from routes.editor_draft_routes import setup_editor_draft_routes
 app.include_router(setup_editor_draft_routes())
 
 # Scheduled tasks + event bus
+from src.gateway_reminders import GatewayReminders, active_account_epoch
 from src.task_scheduler import TaskScheduler
-task_scheduler = TaskScheduler(session_manager)
+
+app.state.gateway_reminders = GatewayReminders(
+    SessionLocal, lambda owner: active_account_epoch(auth_manager.users, owner),
+)
+task_scheduler = TaskScheduler(session_manager, gateway_reminders=app.state.gateway_reminders)
 from src.event_bus import set_task_scheduler
 set_task_scheduler(task_scheduler)
 from routes.task.task_routes import setup_task_routes

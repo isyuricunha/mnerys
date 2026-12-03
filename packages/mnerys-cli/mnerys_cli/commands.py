@@ -225,6 +225,44 @@ def cmd_workflows(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_reminders(args: argparse.Namespace) -> int:
+    creation_args = args.at or args.name or args.key or args.message_stdin
+    if args.action != "add" and creation_args:
+        raise UsageError("Time, name, request key and stdin are only for 'reminders add'")
+    if (args.action == "cancel") != (args.reminder_id is not None):
+        raise UsageError("Only 'reminders cancel' takes a reminder ID")
+    if args.reminder_id and not re.fullmatch(r"gwr-[a-f0-9-]{30,100}", args.reminder_id):
+        raise UsageError("Invalid reminder ID")
+    message = None
+    if args.action == "add":
+        if not (args.at and args.name and args.key and args.message_stdin):
+            raise UsageError("Use 'reminders add --at TIME --name TITLE --key KEY --message-stdin'")
+        raw_message = sys.stdin.read(502)
+        message = raw_message.strip()
+        if len(raw_message) > 501 or not message or len(message) > 500:
+            raise UsageError("Reminder text must contain 1–500 characters")
+    _require_profile(args)
+    with _client_for(args) as client:
+        if args.action == "add":
+            result = client.add_reminder(key=args.key, name=args.name, message=message, scheduled_at=args.at)
+        elif args.action == "cancel":
+            result = client.cancel_reminder(args.reminder_id)
+        else:
+            result = client.list_reminders()
+    if args.json:
+        print(json.dumps(result, ensure_ascii=True, indent=2))
+    else:
+        rows = result.get("reminders", [result])
+        for row in rows:
+            text = f"{row['id']}  {row['status']}  {row['scheduled_at']}  {row['name']}"
+            print("".join(char for char in text if char.isprintable()))
+        if not rows:
+            print("No private Web reminders.")
+        elif result.get("has_more"):
+            print("Showing recent reminders only.")
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # limits — truthful provider/catalog field values for an admitted session
 # ---------------------------------------------------------------------------

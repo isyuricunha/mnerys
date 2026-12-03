@@ -3,6 +3,7 @@
 from datetime import timezone
 
 from core.database import NotificationLog, ScheduledTask, TaskRun
+from src.gateway_reminders import legacy_task_scope, visible_notification_scope
 
 
 def _timestamp(value):
@@ -23,7 +24,7 @@ class GatewayWorkflowViews:
                 ScheduledTask.id, ScheduledTask.name, ScheduledTask.status,
                 ScheduledTask.schedule, ScheduledTask.trigger_type,
                 ScheduledTask.next_run, ScheduledTask.last_run,
-            ).filter(ScheduledTask.owner == owner).order_by(
+            ).filter(ScheduledTask.owner == owner, legacy_task_scope()).order_by(
                 ScheduledTask.created_at.desc(), ScheduledTask.id.asc(),
             ).limit(limit + 1).all()
         return {
@@ -38,12 +39,12 @@ class GatewayWorkflowViews:
 
     def runs(self, owner, workflow_id, *, limit):
         with self._sessions() as db:
-            if db.query(ScheduledTask.id).filter_by(id=workflow_id, owner=owner).first() is None:
+            if db.query(ScheduledTask.id).filter(ScheduledTask.id == workflow_id, ScheduledTask.owner == owner, legacy_task_scope()).first() is None:
                 return None
             # Match the live owner on the actual read as well as the existence check.
             rows = db.query(TaskRun.id, TaskRun.started_at, TaskRun.finished_at, TaskRun.status).join(
                 ScheduledTask, ScheduledTask.id == TaskRun.task_id,
-            ).filter(ScheduledTask.owner == owner, TaskRun.task_id == workflow_id).order_by(
+            ).filter(ScheduledTask.owner == owner, TaskRun.task_id == workflow_id, legacy_task_scope()).order_by(
                 TaskRun.started_at.desc(), TaskRun.id.asc(),
             ).limit(limit + 1).all()
         return {
@@ -56,13 +57,13 @@ class GatewayWorkflowViews:
         }
 
 
-    def notifications(self, owner, *, limit):
+    def notifications(self, owner, *, limit, epoch=None):
         """Read durable notification summaries without consuming the browser queue."""
         with self._sessions() as db:
             rows = db.query(
                 NotificationLog.id, NotificationLog.task_id, NotificationLog.task_name,
                 NotificationLog.status, NotificationLog.timestamp,
-            ).filter(NotificationLog.owner == owner).order_by(
+            ).filter(NotificationLog.owner == owner, visible_notification_scope(owner, epoch)).order_by(
                 NotificationLog.timestamp.desc(), NotificationLog.id.asc(),
             ).limit(limit + 1).all()
         return {

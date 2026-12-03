@@ -295,3 +295,31 @@ def test_live_installed_cli_shows_only_owner_workflow_receipts(live_env):
     assert [row["id"] for row in view("notifications")["notifications"]] == ["fixture-notice"]
     foreign = _cli(live_env, "workflows", "runs", "foreign", check=False)
     assert foreign.returncode == 1 and "Workflow not found" in foreign.stderr
+
+
+
+def test_live_installed_cli_schedules_replays_and_cancels_private_reminder(live_env):
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    due = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
+    env = {**os.environ, **_profile_env(live_env["root"]),
+           "MNERYS_ENDPOINT": live_env["endpoint"], "MNERYS_TOKEN": "test-token"}
+    request = [live_env["entry"], "reminders", "add", "--at", due, "--name", "Private Web fixture",
+               "--message-stdin", "--key", "cli-fixture-stable-key", "--json"]
+
+    def add():
+        result = subprocess.run(request, env=env, cwd=live_env["root"], input="Fixture-only reminder text",
+                                text=True, capture_output=True, timeout=20, check=False)
+        assert result.returncode == 0, result.stderr
+        assert "Fixture-only reminder text" not in result.stdout
+        return json.loads(result.stdout)
+
+    created = add()
+    assert created["destination"] == "web" and created["status"] == "active"
+    assert add() == created
+    listed = json.loads(_cli(live_env, "reminders", "list", "--json").stdout)
+    assert listed["reminders"] == [created]
+    cancelled = json.loads(_cli(live_env, "reminders", "cancel", created["id"], "--json").stdout)
+    assert cancelled["status"] == "cancelled"
+    assert add() == cancelled

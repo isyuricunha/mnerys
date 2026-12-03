@@ -3363,12 +3363,22 @@ let _notifInterval = null;
 
 async function _pollTaskNotifications() {
   try {
-    const res = await fetch(`${API_BASE}/api/tasks/notifications`, { credentials: 'same-origin' });
+    const supportsPrivateNotice = typeof uiModule?.showPrivateToast === 'function';
+    const query = supportsPrivateNotice ? '?in_app_receipts=1' : '';
+    const res = await fetch(`${API_BASE}/api/tasks/notifications${query}`, {
+      credentials: 'same-origin', cache: 'no-store',
+    });
     if (!res.ok) return;
     const data = await res.json();
     const notes = data.notifications || [];
     for (const n of notes) {
       const ok = n.status === 'success';
+      if (ok && n.delivery === 'in_app_only') {
+        // The scheduler already committed the one durable receipt. Never copy
+        // it into the legacy toast log or display its contents outside Mnerys.
+        if (supportsPrivateNotice) uiModule.showPrivateToast((n.task_name || 'Reminder') + ': ' + n.body);
+        continue;
+      }
       if (ok) {
         const completedOpen = _open && document.querySelector('.tasks-tab.active[data-tab="completed"]');
         if (completedOpen) {

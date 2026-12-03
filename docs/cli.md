@@ -154,6 +154,26 @@ These commands show recent status and receipt metadata from the same
 scheduler used by Web. They do not execute a workflow, consume
 notifications, or expose prompts, output bodies or provider credentials.
 
+## Private Web reminders
+
+```bash
+printf '%s\n' 'Water the plants.' | mnerys reminders add \
+  --name 'Plants' --at 'YYYY-MM-DDT18:00:00-03:00' \
+  --key plants-example-01 --message-stdin
+mnerys reminders list
+mnerys reminders cancel REMINDER_ID
+```
+
+Replace the example date with a future instant within 366 days. Reuse
+the same key and request after a lost response; it will not schedule a
+second reminder. A different reminder needs a new key. Pending reminders
+can be cancelled, and reminders missed by more than 24 hours expire.
+The existing scheduler produces one local receipt. It can show a toast
+inside a signed-in browser and is retained in Web notification history;
+it does not call a provider, create a desktop notification, or send
+anything to Telegram, email or another service. The app's scheduler must
+be running. Its poll interval can delay the visible toast.
+
 ## Remote mode
 
 Remote mode points `chat`, `agents`, `models`, `tools` and `doctor` at an

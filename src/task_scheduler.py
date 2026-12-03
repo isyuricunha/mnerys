@@ -378,7 +378,7 @@ def _resolve_research_settings(get_setting_fn):
 
 
 class TaskScheduler:
-    def __init__(self, session_manager):
+    def __init__(self, session_manager, *, gateway_reminders=None):
         self._session_manager = session_manager
         self._running = False
         self._task = None
@@ -389,6 +389,7 @@ class TaskScheduler:
         # tasks could be double-dispatched.
         self._executing_lock = threading.RLock()
         self._pending_notifications = []  # completed task notifications
+        self._gateway_reminders = gateway_reminders
         self._task_defer_counts = {}
         # Strict serial execution — exactly one task runs at a time. Anything
         # else (manual trigger, scheduled dispatch, task chain) waits behind
@@ -503,7 +504,7 @@ class TaskScheduler:
             "body": (body[:500] + "…") if body and len(body) > 500 else body,
             "timestamp": timestamp.isoformat() + "Z",
         }
-        self._pending_notifications.append(notification)
+        self._queue_notification(notification)
         # Keep a durable copy because the live notifications endpoint consumes
         # its queue after delivering the toast/browser notification.
         try:
@@ -526,11 +527,14 @@ class TaskScheduler:
             # A database write must never prevent the live notification from
             # reaching the user or interrupt task completion.
             logger.warning("Could not persist task notification", exc_info=True)
+
+    def _queue_notification(self, notification):
+        self._pending_notifications.append(notification)
         # Cap at 50 to avoid unbounded growth
         if len(self._pending_notifications) > 50:
             self._pending_notifications = self._pending_notifications[-50:]
 
-    def pop_notifications(self, owner: str = None) -> list:
+    def pop_notifications(self, owner: str = None, *, include_native_reminders: bool = False) -> list:
         """Return and clear pending notifications.
 
         When `owner` is set, only matching notifications are returned (and
@@ -540,8 +544,10 @@ class TaskScheduler:
         for the legacy single-user deploy.
         """
         if owner is None:
-            notes = self._pending_notifications[:]
-            self._pending_notifications.clear()
+            # Never return an account-bound notice through the legacy unscoped
+            # queue, even if an internal caller uses the old method signature.
+            notes = [entry for entry in self._pending_notifications if "account_epoch" not in entry]
+            self._pending_notifications = [entry for entry in self._pending_notifications if "account_epoch" in entry]
             return notes
         # Strict owner scope — used to OR-in null-owner notifications for
         # "legacy single-user" compat but that leaked notification bodies to
@@ -549,7 +555,12 @@ class TaskScheduler:
         keep, take = [], []
         for n in self._pending_notifications:
             if n.get("owner") == owner:
-                take.append(n)
+                if "account_epoch" not in n:
+                    take.append(n)
+                elif not include_native_reminders:
+                    keep.append(n)
+                elif self._gateway_reminders and self._gateway_reminders.notice_is_current(owner, n["account_epoch"]):
+                    take.append({key: value for key, value in n.items() if key != "account_epoch"})
             else:
                 keep.append(n)
         self._pending_notifications = keep
@@ -802,6 +813,14 @@ class TaskScheduler:
                     _db.close()
             except Exception:
                 pass
+            reminders = getattr(self, "_gateway_reminders", None)
+            if reminders is not None:
+                try:
+                    due = await asyncio.to_thread(reminders.next_due)
+                    if due is not None:
+                        sleep_for = min(sleep_for, max(1.0, (due - _utcnow()).total_seconds()))
+                except Exception as exc:
+                    logger.warning("Private Web reminder timing unavailable (%s)", type(exc).__name__)
             await asyncio.sleep(sleep_for)
 
     async def _check_due_tasks(self):
@@ -809,6 +828,23 @@ class TaskScheduler:
         db = SessionLocal()
         try:
             now = _utcnow()
+            reminders = getattr(self, "_gateway_reminders", None)
+            legacy_scope = []
+            if reminders is not None:
+                from src.gateway_reminders import legacy_task_scope
+
+                legacy_scope = [legacy_task_scope()]
+                try:
+                    notices = await asyncio.to_thread(reminders.dispatch, now)
+                    for notice in notices:
+                        self._queue_notification({
+                            "id": notice.id, "owner": notice.owner, "account_epoch": notice.account_epoch,
+                            "task_id": notice.task_id, "task_name": notice.task_name,
+                            "status": "success", "body": notice.body, "timestamp": notice.timestamp,
+                            "delivery": "in_app_only",
+                        })
+                except Exception as exc:
+                    logger.warning("Private Web reminders could not be checked (%s)", type(exc).__name__)
             foreground_active = False
             try:
                 from src.interactive_gate import has_foreground_activity
@@ -822,6 +858,7 @@ class TaskScheduler:
                 due = db.query(ScheduledTask).filter(
                     ScheduledTask.status == "active",
                     ScheduledTask.next_run <= now,
+                    *legacy_scope,
                     _background_owner_filter(ScheduledTask.owner),
                     ScheduledTask.id.notin_(executing_snapshot) if executing_snapshot else True,
                 ).all()
@@ -842,6 +879,19 @@ class TaskScheduler:
             db.close()
 
     async def _execute_task(self, task_id: str, *, bypass_model_slot: bool = False, release_executing: bool = True):
+        reminders = getattr(self, "_gateway_reminders", None)
+        if reminders is not None:
+            try:
+                reserved = await asyncio.to_thread(reminders.owns, task_id)
+            except Exception as exc:
+                logger.warning("Task classification could not be confirmed (%s)", type(exc).__name__)
+                reserved = True  # Never send an unclassified reminder to a model.
+            if reserved:
+                # Only the due-time dispatcher can finish private reminders.
+                if release_executing:
+                    async with self._executing_guard():
+                        self._executing.discard(task_id)
+                return
         # Create the run record with status="queued" BEFORE waiting on the
         # semaphore so the UI can show that a manually-triggered task is in
         # line behind another. Once we acquire the slot, flip to "running"

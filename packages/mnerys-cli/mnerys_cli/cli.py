@@ -128,6 +128,15 @@ def build_parser() -> argparse.ArgumentParser:
     workflows.add_argument("--limit", default=50, type=int, help="number of recent entries, 1–100")
     workflows.add_argument("--json", action="store_true", help="structured output")
 
+    reminders = _common_parser(subparsers, "reminders", "schedule private one-time Web reminders")
+    reminders.add_argument("action", nargs="?", default="list", choices=("list", "add", "cancel"))
+    reminders.add_argument("reminder_id", nargs="?", help="reminder ID for cancellation")
+    reminders.add_argument("--at", help="explicit-offset ISO instant, including seconds")
+    reminders.add_argument("--name", help="short reminder title")
+    reminders.add_argument("--key", help="stable request key; reuse it if a response was lost")
+    reminders.add_argument("--message-stdin", action="store_true", help="read reminder text from stdin")
+    reminders.add_argument("--json", action="store_true", help="structured output")
+
     limits = _common_parser(
         subparsers, "limits", "inspect the selected session's model context and output limits",
     )
@@ -212,6 +221,8 @@ def main(argv: list[str] | None = None) -> int:
             return commands.cmd_onboarding(args)
         if args.command == "workflows":
             return commands.cmd_workflows(args)
+        if args.command == "reminders":
+            return commands.cmd_reminders(args)
         if args.command == "limits":
             return commands.cmd_limits(args)
         if args.command == "tools":

@@ -331,11 +331,13 @@ function _wireToastSwipe(el) {
  * Show success toast message
  */
 export function showToast(msg, durationOrOpts) {
-  fetch('/api/tasks/notification-logs', {
-    method: 'POST', credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ body: String(msg || ''), status: 'success' }),
-  }).catch(() => {});
+  if (durationOrOpts?.persist !== false) {
+    fetch('/api/tasks/notification-logs', {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ body: String(msg || ''), status: 'success' }),
+    }).catch(() => {});
+  }
   if (!toastEl) {
     toastEl = document.getElementById('toast');
   }
@@ -456,6 +458,10 @@ export function showToast(msg, durationOrOpts) {
     // "lock" interaction near the top-right.
     toastEl.style.pointerEvents = '';
   }, duration);
+}
+
+export function showPrivateToast(message) {
+  return showToast(message, { duration: 7000, persist: false });
 }
 
 /**
@@ -980,6 +986,7 @@ export function emptyStateIcon(kind) {
 const uiModule = {
   copyToClipboard,
   showToast,
+  showPrivateToast,
   showError,
   styledConfirm,
   styledPrompt,

@@ -10,8 +10,8 @@ turn records. Capability discovery never grants execution rights.
 
 import json
 import logging
-from collections.abc import Mapping
-from math import isfinite
+import re
+from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
@@ -698,22 +698,23 @@ class OnboardingPatch(BaseModel):
     step: OnboardingStep | None = None
 
 
-def _onboarding_account(request: Request, *, write: bool) -> tuple[str, float]:
+def _private_gateway_account(request: Request, *, write: bool) -> tuple[str, float]:
     principal = principal_for_chat_request(request)
     if not principal.owner_id or principal.credential_kind not in {"browser", "bearer"}:
-        raise HTTPException(401, "Onboarding requires an authenticated account")
+        raise HTTPException(401, "This action requires an authenticated account")
     if write and principal.credential_kind == "browser" and (
         request.headers.get("origin") != str(request.base_url).rstrip("/")
         or request.headers.get("sec-fetch-site") not in (None, "same-origin")
     ):
-        raise HTTPException(403, "Onboarding requires a same-origin browser request")
-    users = getattr(getattr(request.app.state, "auth_manager", None), "users", None)
-    active = users.get(principal.owner_id) if isinstance(users, Mapping) else None
-    created = active.get("created") if isinstance(active, Mapping) else None
-    if active is None:
-        raise HTTPException(401, "Onboarding requires an active account")
-    if type(created) not in (int, float) or not isfinite(created) or created <= 0:
-        raise HTTPException(503, "Onboarding account lifetime is unavailable")
+        raise HTTPException(403, "This action requires a same-origin browser request")
+    from src.gateway_reminders import active_account_epoch
+
+    users = getattr(getattr(request.app.state, "auth_manager", None), "users", None) or {}
+    if principal.owner_id not in users:
+        raise HTTPException(401, "This action requires an active account")
+    created = active_account_epoch(users, principal.owner_id)
+    if created is None:
+        raise HTTPException(503, "Account lifetime is unavailable")
     return principal.owner_id, created
 
 
@@ -721,7 +722,7 @@ def _onboarding_account(request: Request, *, write: bool) -> tuple[str, float]:
 def get_onboarding(request: Request, response: Response) -> dict:
     from routes.prefs_routes import read_onboarding_for_owner
 
-    owner, created = _onboarding_account(request, write=False)
+    owner, created = _private_gateway_account(request, write=False)
     response.headers["Cache-Control"] = "no-store"
     try:
         progress = read_onboarding_for_owner(owner, created)
@@ -734,7 +735,7 @@ def get_onboarding(request: Request, response: Response) -> dict:
 def patch_onboarding(body: OnboardingPatch, request: Request, response: Response) -> dict:
     from routes.prefs_routes import update_onboarding_for_owner
 
-    owner, created = _onboarding_account(request, write=True)
+    owner, created = _private_gateway_account(request, write=True)
     if (body.action == "review") != (body.step is not None):
         raise HTTPException(422, "Only review requires a checklist step")
     response.headers["Cache-Control"] = "no-store"
@@ -754,7 +755,13 @@ def _workflow_view(request: Request, view: str, *args, limit: int) -> dict:
     if store is None:
         raise HTTPException(503, "Workflow history unavailable")
     try:
-        value = getattr(store, view)(owner, *args, limit=limit)
+        if view == "notifications":
+            from src.gateway_reminders import active_account_epoch
+
+            users = getattr(getattr(request.app.state, "auth_manager", None), "users", None)
+            value = store.notifications(owner, limit=limit, epoch=active_account_epoch(users, owner))
+        else:
+            value = getattr(store, view)(owner, *args, limit=limit)
     except Exception as exc:
         logger.warning("Workflow history unavailable (%s)", type(exc).__name__)
         raise HTTPException(503, "Workflow history unavailable") from None
@@ -773,6 +780,80 @@ def workflows(request: Request, response: Response, limit: int = Query(50, ge=1,
 def workflow_notifications(request: Request, response: Response, limit: int = Query(50, ge=1, le=100)) -> dict:
     response.headers["Cache-Control"] = "no-store"
     return _workflow_view(request, "notifications", limit=limit)
+
+
+class WebReminderCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    key: str = Field(pattern=r"^[A-Za-z0-9_-]{8,128}$")
+    name: str = Field(min_length=1, max_length=120)
+    message: str = Field(min_length=1, max_length=500)
+    scheduled_at: str = Field(min_length=20, max_length=40)
+
+
+def _reminder_context(request: Request, *, write: bool):
+    owner, epoch = _private_gateway_account(request, write=write)
+    store = getattr(request.app.state, "gateway_reminders", None)
+    if store is None:
+        raise HTTPException(503, "Private Web reminders are unavailable")
+    return store, owner, epoch
+
+
+def _utc_reminder_instant(value: str) -> datetime:
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])", value) is None:
+        raise ValueError("Use an ISO timestamp with an explicit UTC offset, including seconds")
+    raw = value[:-1] + "+00:00" if value.endswith("Z") else value
+    if raw.endswith("-00:00"):
+        raise ValueError("Use a known UTC offset")
+    try:
+        return datetime.fromisoformat(raw).astimezone(timezone.utc).replace(tzinfo=None)
+    except (ValueError, OverflowError):
+        raise ValueError("Use an ISO timestamp with a valid UTC offset") from None
+
+
+@router.get("/workflows/reminders")
+def reminders(request: Request, response: Response, limit: int = Query(50, ge=1, le=100)) -> dict:
+    store, owner, epoch = _reminder_context(request, write=False)
+    response.headers["Cache-Control"] = "no-store"
+    return store.list_for_owner(owner=owner, epoch=epoch, limit=limit)
+
+
+@router.post("/workflows/reminders", status_code=201)
+def schedule_reminder(body: WebReminderCreate, request: Request, response: Response) -> dict:
+    from src.gateway_reminders import ReminderConflict
+
+    store, owner, epoch = _reminder_context(request, write=True)
+    name, message = body.name.strip(), body.message.strip()
+    if (not name or not message or not all(char.isprintable() for char in name)
+            or not all(char.isprintable() or char in "\n\t" for char in message)):
+        raise HTTPException(422, "Name and message must be readable text")
+    try:
+        record, replayed = store.create(
+            owner=owner, epoch=epoch, key=body.key, name=name, message=message,
+            scheduled_at=_utc_reminder_instant(body.scheduled_at),
+            now=datetime.now(timezone.utc).replace(tzinfo=None),
+        )
+    except ReminderConflict as exc:
+        raise HTTPException(409, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    response.status_code = 200 if replayed else 201
+    response.headers["Cache-Control"] = "no-store"
+    return record
+
+
+@router.post("/workflows/reminders/{reminder_id}/cancel")
+def cancel_reminder(reminder_id: str, request: Request, response: Response) -> dict:
+    from src.gateway_reminders import ReminderConflict
+
+    store, owner, epoch = _reminder_context(request, write=True)
+    try:
+        record = store.cancel(reminder_id, owner=owner, epoch=epoch)
+    except ReminderConflict as exc:
+        raise HTTPException(409, str(exc)) from None
+    if record is None:
+        raise HTTPException(404, "Reminder not found")
+    response.headers["Cache-Control"] = "no-store"
+    return record
 
 
 @router.get("/workflows/{workflow_id}/runs")

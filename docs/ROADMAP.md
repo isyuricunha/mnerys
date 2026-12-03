@@ -983,6 +983,15 @@ without an offset still mean UTC; this does not migrate old task rows.
 Gateway v1 and the installed CLI expose recent owner-scoped workflow
 status, runs and notification receipt metadata from the existing
 scheduler. These reads do not trigger jobs or consume browser notices.
+The first bounded workflow is a one-time, in-app Web reminder. There is
+no inference or external delivery. The native scheduler atomically
+commits one run and receipt, handles replay and cancellation, and
+expires a notice missed by more than 24 hours. Real SQLite/PostgreSQL 17
+tests cover competing dispatchers, write failure and restart; the
+browser renders the in-app toast without creating a second log row or
+an operating-system notification. Installed CLI tests exercise
+schedule, repeat, list and cancel. General workflow definitions, longer
+resumable runs and Telegram notification delivery remain open.
 
 - Deliver shared workflow definitions, scheduled/conditional jobs,
   long-running resumable tasks, notifications, MCP-powered integrations

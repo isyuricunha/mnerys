@@ -210,6 +210,43 @@ class GatewayClient:
         return {key: [{name: row.get(name) for name in columns} for row in rows],
                 "has_more": payload["has_more"]}
 
+    def list_reminders(self) -> dict:
+        response = self._request("GET", "/api/v1/workflows/reminders")
+        result = self._json_reminder(response)
+        items = result.get("reminders")
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            raise MnerysCliError("Gateway returned an invalid reminder list")
+        return {"reminders": [self._reminder_summary(item) for item in items],
+                "has_more": result.get("has_more") is True}
+
+    def add_reminder(self, *, key: str, name: str, message: str, scheduled_at: str) -> dict:
+        payload = {"key": key, "name": name, "message": message, "scheduled_at": scheduled_at}
+        return self._reminder_summary(self._json_reminder(self._request(
+            "POST", "/api/v1/workflows/reminders", json_body=payload,
+        )))
+
+    def cancel_reminder(self, identifier: str) -> dict:
+        path = "/api/v1/workflows/reminders/" + quote(identifier, safe="") + "/cancel"
+        return self._reminder_summary(self._json_reminder(self._request("POST", path)))
+
+    @staticmethod
+    def _json_reminder(response: httpx.Response) -> dict:
+        try:
+            result = response.json()
+            if response.status_code not in (200, 201) or not isinstance(result, dict):
+                raise ValueError
+        except ValueError:
+            raise MnerysCliError("Gateway returned an invalid reminder response") from None
+        return result
+
+    @staticmethod
+    def _reminder_summary(result: dict) -> dict:
+        keys = ("id", "name", "scheduled_at", "status", "destination", "delivery")
+        if (not all(isinstance(result.get(key), str) for key in keys)
+                or result["destination"] != "web" or result["delivery"] != "in_app_only"):
+            raise MnerysCliError("Gateway did not confirm a private Web reminder")
+        return {key: result[key] for key in keys}
+
     def reasoning(self) -> dict:
         """Read the account-global Chat/Utility/Research reasoning preference."""
         return self._request("GET", "/api/v1/reasoning").json()

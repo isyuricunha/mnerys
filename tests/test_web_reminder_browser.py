@@ -1,0 +1,89 @@
+"""Chromium tests the actual scheduled notification polling and toast path."""
+import asyncio
+from datetime import datetime, timedelta
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import threading
+import time
+from types import SimpleNamespace
+
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+import uvicorn
+
+from core import database
+from routes.task import task_routes
+from src import task_scheduler
+from src.gateway_reminders import GatewayReminders
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_private_reminder_renders_without_os_notification_or_duplicate(tmp_path, monkeypatch):
+    node = shutil.which("node")
+    if node is None or not (ROOT / "node_modules/playwright").is_dir():
+        pytest.skip("Playwright dependencies not installed")
+    engine = create_engine(f"sqlite:///{tmp_path / 'notice.db'}")
+    database.Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine)
+    monkeypatch.setattr(database, "SessionLocal", sessions)
+    monkeypatch.setattr(task_routes, "SessionLocal", sessions)
+
+    owner, epoch = "alice", 100.0
+    service = GatewayReminders(sessions, {owner: epoch}.get)
+    scheduler = task_scheduler.TaskScheduler(None, gateway_reminders=service)
+    now = datetime(2090, 12, 3, 12)
+    instant = now + timedelta(seconds=3)
+    service.create(owner=owner, epoch=epoch, key="web-notice-fixture", name="Fixture reminder",
+                   message="A private note <for this workspace>.", scheduled_at=instant, now=now)
+    monkeypatch.setattr(task_scheduler, "_utcnow", lambda: instant)
+    asyncio.run(scheduler._check_due_tasks())
+    app = FastAPI()
+    app.state.auth_manager = SimpleNamespace(users={owner: {"created": epoch}})
+
+    @app.middleware("http")
+    async def identity(request, call_next):
+        request.state.current_user = owner
+        return await call_next(request)
+
+    @app.get("/", response_class=HTMLResponse)
+    def page():
+        return """<!doctype html><html lang="en"><span id="toast" role="status"></span>
+        <script type="module">
+          import tasks from '/static/js/tasks.js';
+          tasks.startNotificationPolling();
+        </script></html>"""
+
+    app.include_router(task_routes.setup_task_routes(scheduler))
+    app.mount("/static", StaticFiles(directory=ROOT / "static"), name="static")
+
+    address = socket.socket()
+    address.bind(("127.0.0.1", 0))
+    address.listen()
+    base = f"http://127.0.0.1:{address.getsockname()[1]}"
+    server = uvicorn.Server(uvicorn.Config(app, log_level="error"))
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [address]}, daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 5
+        while not server.started and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert server.started
+        result = subprocess.run(
+            [node, "--test", "tests/webReminderBrowser.test.mjs"], cwd=ROOT,
+            env={**os.environ, "MNERYS_WEB_NOTICE_BROWSER_FIXTURE": base},
+            text=True, capture_output=True, timeout=45,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+        address.close()
+        engine.dispose()
