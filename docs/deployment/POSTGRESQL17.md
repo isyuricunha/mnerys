@@ -90,6 +90,28 @@ pending reminder must deliver only once at the new time. Also verify a
 restored foreign-key constraint. This drill does not back up auth/settings
 files, uploads, local SQLite stores, vector indexes or global PostgreSQL roles.
 
+## Rehearse restoring PostgreSQL and local application data together
+
+A PostgreSQL archive and a local data-directory archive are separate
+artifacts. Stop the application and all writers before collecting both.
+A consistent PostgreSQL archive by itself does not synchronize account
+configuration, onboarding progress, or other files with the database.
+Restore the matching pair into a new data directory and a separate empty
+database before considering a cutover. Keep the source unchanged while
+checking the restored copy.
+
+The native app drill in `tests/test_mnerys_pg17_native_recovery.py` uses
+its own disposable source and target roles and databases. It captures
+the stopped app's data directory with `odysseus-backup` and the main
+database with PostgreSQL 17's `pg_dump`. It restores files with
+`odysseus-backup` and SQL in one `pg_restore` transaction. Then the
+actual app proves that the original login, an existing chat-scoped
+token, setup checklist and exact saved Web response still work. An edit
+to the restored SQL state and one to the restored file state are both
+checked against the unchanged source. This is a synthetic local
+rehearsal. It does not verify uploads, vector services, global roles,
+Docker application images or a production cutover.
+
 ## Official technical references
 
 - [SQLAlchemy PostgreSQL dialect](https://docs.sqlalchemy.org/en/20/dialects/postgresql.html)
