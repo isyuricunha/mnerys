@@ -14,8 +14,9 @@ from core.database import TelegramReplyDelivery
 from src.gateway_admission import AdmissionDenied
 from src.gateway_turn_records import SqlTurnRecords
 from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryRejected, TelegramDeliveryUnknown
-from src.telegram_gateway import current_private_text_binding, telegram_turn_key
-from src.telegram_ingress import TelegramBindingLookup, TelegramInbound
+from src.telegram_gateway import current_private_delivery_route, telegram_durable_turn_key
+from src.telegram_ingress import TelegramBindingLookup
+from src.telegram_reply_target import SqlTelegramReplyTargets
 
 
 @dataclass(frozen=True)
@@ -82,12 +83,24 @@ def _telegram_parts(text: str):
 
 
 def deliver_completed_telegram_reply(
-    update: TelegramInbound, *, api: TelegramBotApi, bindings: TelegramBindingLookup,
-    records: SqlTurnRecords, receipts: SqlTelegramReplyDelivery, now: int,
+    turn_id: str, *, api: TelegramBotApi, bindings: TelegramBindingLookup,
+    targets: SqlTelegramReplyTargets, records: SqlTurnRecords, receipts: SqlTelegramReplyDelivery, now: int,
 ) -> TelegramReplyResult:
-    """Return observable status; never infer delivery from an attempted send."""
-    current = current_private_text_binding(update, bot_id=api.bot_id, bindings=bindings, now=now)
-    key, turn_id = telegram_turn_key(update)
+    """Resume a server-projected delivery without retaining the original input."""
+    target = targets.get(turn_id)
+    if target is None or target.bot_id != api.bot_id:
+        return TelegramReplyResult("not_deliverable")
+    key, expected_id = telegram_durable_turn_key(target.bot_id, target.update_id, target.link_id)
+    if turn_id != expected_id:
+        raise AdmissionDenied(409, "Invalid Telegram turn delivery target")
+
+    def check_route():
+        return current_private_delivery_route(
+            chat_id=target.chat_id, message_date=target.message_date, link_id=target.link_id,
+            bindings=bindings, now=now,
+        )
+
+    current = check_route()
     turn = records.read_turn(turn_id=turn_id, owner=current.owner_id)
     if turn is None:
         return TelegramReplyResult("pending")
@@ -108,9 +121,9 @@ def deliver_completed_telegram_reply(
     text = text.encode("utf-8", errors="replace").decode("utf-8")
     confirmed = 0
     for part_number, part in enumerate(_telegram_parts(text)):
-        current_private_text_binding(update, bot_id=api.bot_id, bindings=bindings, now=now)
+        check_route()
         receipt_key = (api.bot_id, turn_id, part_number)
-        previous = receipts.reserve(receipt_key, current.link_id, update.chat_id)
+        previous = receipts.reserve(receipt_key, current.link_id, target.chat_id)
         if previous == "sent":
             confirmed += 1
             continue
@@ -118,12 +131,12 @@ def deliver_completed_telegram_reply(
             # A crash can leave the reservation in sending. No blind resend.
             return TelegramReplyResult("unknown" if previous == "sending" else previous, confirmed)
         try:
-            current_private_text_binding(update, bot_id=api.bot_id, bindings=bindings, now=now)
+            check_route()
         except AdmissionDenied:
             receipts.settle(receipt_key, "rejected")
             raise
         try:
-            remote = api.send_text(update.chat_id, part, thread_id=update.thread_id)
+            remote = api.send_text(target.chat_id, part)
         except TelegramDeliveryUnknown:
             receipts.settle(receipt_key, "unknown")
             return TelegramReplyResult("unknown", confirmed)

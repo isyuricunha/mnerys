@@ -391,7 +391,7 @@ class TelegramReplyDelivery(Base):
     __tablename__ = "telegram_reply_deliveries"
 
     bot_id = Column(BigInteger, primary_key=True)
-    turn_id = Column(String(32), primary_key=True)
+    turn_id = Column(String(32), ForeignKey("gateway_turns.id", ondelete="CASCADE"), primary_key=True)
     part = Column(Integer, primary_key=True)
     link_id = Column(String(32), nullable=False)
     chat_id = Column(BigInteger, nullable=False)
@@ -419,6 +419,18 @@ class GatewayTurn(Base):
     created_at = Column(DateTime, default=utcnow_naive)
     updated_at = Column(DateTime, default=utcnow_naive, onupdate=utcnow_naive)
     terminal_at = Column(DateTime, nullable=True)
+
+
+class TelegramReplyTarget(Base):
+    """Restart-safe route for a Telegram-admitted turn; no prompt or token."""
+    __tablename__ = "telegram_reply_targets"
+
+    turn_id = Column(String(32), ForeignKey("gateway_turns.id", ondelete="CASCADE"), primary_key=True)
+    bot_id = Column(BigInteger, nullable=False)
+    update_id = Column(BigInteger, nullable=False)
+    chat_id = Column(BigInteger, nullable=False)
+    message_date = Column(BigInteger, nullable=False)
+    link_id = Column(String(32), nullable=False)
 
 
 class GatewayTurnEvent(Base):

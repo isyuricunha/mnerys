@@ -11,7 +11,8 @@ import uuid
 
 from src.gateway_admission import AdmissionDenied, GatewayAdmission, Principal, SessionOwnership
 from src.gateway_text_launch import start_admitted_text_turn
-from src.telegram_ingress import TelegramBindingLookup, TelegramInbound, require_telegram_inbound
+from src.telegram_ingress import TelegramBinding, TelegramBindingLookup, TelegramInbound, require_telegram_inbound
+from src.telegram_reply_target import project_telegram_reply_target
 
 
 # The Bot API does not retain unacknowledged updates for over 24 hours.
@@ -20,32 +21,50 @@ _MAX_AGE = 24 * 60 * 60
 _CLOCK_SKEW = 30
 
 
-def current_private_text_binding(update: TelegramInbound, *, bot_id: int, bindings: TelegramBindingLookup, now: int):
-    """Recheck an exact authenticated link before starting or delivering work."""
-    require_telegram_inbound(update)
-    if update.bot_id != bot_id or update.kind != "text":
-        raise AdmissionDenied(403, "Telegram update is not eligible for text delivery")
-    if not now - _MAX_AGE <= update.message_date <= now + _CLOCK_SKEW:
+def current_private_delivery_route(
+    *, chat_id: int, message_date: int, link_id: str, bindings: TelegramBindingLookup, now: int,
+) -> TelegramBinding:
+    """Recheck an exact private route before starting or delivering work."""
+    if not now - _MAX_AGE <= message_date <= now + _CLOCK_SKEW:
         raise AdmissionDenied(403, "Telegram update is outside the delivery window")
-    if update.chat_id != update.sender_id or update.thread_id is not None:
-        raise AdmissionDenied(403, "Only verified private Telegram links can start text turns")
-    current = bindings.get((update.sender_id, update.chat_id, update.thread_id))
+    current = bindings.get((chat_id, chat_id, None))
     if (
-        current is None or current != update.binding or not current.incarnation_id
-        or not current.link_id or type(current.linked_at) is not int or update.message_date <= current.linked_at
+        current is None or not current.incarnation_id or not current.link_id or current.link_id != link_id
+        or type(current.linked_at) is not int or message_date <= current.linked_at
     ):
         raise AdmissionDenied(403, "Telegram update does not match a current private link")
     return current
 
 
-def telegram_turn_key(update: TelegramInbound) -> tuple[str, str]:
-    delivery_id = f"telegram-{update.bot_id}-{update.update_id}"
+def current_private_text_binding(
+    update: TelegramInbound, *, bot_id: int, bindings: TelegramBindingLookup, now: int,
+) -> TelegramBinding:
+    require_telegram_inbound(update)
+    if update.bot_id != bot_id or update.kind != "text":
+        raise AdmissionDenied(403, "Telegram update is not eligible for text delivery")
+    if update.chat_id != update.sender_id or update.thread_id is not None:
+        raise AdmissionDenied(403, "Only verified private Telegram links can start text turns")
+    current = current_private_delivery_route(
+        chat_id=update.chat_id, message_date=update.message_date,
+        link_id=update.binding.link_id, bindings=bindings, now=now,
+    )
+    if current != update.binding:
+        raise AdmissionDenied(403, "Telegram update does not match a current private link")
+    return current
+
+
+def telegram_durable_turn_key(bot_id: int, update_id: int, link_id: str) -> tuple[str, str]:
+    delivery_id = f"telegram-{bot_id}-{update_id}"
     # Keep the durable identity stable across relinks while refusing to read
     # the prior generation of a link, even if the host clock moves backwards.
     return (
-        f"{delivery_id}-{update.binding.link_id}",
+        f"{delivery_id}-{link_id}",
         uuid.uuid5(uuid.NAMESPACE_URL, "mnerys:telegram:" + delivery_id).hex,
     )
+
+
+def telegram_turn_key(update: TelegramInbound) -> tuple[str, str]:
+    return telegram_durable_turn_key(update.bot_id, update.update_id, update.binding.link_id)
 
 
 def start_linked_telegram_text(
@@ -73,4 +92,5 @@ def start_linked_telegram_text(
     return start_admitted_text_turn(
         services, admission, session, update.content, mode="chat",
         idempotency_key=key, replay_turn_id=turn_id,
+        project_new=project_telegram_reply_target(update, turn_id),
     )

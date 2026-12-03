@@ -899,10 +899,14 @@ continued over the CLI API in an isolated SQLite fixture. No callback
 authority or private profile documents are granted. The native Bot API
 adapter sends only committed final text, and stores durable message
 receipts per part. A lost acknowledgement stays unknown instead of
-triggering a blind resend. Round-trip delivery, duplicates and restart
-were verified with a synthetic Bot API transport and real SQLite, not a
-live bot. Progress edits, approvals, group links, webhook registration,
-browser onboarding and live acceptance remain open. The active-turn
+triggering a blind resend. The verified reply route commits with the
+turn itself and can be restored without storing the incoming prompt,
+update payload, bot token, or raw API response. Round-trip delivery,
+duplicates and restart were verified with a synthetic Bot API transport
+and real SQLite, not a live bot. A transport runner, progress edits,
+approvals, group links, browser onboarding and live acceptance
+remain open. Keep turn and reply receipts at least as long as the
+24-hour Telegram update window. The active-turn
 guard is in-process; a multi-worker deployment needs a shared session
 writer fence before enabling this connector.
 

@@ -23,6 +23,7 @@ from src.telegram_ingress import (
     TelegramBinding, TelegramIngressDenied, accept_telegram_update, read_telegram_pairing_claim,
 )
 from src.telegram_reply_delivery import SqlTelegramReplyDelivery, TelegramReplyResult, deliver_completed_telegram_reply
+from src.telegram_reply_target import SqlTelegramReplyTargets
 from src.turn_service import TurnService
 from test_mnerys_gateway_text_sqlite_integration import isolated_legacy_session_database
 
@@ -125,8 +126,9 @@ async def test_telegram_and_cli_share_saved_history_and_duplicate_does_not_inter
             return 200, json.dumps({"ok": True, "result": {"chat": {"id": ACTOR}, "message_id": 8}}).encode()
 
         reply = deliver_completed_telegram_reply(
-            accepted, api=TelegramBotApi(f"{BOT}:synthetic", transport=fake_telegram_post),
-            bindings=links, records=records, receipts=SqlTelegramReplyDelivery(factory), now=WHEN + 1,
+            first["turn_id"], api=TelegramBotApi(f"{BOT}:synthetic", transport=fake_telegram_post),
+            bindings=SqlTelegramEnrollment(factory, BOT), records=records,
+            targets=SqlTelegramReplyTargets(factory), receipts=SqlTelegramReplyDelivery(factory), now=WHEN + 1,
         )
         assert reply == TelegramReplyResult("sent", 1)
         assert [item["text"] for item in posted] == ["Shared Telegram answer"]

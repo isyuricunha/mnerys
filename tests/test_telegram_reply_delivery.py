@@ -5,13 +5,14 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from core.database import Base, GatewayApproval, GatewayTurn, GatewayTurnEvent, TelegramReplyDelivery
+from core.database import Base, GatewayApproval, GatewayTurn, GatewayTurnEvent, TelegramReplyDelivery, TelegramReplyTarget
 from src.gateway_admission import AdmissionDenied
 from src.gateway_turn_records import SqlTurnRecords
 from src.telegram_bot_api import TelegramBotApi
 from src.telegram_gateway import telegram_turn_key
 from src.telegram_ingress import TelegramBinding, accept_telegram_update
 from src.telegram_reply_delivery import SqlTelegramReplyDelivery, TelegramReplyResult, deliver_completed_telegram_reply
+from src.telegram_reply_target import SqlTelegramReplyTargets, project_telegram_reply_target
 
 
 CHAT = 1213
@@ -24,7 +25,8 @@ NOW = 100_000
 def transport(tmp_path):
     engine = create_engine("sqlite:///" + str(tmp_path / "delivery.sqlite"))
     Base.metadata.create_all(engine, tables=[
-        GatewayTurn.__table__, GatewayTurnEvent.__table__, GatewayApproval.__table__, TelegramReplyDelivery.__table__,
+        GatewayTurn.__table__, GatewayTurnEvent.__table__, GatewayApproval.__table__,
+        TelegramReplyDelivery.__table__, TelegramReplyTarget.__table__,
     ])
     factory = sessionmaker(bind=engine)
     try:
@@ -45,7 +47,10 @@ def _update(*, generation="a" * 32):
 
 def _record(records, update, text, *, status="completed"):
     idem, turn = telegram_turn_key(update)
-    records.open_turn(owner="alice", session_id="chat", incarnation_id="epoch", turn_id=turn, idempotency_key=idem)
+    records.open_turn(
+        owner="alice", session_id="chat", incarnation_id="epoch", turn_id=turn, idempotency_key=idem,
+        project_new=project_telegram_reply_target(update, turn),
+    )
     records.append_event(turn_id=turn, owner="alice", sequence=1, kind="tool.result",
                          payload={"text": "Do not forward tool details"})
     records.append_event(turn_id=turn, owner="alice", sequence=2, kind="message.delta",
@@ -75,8 +80,10 @@ def test_only_committed_final_text_is_sent_and_restart_does_not_repeat_it(transp
 
     api = TelegramBotApi(f"{BOT}:synthetic", transport=post)
     for _ in range(2):
-        result = deliver_completed_telegram_reply(update, api=api, bindings=bindings, records=records,
-                                                 receipts=SqlTelegramReplyDelivery(factory), now=NOW)
+        result = deliver_completed_telegram_reply(
+            turn, api=api, bindings=bindings, records=records, targets=SqlTelegramReplyTargets(factory),
+            receipts=SqlTelegramReplyDelivery(factory), now=NOW,
+        )
         assert result == TelegramReplyResult("sent", 2)
 
     assert len(sent) == 2 and "".join(item["text"] for item in sent) == text
@@ -85,10 +92,12 @@ def test_only_committed_final_text_is_sent_and_restart_does_not_repeat_it(transp
     with factory() as db:
         row = db.get(TelegramReplyDelivery, (BOT, turn, 0))
         assert row.chat_id == CHAT and row.sent_message_id == 56 and row.status == "sent"
-    replacement, rebound = _update(generation="b" * 32)
-    with pytest.raises(AdmissionDenied, match="current Telegram session"):
-        deliver_completed_telegram_reply(replacement, api=api, bindings=rebound, records=records,
-                                         receipts=SqlTelegramReplyDelivery(factory), now=NOW)
+    _replacement, rebound = _update(generation="b" * 32)
+    with pytest.raises(AdmissionDenied, match="current private link"):
+        deliver_completed_telegram_reply(
+            turn, api=api, bindings=rebound, records=records, targets=SqlTelegramReplyTargets(factory),
+            receipts=SqlTelegramReplyDelivery(factory), now=NOW,
+        )
     assert len(sent) == 2
 
 
@@ -104,8 +113,10 @@ def test_timeout_is_unknown_and_never_retried_after_restart(transport):
 
     api = TelegramBotApi(f"{BOT}:synthetic", transport=post)
     for _ in range(2):
-        result = deliver_completed_telegram_reply(update, api=api, bindings=bindings, records=records,
-                                                  receipts=SqlTelegramReplyDelivery(factory), now=NOW)
+        result = deliver_completed_telegram_reply(
+            turn, api=api, bindings=bindings, records=records, targets=SqlTelegramReplyTargets(factory),
+            receipts=SqlTelegramReplyDelivery(factory), now=NOW,
+        )
         assert result == TelegramReplyResult("unknown")
     assert len(calls) == 1
     with factory() as db:
@@ -120,15 +131,18 @@ def test_no_transcript_delivery_before_completion_or_after_revocation(transport)
     api = TelegramBotApi(f"{BOT}:synthetic", transport=lambda *_: pytest.fail("Must not send"))
 
     assert deliver_completed_telegram_reply(
-        update, api=api, bindings=bindings, records=records, receipts=SqlTelegramReplyDelivery(factory), now=NOW,
+        turn, api=api, bindings=bindings, records=records, targets=SqlTelegramReplyTargets(factory),
+        receipts=SqlTelegramReplyDelivery(factory), now=NOW,
     ) == TelegramReplyResult("pending")
     records.finalize_turn(turn_id=turn, owner="alice", status="awaiting_approval")
     assert deliver_completed_telegram_reply(
-        update, api=api, bindings=bindings, records=records, receipts=SqlTelegramReplyDelivery(factory), now=NOW,
+        turn, api=api, bindings=bindings, records=records, targets=SqlTelegramReplyTargets(factory),
+        receipts=SqlTelegramReplyDelivery(factory), now=NOW,
     ) == TelegramReplyResult("not_deliverable")
     with pytest.raises(AdmissionDenied, match="current private link"):
         deliver_completed_telegram_reply(
-            update, api=api, bindings={}, records=records, receipts=SqlTelegramReplyDelivery(factory), now=NOW,
+            turn, api=api, bindings={}, records=records, targets=SqlTelegramReplyTargets(factory),
+            receipts=SqlTelegramReplyDelivery(factory), now=NOW,
         )
 
 
@@ -140,5 +154,34 @@ def test_reserved_before_process_loss_is_not_permitted_a_second_attempt(transpor
     assert state.reserve((BOT, turn, 0), update.binding.link_id, CHAT) is None
     api = TelegramBotApi(f"{BOT}:synthetic", transport=lambda *_: pytest.fail("Attempt already reserved"))
     assert deliver_completed_telegram_reply(
-        update, api=api, bindings=bindings, records=records, receipts=SqlTelegramReplyDelivery(factory), now=NOW,
+        turn, api=api, bindings=bindings, records=records, targets=SqlTelegramReplyTargets(factory),
+        receipts=SqlTelegramReplyDelivery(factory), now=NOW,
     ) == TelegramReplyResult("unknown")
+
+
+def test_turn_and_reply_target_are_atomic_and_no_raw_message_is_saved(transport):
+    factory, records = transport
+    update, _ = _update()
+    idem, turn = telegram_turn_key(update)
+    project = project_telegram_reply_target(update, turn)
+
+    def rolled_back_projection(db):
+        project(db)
+        db.flush()
+        raise RuntimeError("Synthetic failure before committing")
+
+    with pytest.raises(RuntimeError, match="Synthetic failure"):
+        records.open_turn(
+            owner="alice", session_id="chat", incarnation_id="epoch", turn_id=turn, idempotency_key=idem,
+            project_new=rolled_back_projection,
+        )
+    targets = SqlTelegramReplyTargets(factory)
+    assert targets.get(turn) is None
+    assert records.read_turn(turn_id=turn, owner="alice") is None
+
+    _record(records, update, "Final response illustration")
+    restored = SqlTelegramReplyTargets(factory).get(turn)
+    assert restored.turn_id == turn and restored.chat_id == CHAT
+    assert restored.link_id == update.binding.link_id
+    assert set(vars(restored)) == {"turn_id", "bot_id", "update_id", "chat_id", "message_date", "link_id"}
+    assert update.content not in repr(restored)

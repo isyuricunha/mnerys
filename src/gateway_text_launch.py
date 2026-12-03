@@ -1,7 +1,7 @@
 """Transport-neutral startup for an admitted detached Gateway text turn."""
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 import logging
 from typing import Any
 import uuid
@@ -58,6 +58,7 @@ def start_admitted_text_turn(
     mode: str = "chat", idempotency_key: str | None = None,
     profile_context: AdmittedProfileContext | None = None,
     replay_turn_id: str | None = None,
+    project_new: Callable[[Any], None] | None = None,
 ) -> dict:
     """Reserve one canonical record, then start the existing typed composer.
 
@@ -80,6 +81,7 @@ def start_admitted_text_turn(
         uuid.uuid5(uuid.NAMESPACE_URL, f"mnerys:turn:{owner}:{idempotency_key}").hex
         if records is not None and idempotency_key is not None else uuid.uuid4().hex
     )
+
     def existing_turn() -> dict | None:
         previous = records.read_turn(turn_id=turn_id, owner=owner)
         if previous is None:
@@ -108,6 +110,7 @@ def start_admitted_text_turn(
             records.open_turn(
                 owner=owner, session_id=session_id, incarnation_id=incarnation_id,
                 turn_id=turn_id, idempotency_key=idempotency_key, reject_existing=True,
+                **({"project_new": project_new} if project_new is not None else {}),
             )
         except TurnAlreadyAdmitted:
             if replay_turn_id is None:

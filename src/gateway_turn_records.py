@@ -71,11 +71,14 @@ class SqlTurnRecords:
         policy_version: str | None = None,
         cancellation_token: str | None = None,
         reject_existing: bool = False,
+        project_new: Callable[[Any], None] | None = None,
     ) -> str:
         """Create one turn record, or return the matching existing one.
 
         An idempotency-key retry with the same turn ID reuses the stored
-        record; the same key with a different turn ID is a conflict.
+        record; the same key with a different turn ID is a conflict. An
+        internal transport can project routing metadata into the same SQL
+        transaction. Its projection must not perform external work.
         """
         self._require_id(owner, session_id, turn_id)
         if idempotency_key is not None:
@@ -108,6 +111,9 @@ class SqlTurnRecords:
             db.add(row)
             from sqlalchemy.exc import IntegrityError
             try:
+                if project_new is not None:
+                    db.flush()
+                    project_new(db)
                 db.commit()
             except IntegrityError as exc:
                 db.rollback()
