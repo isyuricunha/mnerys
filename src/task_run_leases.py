@@ -4,13 +4,14 @@ The lease is not permission to execute again. An expired running receipt
 has an unknown outcome and must never be retried as the same occurrence.
 """
 
+import asyncio
 import logging
 from datetime import datetime, timedelta
 
 from sqlalchemy import BigInteger, cast, extract, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
-from src.database_schema import ScheduledTask, TaskRun, TaskRunLease
+from src.database_schema import ScheduledTask, TaskRun, TaskRunControl, TaskRunLease
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +34,59 @@ def add_lease(db, run_id: str, holder: str, scheduled_for: datetime | None) -> N
         run_id=run_id, holder=holder, scheduled_for=scheduled_for,
         expires_epoch=db_epoch(db) + LEASE_SECONDS,
     ))
+
+
+def add_control(db, run_id: str, holder: str) -> None:
+    """Old workers have no control row and cannot accept remote stops."""
+    db.add(TaskRunControl(run_id=run_id, holder=holder))
+
+
+async def wait_heartbeat(delay: float) -> None:
+    await asyncio.sleep(delay)
+
+
+def pending_stop(run_id, holder):
+    return select(TaskRunControl.run_id).where(
+        TaskRunControl.run_id == run_id, TaskRunControl.holder == holder,
+        TaskRunControl.stop_requested_epoch.isnot(None),
+    ).exists()
+
+
+def live_pending_stop(db, run_id):
+    """Display only whether a live worker has an exact pending request."""
+    return select(TaskRunControl.run_id).join(
+        TaskRunLease,
+        (TaskRunLease.run_id == TaskRunControl.run_id) & (TaskRunLease.holder == TaskRunControl.holder),
+    ).where(
+        TaskRunControl.run_id == run_id, TaskRunControl.stop_requested_epoch.isnot(None),
+        TaskRunLease.expires_epoch > db_epoch(db),
+    ).correlate(TaskRun).exists()
+
+
+def request_stop(session_factory, task_id: str, run_id: str, *, owner: str) -> bool:
+    """Record intent only for the exact still-live browser-owned receipt."""
+    if not owner:
+        return False
+    try:
+        with session_factory.begin() as db:
+            admitted = select(TaskRunLease.run_id).join(
+                TaskRun, TaskRun.id == TaskRunLease.run_id,
+            ).join(ScheduledTask, ScheduledTask.id == TaskRun.task_id).where(
+                TaskRunLease.run_id == TaskRunControl.run_id, TaskRunLease.holder == TaskRunControl.holder,
+                TaskRunLease.expires_epoch > db_epoch(db), TaskRun.id == run_id, TaskRun.task_id == task_id,
+                TaskRun.status.in_(ACTIVE_STATUSES), ScheduledTask.owner == owner,
+            ).exists()
+            accepted = db.query(TaskRunControl).filter(
+                TaskRunControl.run_id == run_id, admitted,
+            ).update({
+                TaskRunControl.stop_requested_epoch: func.coalesce(
+                    TaskRunControl.stop_requested_epoch, db_epoch(db),
+                ),
+            }, synchronize_session=False)
+        return accepted == 1
+    except SQLAlchemyError as exc:
+        logger.warning("Scheduled receipt stop request unavailable (%s)", type(exc).__name__)
+        return False
 
 
 def tracked_runs():
@@ -70,15 +124,21 @@ def fence(db, run_id: str, holder: str, *, statuses=ACTIVE_STATUSES) -> bool:
     return count == 1
 
 
-def renew(session_factory, run_id: str, holder: str) -> bool | None:
+def lease_tick(session_factory, run_id: str, holder: str) -> tuple[bool | None, bool]:
     try:
         with session_factory() as db:
             renewed = fence(db, run_id, holder)
+            requested = renewed and db.query(pending_stop(run_id, holder)).scalar() is True
             db.commit()
-            return renewed
+            return renewed, requested
     except SQLAlchemyError as exc:
         logger.warning("Scheduled receipt lease renewal unavailable (%s)", type(exc).__name__)
-        return None
+        return None, False
+
+
+def renew(session_factory, run_id: str, holder: str) -> bool | None:
+    renewed, _ = lease_tick(session_factory, run_id, holder)
+    return renewed
 
 
 def drop_terminal_lease(session_factory, run_id: str, holder: str) -> None:
@@ -89,6 +149,9 @@ def drop_terminal_lease(session_factory, run_id: str, holder: str) -> None:
             ).exists()
             db.query(TaskRunLease).filter(
                 TaskRunLease.run_id == run_id, TaskRunLease.holder == holder, ~active,
+            ).delete(synchronize_session=False)
+            db.query(TaskRunControl).filter(
+                TaskRunControl.run_id == run_id, TaskRunControl.holder == holder, ~active,
             ).delete(synchronize_session=False)
             db.commit()
     except SQLAlchemyError as exc:
@@ -105,6 +168,12 @@ def prune_terminal_leases(db) -> None:
     )
     if expired.with_entities(TaskRunLease.run_id).first() is not None:
         expired.delete(synchronize_session=False)
+    has_lease = select(TaskRunLease.run_id).where(
+        TaskRunLease.run_id == TaskRunControl.run_id, TaskRunLease.holder == TaskRunControl.holder,
+    ).exists()
+    orphaned_controls = db.query(TaskRunControl).filter(~has_lease)
+    if orphaned_controls.with_entities(TaskRunControl.run_id).first() is not None:
+        orphaned_controls.delete(synchronize_session=False)
 
 
 def recover(session_factory, utcnow, *, include_legacy: bool = False) -> bool:
@@ -134,6 +203,9 @@ def recover(session_factory, utcnow, *, include_legacy: bool = False) -> bool:
                     if deleted != 1:
                         db.rollback()
                         continue
+                    db.query(TaskRunControl).filter(
+                        TaskRunControl.run_id == run_id, TaskRunControl.holder == holder,
+                    ).delete(synchronize_session=False)
                 else:
                     lease_exists = select(TaskRunLease.run_id).where(TaskRunLease.run_id == run_id).exists()
                     receipt = receipt.filter(~lease_exists)

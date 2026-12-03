@@ -37,10 +37,10 @@ try {
     assert.equal(request.method(), 'POST');
     assert.equal(url.searchParams.get('run_id'), runId);
     writes.push(url.pathname);
-    return route.fulfill({ json: {
+    return route.fulfill({ status: writes.length === 2 ? 202 : 200, json: {
       ok: true, task_id: 'orchard',
       run_id: writes.length === 1 ? 'unrelated-receipt' : runId,
-      status: 'aborted',
+      status: writes.length === 2 ? 'stop_requested' : 'aborted',
     } });
   });
   await page.goto(endpoint + '/tasks', { waitUntil: 'domcontentloaded' });
@@ -52,15 +52,18 @@ try {
   await page.getByText('The server did not confirm stopping this run', { exact: true }).waitFor();
   assert.equal(await page.getByText('Task run stopped', { exact: true }).count(), 0);
   await stop.click();
+  await page.getByText('Stop requested; waiting for the worker.', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Task run stopped', { exact: true }).count(), 0);
+  await stop.click();
   await page.getByText('Task run stopped', { exact: true }).waitFor();
-  assert.equal(writes.length, 2);
+  assert.equal(writes.length, 3);
 } finally {
   await browser.close();
 }
 """
 
 
-def test_web_rejects_a_stop_receipt_from_another_run(live_env, tmp_path):
+def test_web_distinguishes_mismatched_pending_and_confirmed_stops(live_env, tmp_path):
     node = shutil.which("node")
     if node is None or not (REPO / "node_modules/playwright").is_dir():
         pytest.skip("Chromium harness is not installed")

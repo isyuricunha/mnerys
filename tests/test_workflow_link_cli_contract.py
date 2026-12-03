@@ -93,3 +93,25 @@ def test_workflow_status_filter_requires_server_confirmation(payload, valid):
         else:
             with pytest.raises(MnerysCliError, match="invalid workflow view"):
                 gateway.workflow_view("list", status_filter="paused", limit=1)
+
+
+@pytest.mark.parametrize("state, pending, valid", (
+    ("queued", True, True), ("running", True, True), ("aborted", True, False),
+    ("queued", False, False), ("queued", "true", False), ("queued", 1, False),
+))
+def test_workflow_history_cli_requires_a_valid_pending_receipt(state, pending, valid):
+    from mnerys_cli.errors import MnerysCliError
+
+    def respond(_request):
+        return httpx.Response(200, json={
+            "runs": [{"id": "run-1", "status": state, "stop_requested": pending}],
+            "has_more": False, "workflow_id": "garden",
+        })
+
+    with GatewayClient("https://fixture.invalid", "fixture", transport=httpx.MockTransport(respond)) as gateway:
+        if valid:
+            result = gateway.workflow_view("runs", workflow_id="garden", limit=1)
+            assert result["runs"][0]["stop_requested"] is True
+        else:
+            with pytest.raises(MnerysCliError, match="invalid workflow view"):
+                gateway.workflow_view("runs", workflow_id="garden", limit=1)

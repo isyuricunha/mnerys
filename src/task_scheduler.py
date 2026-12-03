@@ -970,6 +970,7 @@ class TaskScheduler:
                 ))
                 _q_db.flush()
                 task_run_leases.add_lease(_q_db, run_id, holder, scheduled_for)
+                task_run_leases.add_control(_q_db, run_id, holder)
                 _q_db.commit()
                 queued = True
         except IntegrityError:
@@ -994,8 +995,12 @@ class TaskScheduler:
 
         async def keep_lease():
             while True:
-                await asyncio.sleep(task_run_leases.HEARTBEAT_SECONDS)
-                renewed = await asyncio.to_thread(task_run_leases.renew, SessionLocal, run_id, holder)
+                await task_run_leases.wait_heartbeat(task_run_leases.HEARTBEAT_SECONDS)
+                renewed, requested = await asyncio.to_thread(task_run_leases.lease_tick, SessionLocal, run_id, holder)
+                if requested:
+                    if current is not None and not current.done() and not current.cancelling():
+                        current.cancel()
+                    return
                 if renewed is False:
                     return
 
@@ -1098,6 +1103,12 @@ class TaskScheduler:
                 return True
             with db.no_autoflush:
                 return db.query(task_run_leases.lease_live(db, run_id, lease_holder)).scalar() is True
+
+        def stop_is_requested() -> bool:
+            if lease_holder is None:
+                return False
+            with db.no_autoflush:
+                return db.query(task_run_leases.pending_stop(run_id, lease_holder)).scalar() is True
 
         def own_final_update() -> bool:
             # Hold only a short DB fence, never across a callback or network IO.
@@ -1234,10 +1245,15 @@ class TaskScheduler:
             current_task_exists = db.query(ScheduledTask.id).filter(
                 *task_fence, ScheduledTask.updated_at == task.updated_at,
             ).exists()
+            if lease_holder is not None:
+                current_task_exists = current_task_exists & ~task_run_leases.pending_stop(run_id, lease_holder)
             claimed = queued_run().filter(current_task_exists).update({
                 TaskRun.status: "running", TaskRun.started_at: _utcnow(), TaskRun.result: "Starting…",
             }, synchronize_session=False)
             if claimed != 1:
+                if stop_is_requested():
+                    db.rollback()
+                    raise asyncio.CancelledError()
                 stop_changed(queued_scope[0], "Task changed before launch")
                 return
             db.commit()
@@ -1292,6 +1308,8 @@ class TaskScheduler:
                 if not still_owned():
                     db.rollback()
                     return
+                if stop_is_requested():
+                    raise asyncio.CancelledError()
                 success = True
                 if task_type == "action":
                     result, success = await self._execute_action(task, run_id=run_id)
@@ -1303,6 +1321,8 @@ class TaskScheduler:
                 if not still_owned():
                     db.rollback()
                     return
+                if stop_is_requested():
+                    raise asyncio.CancelledError()
                 completed_model = getattr(self, "_last_run_model", None)
                 if success:
                     await self._deliver_task_result(task, result, db, model=completed_model)

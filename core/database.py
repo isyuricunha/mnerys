@@ -46,6 +46,7 @@ from src.database_schema import (
     EditorDraft as EditorDraft,
     TaskRun as TaskRun,
     TaskRunLease as TaskRunLease,
+    TaskRunControl as TaskRunControl,
     NotificationLog as NotificationLog,
     Memory as Memory,
     Note as Note,

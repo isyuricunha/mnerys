@@ -652,6 +652,12 @@ class GatewayClient:
                 raise ValueError
             if key == "runs" and "workflow_id" in payload and payload["workflow_id"] != workflow_id:
                 raise ValueError
+            if key == "runs" and any(
+                "stop_requested" in row and (
+                    row["stop_requested"] is not True or row.get("status") not in ("queued", "running")
+                ) for row in rows
+            ):
+                raise ValueError
             schedule = None
             if key == "runs" and "schedule_state" in payload:
                 # Older servers may omit this summary. A supplied status
@@ -677,6 +683,10 @@ class GatewayClient:
         }[key]
         result = {key: [{name: row.get(name) for name in columns} for row in rows],
                   "has_more": payload["has_more"]}
+        if key == "runs":
+            for summary, row in zip(result[key], rows):
+                if row.get("stop_requested") is True:
+                    summary["stop_requested"] = True
         if key == "runs" and "workflow_id" in payload:
             result["workflow_id"] = payload["workflow_id"]
         if schedule is not None:

@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'mnerys-v27-onboarding-model-catalog';
+const CACHE_NAME = 'mnerys-v28-worker-stop-receipt';
 const OWNED_CACHE = /^mnerys-v[0-9]+-[a-z0-9-]+$/;
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
@@ -176,7 +176,7 @@ const PRECACHE = [
   '/static/js/features/notes/application/workflows.js',
   '/static/js/features/notes/infrastructure/http.js',
   '/static/js/features/notes/infrastructure/storage.js',
-  '/static/js/tasks.js?v=20261203taskstop1',
+  '/static/js/tasks.js?v=20261203workerstop1',
   '/static/js/calendar.js?v=20260914emailsource11',
   '/static/js/calendar/utils.js',
   '/static/js/calendar/reminders.js',

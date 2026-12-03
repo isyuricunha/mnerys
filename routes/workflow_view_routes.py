@@ -59,7 +59,9 @@ def workflow_run_history(
     rows = [
         '<li class="turn-id"><strong>' + escape(row["status"] or "unavailable")
         + '</strong> · <code>' + escape(row["id"]) + '</code><br>Started '
-        + _time(row["started_at"]) + ' · Finished ' + _time(row["finished_at"]) + '</li>'
+        + _time(row["started_at"]) + ' · Finished ' + _time(row["finished_at"])
+        + ('<br>Stop requested; waiting for the worker.' if row.get("stop_requested") is True else '')
+        + '</li>'
         for row in view["runs"]
     ]
     schedule = view["schedule_state"]

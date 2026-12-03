@@ -188,9 +188,12 @@ async function _stopTask(id, runId) {
     throw new Error(msg);
   }
   const result = await res.json();
-  if (result?.ok !== true || result.task_id !== id || result.run_id !== runId || result.status !== 'aborted') {
+  const confirmed = res.status === 200 && result?.status === 'aborted';
+  const pending = res.status === 202 && result?.status === 'stop_requested';
+  if (result?.ok !== true || result.task_id !== id || result.run_id !== runId || !(confirmed || pending)) {
     throw new Error('The server did not confirm stopping this run');
   }
+  return confirmed;
 }
 
 async function _fetchRuns(taskId, limit = 10) {
@@ -2550,8 +2553,11 @@ function _wireActivityRows(list) {
       const button = e.currentTarget;
       button.disabled = true;
       try {
-        await _stopTask(entry.taskId, entry.runId);
-        uiModule.showToast('Task run stopped');
+        if (await _stopTask(entry.taskId, entry.runId)) {
+          uiModule.showToast('Task run stopped');
+        } else {
+          uiModule.showToast('Stop requested; waiting for the worker.', { persist: false });
+        }
         _renderActivityView();
       } catch (err) {
         uiModule.showError(err.message || 'Failed to stop task');

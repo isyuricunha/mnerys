@@ -1,5 +1,6 @@
 """CRUD routes for scheduled tasks."""
 
+import asyncio
 import json
 import logging
 import secrets
@@ -12,11 +13,13 @@ from pydantic import BaseModel
 
 from core.database import SessionLocal, ScheduledTask, TaskRun, NotificationLog
 from core.constants import internal_api_base
-from src.auth_helpers import get_current_user
+from src.auth_helpers import get_current_user, is_delegated_credential
+from src.agent_runtime.authority import is_internal_tool_request
 from src.constants import DATA_DIR, EMAIL_URGENCY_CACHE_DIR
 from src.gateway_reminders import REMINDER_KIND, active_account_epoch, legacy_task_scope
 from src.gateway_workflow_views import read_notification_history
 from src.endpoint_resolver import resolve_owner_registered_endpoint_url
+from src.task_run_leases import request_stop
 from src.task_action_policy import (
     ADMIN_ONLY_TASK_ACTIONS,
     is_admin_only_task_action,
@@ -39,7 +42,7 @@ def _parse_scheduled_instant(value: str) -> datetime:
 
 
 def _seal_request_task_authority(request, prompt, task_type, action, owner):
-    from src.agent_runtime.authority import MISSING_AUTHORITY, is_internal_tool_request, seal_task_authority
+    from src.agent_runtime.authority import MISSING_AUTHORITY, seal_task_authority
     # A tool HTTP call starts another ASGI context. Its model-produced body is
     # not a fresh user request, even though the internal token authenticates it.
     parent = None if is_internal_tool_request(request) else MISSING_AUTHORITY
@@ -957,7 +960,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
 
     @router.post("/{task_id}/stop")
     async def stop_task_now(
-        request: Request, task_id: str,
+        request: Request, response: Response, task_id: str,
         run_id: str | None = Query(None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"),
     ):
         user = _owner(request)
@@ -971,9 +974,18 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         finally:
             db.close()
         if run_id is not None:
-            if not await task_scheduler.stop_task_run(task_id, run_id):
-                raise HTTPException(409, "This run could not be confirmed stopped on this worker")
-            return {"ok": True, "task_id": task_id, "run_id": run_id, "status": "aborted"}
+            if is_delegated_credential(request) or is_internal_tool_request(request):
+                raise HTTPException(403, "An interactive owner must stop this run")
+            if await task_scheduler.stop_task_run(task_id, run_id):
+                return {"ok": True, "task_id": task_id, "run_id": run_id, "status": "aborted"}
+            base = request.base_url
+            expected_origin = f"{base.scheme}://{base.netloc}"
+            if (user and request.headers.get("origin") == expected_origin
+                    and request.headers.get("sec-fetch-site") in (None, "same-origin")):
+                if await asyncio.to_thread(request_stop, SessionLocal, task_id, run_id, owner=user):
+                    response.status_code = 202
+                    return {"ok": True, "task_id": task_id, "run_id": run_id, "status": "stop_requested"}
+            raise HTTPException(409, "This run could not be confirmed stopped on this worker")
         stopped = await task_scheduler.stop_task(task_id)
         if not stopped:
             raise HTTPException(404, "No running task could be stopped on this worker")

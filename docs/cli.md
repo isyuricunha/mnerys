@@ -411,7 +411,12 @@ does not overlook a match that falls outside the unfiltered result or
 assume an older server honored the filter.
 
 The normal run output labels both start and finish times, matching the saved
-Web history. The notification command returns the same ordered receipt
+Web history, including a pending stop while the worker still owns the run.
+A pending request is not confirmation that the run stopped. A stop targets
+one run, not the overall schedule. General workflow
+stop is available to a signed-in Web owner only; the paired CLI's workflow
+history grant does not authorize cancellation. The notification command
+returns the same ordered receipt
 summaries as the authorized Web log, but omits notification bodies. These
 reads do not consume pending Web notices or retry an action.
 

@@ -12,6 +12,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from core.database import ScheduledTask, TaskRun
+from src import task_run_leases
 from tests.test_mcp_native_live import _native_app
 from tests.test_mnerys_cli_live_gateway import REPO, live_env
 
@@ -195,9 +196,35 @@ def test_installed_cli_opens_exact_read_only_workflow_run_history(live_env, tmp_
                     },
                 )
                 assert result.returncode == 0, result.stdout + result.stderr
+            # A separate holder is deliberately paused: the real Web Gateway
+            # must expose request acceptance, not invent confirmed cancellation.
+            with factory.begin() as db:
+                db.add(TaskRun(id="pending-run", task_id="orchard", started_at=instant + timedelta(seconds=1),
+                               status="queued"))
+                db.flush()
+                task_run_leases.add_lease(db, "pending-run", "isolated-standby", None)
+                task_run_leases.add_control(db, "pending-run", "isolated-standby")
+            headers = {"Origin": endpoint, "Sec-Fetch-Site": "same-origin"}
+            path = "/api/tasks/orchard/stop"
+            args = {"run_id": "pending-run"}
+            with httpx.Client(base_url=endpoint, trust_env=False, timeout=5) as paired:
+                assert paired.post(path, params=args, headers=headers | {
+                    "Authorization": f"Bearer {token}",
+                }).status_code in (302, 303, 401, 403)
+            requested = web.post(path, params=args, headers=headers)
+            assert requested.status_code == 202
+            assert requested.json() == {
+                "ok": True, "task_id": "orchard", "run_id": "pending-run", "status": "stop_requested",
+            }
+            assert "Stop requested; waiting for the worker." in web.get(url).text
+            pair = json.loads(cli("workflows", "runs", "orchard", "--json"))["runs"]
+            assert [(row["id"], row["status"], row.get("stop_requested")) for row in pair] == [
+                ("pending-run", "queued", True), ("orchard-run", "success", None),
+            ]
+            assert "Stop requested; waiting for the worker." in cli("workflows", "runs", "orchard")
             with factory() as db:
                 fixture_ids = ("orchard", "seedlings", "recipes")
-                assert db.query(TaskRun).filter(TaskRun.task_id.in_(fixture_ids)).count() == 2
+                assert db.query(TaskRun).filter(TaskRun.task_id.in_(fixture_ids)).count() == 3
                 states = dict(db.query(ScheduledTask.id, ScheduledTask.status).filter(
                     ScheduledTask.id.in_(fixture_ids),
                 ).all())

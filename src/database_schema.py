@@ -904,6 +904,16 @@ class TaskRunLease(Base):
     scheduled_for = Column(DateTime, nullable=True)
 
 
+class TaskRunControl(Base):
+    """Private opt-in control inbox for a live, exactly owned scheduler run."""
+
+    __tablename__ = "task_run_controls"
+
+    run_id = Column(String, ForeignKey("task_runs.id", ondelete="CASCADE"), primary_key=True)
+    holder = Column(String, nullable=False)
+    stop_requested_epoch = Column(BigInteger, nullable=True)
+
+
 class NotificationLog(Base):
     """Persisted task notifications, including completion and error text."""
     __tablename__ = "notification_logs"

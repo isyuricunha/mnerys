@@ -6,6 +6,7 @@ from sqlalchemy import func
 
 from core.database import NotificationLog, ScheduledTask, TaskRun
 from src.gateway_reminders import legacy_task_scope, visible_notification_scope
+from src.task_run_leases import ACTIVE_STATUSES, live_pending_stop
 
 
 def _timestamp(value):
@@ -50,6 +51,7 @@ class GatewayWorkflowViews:
             rows = db.query(
                 ScheduledTask.status, ScheduledTask.next_run, TaskRun.id,
                 TaskRun.started_at, TaskRun.finished_at, TaskRun.status,
+                live_pending_stop(db, TaskRun.id),
             ).select_from(ScheduledTask).outerjoin(TaskRun, TaskRun.task_id == ScheduledTask.id).filter(
                 ScheduledTask.owner == owner, ScheduledTask.id == workflow_id, legacy_task_scope(),
             ).order_by(TaskRun.started_at.desc(), TaskRun.id.asc()).limit(limit + 1).all()
@@ -61,8 +63,9 @@ class GatewayWorkflowViews:
             "schedule_state": {"status": status, "next_run": _timestamp(next_run) if status == "active" else None},
             "runs": [
                 {"id": identifier, "status": run_status, "started_at": _timestamp(started_at),
-                 "finished_at": _timestamp(finished_at)}
-                for _, _, identifier, started_at, finished_at, run_status in rows[:limit]
+                 "finished_at": _timestamp(finished_at),
+                 **({"stop_requested": True} if pending and run_status in ACTIVE_STATUSES else {})}
+                for _, _, identifier, started_at, finished_at, run_status, pending in rows[:limit]
                 if identifier is not None
             ],
             "has_more": len(rows) > limit,

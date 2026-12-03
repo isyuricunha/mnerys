@@ -1082,10 +1082,15 @@ stored together; the worker renews that ownership using the database
 clock. An abandoned queued run never started and can be rescheduled.
 An abandoned running occurrence has an unknown outcome: the receipt
 becomes aborted, and an unchanged automatic schedule is paused for
-review rather than silently firing again. This does not resume
-arbitrary effects, cancel a remote worker, or undo work that already
-began. Stop the old scheduler before upgrading from a version that
-does not record this ownership. Skipped runs remain visible in the
+review rather than silently firing again. An interactive Web owner can
+request a stop for an exact run held by another live, control-aware worker.
+The request is durable and appears as pending in the same Web and CLI
+history; the owning worker checks its lease heartbeat and dispatch gates.
+A pending request does not confirm that the run stopped, and no stop undoes
+effects that already began. Paired read tokens cannot submit the request.
+Workers without an exact live control record reject remote requests. Stop
+the old scheduler before upgrading from a version that does not record
+ownership. Skipped runs remain visible in the
 workflow history.
 
 - Deliver shared workflow definitions, scheduled/conditional jobs,
@@ -1163,10 +1168,11 @@ limit, and the CLI rejects an unconfirmed filter rather than treating an old
 server's full list as a confirmed match.
 
 The Web Activity stop control names the exact run it is stopping. It
-confirms an aborted receipt for that run only after the owning worker
-finishes cancellation. A stale row or a different worker cannot stop
-another run. The CLI reads the resulting state but does not inherit
-browser stop authority for general workflows.
+confirms an aborted receipt only after the owning worker finishes
+cancellation. For a control-aware remote worker, a separately acknowledged
+request stays pending in shared Web and CLI history while that worker
+owns the receipt. A stale row cannot stop a different run. The paired CLI
+does not inherit interactive browser stop authority for general workflows.
 
 - Align Web, CLI, TUI and Telegram authentication, permissions, agent
   selection, model/account profiles, CWD, approval policy, YOLO state,
