@@ -1,6 +1,7 @@
 const ID = /^gwr-[a-f0-9-]{30,100}$/;
 const LABEL = {
   active: 'Scheduled',
+  paused: 'Paused',
   cancelled: 'Cancelled',
   completed: 'Delivered',
   denied: 'Not delivered',
@@ -48,12 +49,12 @@ export function initWebReminders(apiBase) {
   const preview = byId('preview'), status = byId('status'), list = byId('list');
   const fields = byId('fields'), reload = byId('reload'), close = byId('close'), retry = byId('retry');
 
-  let busy = false, available = false, pending = null;
+  let busy = false, available = false, pending = null, canPause = false, canSchedule = true;
 
   function lock() {
-    fields.disabled = busy || !available || Boolean(pending);
+    fields.disabled = busy || !available || !canSchedule || Boolean(pending);
     retry.hidden = !pending;
-    retry.disabled = busy || !available;
+    retry.disabled = busy || !available || !canSchedule;
     reload.disabled = busy;
     for (const control of list.querySelectorAll('button, input')) control.disabled = busy || !available;
   }
@@ -70,10 +71,11 @@ export function initWebReminders(apiBase) {
   }
 
   function rescheduleForm(row) {
+    const resume = row.status === 'paused';
     const details = document.createElement('details');
     const summary = document.createElement('summary');
-    summary.textContent = 'Change time';
-    summary.setAttribute('aria-label', 'Change reminder time: ' + row.name);
+    summary.textContent = resume ? 'Resume at a new time' : 'Change time';
+    summary.setAttribute('aria-label', (resume ? 'Resume reminder: ' : 'Change reminder time: ') + row.name);
     const form = document.createElement('form');
     const label = document.createElement('label');
     label.textContent = 'New date and time on this device';
@@ -85,7 +87,7 @@ export function initWebReminders(apiBase) {
     preview.setAttribute('aria-live', 'polite');
     const submit = document.createElement('button');
     submit.type = 'submit';
-    submit.textContent = 'Save new time';
+    submit.textContent = resume ? 'Resume reminder' : 'Save new time';
     form.append(label, preview, submit);
     details.append(summary, form);
     input.addEventListener('input', () => {
@@ -101,24 +103,27 @@ export function initWebReminders(apiBase) {
         input.focus();
         return;
       }
-      void reschedule(row, instant);
+      void reschedule(row, instant, resume);
     });
     return details;
   }
 
-  async function reschedule(row, instant) {
+  async function reschedule(row, instant, resume) {
     busy = true;
     lock();
     let replaced = false;
     try {
-      const saved = await request('/' + encodeURIComponent(row.id), 'PATCH', {
+      const path = '/' + encodeURIComponent(row.id) + (resume ? '/resume' : '');
+      const saved = await request(path, 'PATCH', {
         scheduled_at: instant, expected_revision: row.revision,
       });
+      const revisions = resume ? [row.revision + 1] : [row.revision, row.revision + 1];
       if (!reminderPayload(saved) || saved.id !== row.id || Date.parse(saved.scheduled_at) !== Date.parse(instant)
-          || ![row.revision, row.revision + 1].includes(saved.revision)) {
-        throw new Error('Invalid reschedule confirmation');
+          || !revisions.includes(saved.revision) || saved.status === 'paused') {
+        throw new Error('Invalid reminder time confirmation');
       }
-      status.textContent = saved.status === 'active' ? 'Reminder moved to ' + localLabel(saved.scheduled_at) + '.'
+      status.textContent = saved.status === 'active'
+        ? (resume ? 'Reminder resumed for ' : 'Reminder moved to ') + localLabel(saved.scheduled_at) + '.'
         : 'The reminder is ' + LABEL[saved.status].toLowerCase() + '.';
       try {
         await readList();
@@ -145,15 +150,24 @@ export function initWebReminders(apiBase) {
       const title = document.createElement('strong');
       title.textContent = row.name;
       const detail = document.createElement('span');
-      detail.textContent = LABEL[row.status] + ' · ' + localLabel(row.scheduled_at);
+      detail.textContent = LABEL[row.status] + (row.status === 'paused' ? ' · Previous time: ' : ' · ')
+        + localLabel(row.scheduled_at);
       item.append(title, detail);
-      if (row.status === 'active' && Number.isSafeInteger(row.revision) && row.revision >= 0) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.textContent = 'Cancel';
-        button.setAttribute('aria-label', 'Cancel reminder: ' + row.name);
-        button.addEventListener('click', () => void cancel(row));
-        item.append(button, rescheduleForm(row));
+      const paused = row.status === 'paused' && canPause;
+      if ((row.status === 'active' || paused) && Number.isSafeInteger(row.revision) && row.revision >= 0) {
+        const actions = document.createElement('div');
+        actions.className = 'web-reminder-row-actions';
+        const makeButton = (label, action) => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = label;
+          button.setAttribute('aria-label', label + ' reminder: ' + row.name);
+          button.addEventListener('click', () => void updateState(row, action));
+          return button;
+        };
+        if (canPause && !paused) actions.append(makeButton('Pause', 'pause'));
+        actions.append(makeButton('Cancel', 'cancel'));
+        item.append(actions, rescheduleForm(row));
       }
       list.append(item);
     }
@@ -165,8 +179,10 @@ export function initWebReminders(apiBase) {
   }
 
   async function readList() {
-    const value = await request();
+    const value = await request('?include_paused=true');
     if (!Array.isArray(value.reminders) || !value.reminders.every(reminderPayload)) throw new Error('Invalid reminders');
+    canPause = value.pause_resume === true;
+    canSchedule = value.scheduling_enabled !== false;
     available = true;
     putList(value.reminders, value.has_more === true);
   }
@@ -178,7 +194,8 @@ export function initWebReminders(apiBase) {
     status.textContent = 'Loading your reminders…';
     try {
       await readList();
-      status.textContent = pending ? 'Schedule not confirmed. Retry the exact request.' : 'Reminders loaded.';
+      status.textContent = pending ? 'Schedule not confirmed. Retry the exact request.'
+        : canSchedule ? 'Reminders loaded.' : 'Reminders loaded. Scheduling is disabled.';
     } catch (error) {
       available = false;
       list.replaceChildren();
@@ -224,17 +241,20 @@ export function initWebReminders(apiBase) {
     }
   }
 
-  async function cancel(row) {
-    if (busy || !available || !ID.test(row.id)) return;
+  async function updateState(row, action) {
+    const pause = action === 'pause';
+    if (busy || !available || !ID.test(row.id) || (pause && !canPause)) return;
     busy = true;
     lock();
     try {
-      const saved = await request('/' + encodeURIComponent(row.id) + '/cancel', 'PATCH', {
+      const saved = await request('/' + encodeURIComponent(row.id) + '/' + action, 'PATCH', {
         expected_revision: row.revision,
       });
-      if (!reminderPayload(saved) || saved.id !== row.id || saved.status !== 'cancelled'
-          || saved.revision !== row.revision) throw new Error('Invalid cancellation');
-      status.textContent = 'Reminder cancelled.';
+      const expected = pause ? 'paused' : 'cancelled';
+      const revision = row.revision + (pause ? 1 : 0);
+      if (!reminderPayload(saved) || saved.id !== row.id || saved.status !== expected
+          || saved.revision !== revision) throw new Error('Invalid reminder status confirmation');
+      status.textContent = 'Reminder ' + expected + '.';
       try {
         await readList();
       } catch {
@@ -243,7 +263,7 @@ export function initWebReminders(apiBase) {
       }
     } catch (error) {
       status.textContent = error.status === 409 ? 'The reminder changed or is no longer pending. Reload the list.'
-        : 'Cancellation not confirmed. Reload to check.';
+        : (pause ? 'Pause' : 'Cancellation') + ' not confirmed. Retry or reload to check.';
     } finally {
       busy = false;
       lock();

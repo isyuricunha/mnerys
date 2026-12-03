@@ -951,12 +951,12 @@ class WebReminderCreate(BaseModel):
     scheduled_at: str = Field(min_length=20, max_length=40)
 
 
-class WebReminderCancel(BaseModel):
+class WebReminderRevision(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     expected_revision: int = Field(ge=0, le=(1 << 53) - 1)
 
 
-class WebReminderReschedule(WebReminderCancel):
+class WebReminderReschedule(WebReminderRevision):
     scheduled_at: str = Field(min_length=20, max_length=40)
 
 
@@ -981,10 +981,17 @@ def _utc_reminder_instant(value: str) -> datetime:
 
 
 @router.get("/workflows/reminders")
-def reminders(request: Request, response: Response, limit: int = Query(50, ge=1, le=100)) -> dict:
+def reminders(
+    request: Request, response: Response, limit: int = Query(50, ge=1, le=100),
+    include_paused: bool = False,
+) -> dict:
     store, owner, epoch = _reminder_context(request, write=False)
     response.headers["Cache-Control"] = "no-store"
-    return store.list_for_owner(owner=owner, epoch=epoch, limit=limit)
+    listed = store.list_for_owner(owner=owner, epoch=epoch, limit=limit, include_paused=include_paused)
+    if include_paused:
+        listed["pause_resume"] = True
+        listed["scheduling_enabled"] = getattr(request.app.state, "gateway_reminders_scheduling", True) is True
+    return listed
 
 
 @router.post("/workflows/reminders", status_code=201)
@@ -1017,6 +1024,19 @@ def schedule_reminder(body: WebReminderCreate, request: Request, response: Respo
 def reschedule_reminder(
     reminder_id: str, body: WebReminderReschedule, request: Request, response: Response,
 ) -> dict:
+    return _set_reminder_time(reminder_id, body, request, response)
+
+
+@router.patch("/workflows/reminders/{reminder_id}/resume")
+def resume_reminder(
+    reminder_id: str, body: WebReminderReschedule, request: Request, response: Response,
+) -> dict:
+    return _set_reminder_time(reminder_id, body, request, response, resume=True)
+
+
+def _set_reminder_time(
+    reminder_id: str, body: WebReminderReschedule, request: Request, response: Response, *, resume: bool = False,
+) -> dict:
     from src.gateway_reminders import ReminderConflict
 
     store, owner, epoch = _reminder_context(request, write=True)
@@ -1025,13 +1045,30 @@ def reschedule_reminder(
     try:
         record = store.reschedule(
             reminder_id, owner=owner, epoch=epoch, expected_revision=body.expected_revision,
-            scheduled_at=_utc_reminder_instant(body.scheduled_at),
+            resume=resume, scheduled_at=_utc_reminder_instant(body.scheduled_at),
             now=datetime.now(timezone.utc).replace(tzinfo=None),
         )
     except ReminderConflict as exc:
         raise HTTPException(409, str(exc)) from None
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
+    if record is None:
+        raise HTTPException(404, "Reminder not found")
+    response.headers["Cache-Control"] = "no-store"
+    return record
+
+
+@router.patch("/workflows/reminders/{reminder_id}/pause")
+def pause_reminder(
+    reminder_id: str, body: WebReminderRevision, request: Request, response: Response,
+) -> dict:
+    from src.gateway_reminders import ReminderConflict
+
+    store, owner, epoch = _reminder_context(request, write=True)
+    try:
+        record = store.pause(reminder_id, owner=owner, epoch=epoch, expected_revision=body.expected_revision)
+    except ReminderConflict as exc:
+        raise HTTPException(409, str(exc)) from None
     if record is None:
         raise HTTPException(404, "Reminder not found")
     response.headers["Cache-Control"] = "no-store"
@@ -1045,7 +1082,7 @@ def cancel_reminder(reminder_id: str, request: Request, response: Response) -> d
 
 @router.patch("/workflows/reminders/{reminder_id}/cancel")
 def cancel_reviewed_reminder(
-    reminder_id: str, body: WebReminderCancel, request: Request, response: Response,
+    reminder_id: str, body: WebReminderRevision, request: Request, response: Response,
 ) -> dict:
     return _cancel_reminder(reminder_id, request, response, expected_revision=body.expected_revision)
 

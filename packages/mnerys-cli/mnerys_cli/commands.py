@@ -489,19 +489,20 @@ def cmd_workflows(args: argparse.Namespace) -> int:
 def cmd_reminders(args: argparse.Namespace) -> int:
     if args.action != "add" and (args.name or args.key or args.message_stdin):
         raise UsageError("Name, request key and stdin are only for 'reminders add'")
-    if args.action not in {"add", "reschedule"} and args.at is not None:
-        raise UsageError("--at is only for adding or rescheduling a reminder")
-    if (args.action in {"cancel", "reschedule"}) != (args.reminder_id is not None):
-        raise UsageError("Rescheduling and cancellation require an exact reminder ID")
+    mutations = {"cancel", "reschedule", "pause", "resume"}
+    if args.action not in {"add", "reschedule", "resume"} and args.at is not None:
+        raise UsageError("--at is only for adding, rescheduling or resuming")
+    if (args.action in mutations) != (args.reminder_id is not None):
+        raise UsageError("Changing a saved reminder requires its exact ID")
     if args.expected_revision is not None:
-        if args.action not in {"reschedule", "cancel"}:
-            raise UsageError("--expected-revision is only for rescheduling or cancelling")
+        if args.action not in mutations:
+            raise UsageError("--expected-revision is only for changing a saved reminder")
         if not 0 <= args.expected_revision < (1 << 53):
             raise UsageError("Invalid reminder revision")
-    if args.action == "reschedule" and (
-        not args.at or args.expected_revision is None
-    ):
-        raise UsageError("Use 'reminders reschedule ID --at TIME --expected-revision REVISION'")
+    if args.action in {"reschedule", "resume"} and (not args.at or args.expected_revision is None):
+        raise UsageError(f"Use 'reminders {args.action} ID --at TIME --expected-revision REVISION'")
+    if args.action == "pause" and args.expected_revision is None:
+        raise UsageError("Use 'reminders pause ID --expected-revision REVISION'")
     if args.reminder_id and not re.fullmatch(r"gwr-[a-f0-9-]{30,100}", args.reminder_id):
         raise UsageError("Invalid reminder ID")
     message = None
@@ -518,9 +519,13 @@ def cmd_reminders(args: argparse.Namespace) -> int:
             result = client.add_reminder(key=args.key, name=args.name, message=message, scheduled_at=args.at)
         elif args.action == "cancel":
             result = client.cancel_reminder(args.reminder_id, expected_revision=args.expected_revision)
-        elif args.action == "reschedule":
-            result = client.reschedule_reminder(args.reminder_id, scheduled_at=args.at,
-                                                expected_revision=args.expected_revision)
+        elif args.action == "pause":
+            result = client.pause_reminder(args.reminder_id, expected_revision=args.expected_revision)
+        elif args.action in {"reschedule", "resume"}:
+            result = client.reschedule_reminder(
+                args.reminder_id, scheduled_at=args.at, expected_revision=args.expected_revision,
+                resume=args.action == "resume",
+            )
         else:
             result = client.list_reminders()
     if args.json:

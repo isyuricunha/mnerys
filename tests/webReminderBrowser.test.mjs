@@ -127,9 +127,33 @@ test('mobile Web form preserves the exact idempotency key after a lost response'
     await dialog.getByText('The reminder changed or is no longer pending. Reload the list.').waitFor();
     await dialog.getByRole('button', {name: 'Reload reminders'}).click();
     await dialog.getByText('Reminders loaded.').waitFor();
+    const held = cli('pause', id, '--expected-revision', '2', '--json');
+    assert.equal(held.status, 0, held.stderr);
+    assert.equal(JSON.parse(held.stdout).revision, 3);
+    await dialog.getByRole('button', {name: 'Pause reminder: CLI and Web fixture'}).click();
+    await dialog.getByText('Reminder paused.').waitFor();
+    await dialog.getByText(/Paused · Previous time/).waitFor();
+
+    await dialog.getByLabel('Resume reminder: CLI and Web fixture').click();
+    await dialog.getByLabel('New date and time on this device').fill(later);
+    await dialog.getByRole('button', {name: 'Resume reminder', exact: true}).click();
+    await dialog.getByText(/Reminder resumed for/).waitFor();
+    const listed = cli('list', '--json');
+    assert.equal(listed.status, 0, listed.stderr);
+    const armed = JSON.parse(listed.stdout).reminders.find(row => row.id === id);
+    assert.equal(armed.status, 'active');
+    assert.equal(armed.revision, 4);
+
+    await dialog.getByRole('button', {name: 'Pause reminder: CLI and Web fixture'}).click();
+    await dialog.getByText('Reminder paused.').waitFor();
+    const resumed = cli('resume', id, '--at', movedAt, '--expected-revision', '5', '--json');
+    assert.equal(resumed.status, 0, resumed.stderr);
+    assert.equal(JSON.parse(resumed.stdout).revision, 6);
+    await dialog.getByRole('button', {name: 'Reload reminders'}).click();
+    await dialog.getByText('Reminders loaded.').waitFor();
     await dialog.getByRole('button', {name: 'Cancel reminder: CLI and Web fixture'}).click();
     await dialog.getByText('Reminder cancelled.').waitFor();
-    const repeated = cli('cancel', id, '--expected-revision', '2', '--json');
+    const repeated = cli('cancel', id, '--expected-revision', '6', '--json');
     assert.equal(repeated.status, 0, repeated.stderr);
     assert.equal(JSON.parse(repeated.stdout).status, 'cancelled');
     await dialog.getByText(/Cancelled ·/).waitFor();

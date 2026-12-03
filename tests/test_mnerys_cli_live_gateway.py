@@ -337,6 +337,16 @@ def test_live_installed_cli_schedules_replays_and_cancels_private_reminder(live_
     assert moved["id"] == created["id"] and moved["revision"] == 1
     assert json.loads(_cli(live_env, *move).stdout) == moved
     assert add() == moved
+    hold = ("reminders", "pause", created["id"], "--expected-revision", str(moved["revision"]), "--json")
+    paused = json.loads(_cli(live_env, *hold).stdout)
+    assert (paused["status"], paused["revision"]) == ("paused", 2)
+    assert json.loads(_cli(live_env, *hold).stdout) == paused
+    assert json.loads(_cli(live_env, "reminders", "list", "--json").stdout)["reminders"] == [paused]
+    assert add() == paused
+    resume = ("reminders", "resume", created["id"], "--at", newer, "--expected-revision", "2", "--json")
+    moved = json.loads(_cli(live_env, *resume).stdout)
+    assert (moved["status"], moved["revision"]) == ("active", 3)
+    assert json.loads(_cli(live_env, *resume).stdout) == moved
     cancel = ("reminders", "cancel", created["id"], "--expected-revision")
     stale = _cli(live_env, *cancel, str(created["revision"]), check=False)
     assert stale.returncode == 1

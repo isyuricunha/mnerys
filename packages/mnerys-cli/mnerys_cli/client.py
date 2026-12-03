@@ -531,7 +531,7 @@ class GatewayClient:
                 "has_more": payload["has_more"]}
 
     def list_reminders(self) -> dict:
-        response = self._request("GET", "/api/v1/workflows/reminders")
+        response = self._request("GET", "/api/v1/workflows/reminders", params={"include_paused": "true"})
         result = self._json_reminder(response)
         items = result.get("reminders")
         if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
@@ -545,8 +545,22 @@ class GatewayClient:
             "POST", "/api/v1/workflows/reminders", json_body=payload,
         )))
 
-    def reschedule_reminder(self, identifier: str, *, scheduled_at: str, expected_revision: int) -> dict:
+    def pause_reminder(self, identifier: str, *, expected_revision: int) -> dict:
+        path = "/api/v1/workflows/reminders/" + quote(identifier, safe="") + "/pause"
+        result = self._reminder_summary(self._json_reminder(self._request(
+            "PATCH", path, json_body={"expected_revision": expected_revision},
+        )))
+        if (result["id"] != identifier or result["status"] != "paused"
+                or result.get("revision") != expected_revision + 1):
+            raise MnerysCliError("Gateway did not confirm the requested reminder pause")
+        return result
+
+    def reschedule_reminder(
+        self, identifier: str, *, scheduled_at: str, expected_revision: int, resume: bool = False,
+    ) -> dict:
         path = "/api/v1/workflows/reminders/" + quote(identifier, safe="")
+        if resume:
+            path += "/resume"
         result = self._reminder_summary(self._json_reminder(self._request(
             "PATCH", path, json_body={"scheduled_at": scheduled_at, "expected_revision": expected_revision},
         )))
@@ -554,7 +568,9 @@ class GatewayClient:
             asked = datetime.fromisoformat(scheduled_at.replace("Z", "+00:00"))
             confirmed = datetime.fromisoformat(result["scheduled_at"].replace("Z", "+00:00"))
             if (result["id"] != identifier or asked.tzinfo is None or confirmed.tzinfo is None
-                    or asked != confirmed or result.get("revision") not in (expected_revision, expected_revision + 1)):
+                    or asked != confirmed or result.get("revision") not in (expected_revision, expected_revision + 1)
+                    or result["status"] not in ("active", "completed", "cancelled", "expired", "denied")
+                    or (resume and result.get("revision") != expected_revision + 1)):
                 raise ValueError
         except ValueError:
             raise MnerysCliError("Gateway did not confirm the requested reminder time") from None

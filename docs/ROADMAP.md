@@ -1021,6 +1021,12 @@ reschedule committed between the cancellation's read and write. Chromium
 verified local-time conversion, deliberately lost create and edit replies,
 retries without duplication, and a CLI reschedule followed by a rejected
 stale Web cancellation and a successful cancellation after reloading.
+Web and CLI can pause the same reminder and rearm it only at an explicitly
+chosen future time on the reviewed paused revision. Paused reminders do
+not deliver at their former time; a task already delivered cannot be
+reopened. SQLite, PostgreSQL and Chromium tests cover replay, a competing
+delivery and both directions of Web/CLI handoff. This is a bounded
+one-time workflow, not a resumable agent run.
 General workflow definitions, longer resumable runs and Telegram
 notification delivery remain open. On
 startup, an existing one-time workflow that began before a crash pauses

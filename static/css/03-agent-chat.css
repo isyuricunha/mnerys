@@ -2957,7 +2957,12 @@ details a:hover {
   overflow-wrap: anywhere;
 }
 .web-reminder-dialog li span { grid-column: 1; }
-.web-reminder-dialog li > button { grid-column: 2; grid-row: 1 / span 2; }
+.web-reminder-row-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
 .web-reminder-dialog li details { grid-column: 1 / -1; min-width: 0; }
 .web-reminder-dialog li summary { cursor: pointer; width: fit-content; }
 .web-reminder-dialog li details form { display: grid; gap: 0.35rem; margin-block: 0.45rem; }

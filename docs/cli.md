@@ -348,6 +348,9 @@ printf '%s\n' 'Water the plants.' | mnerys reminders add \
 mnerys reminders list
 mnerys reminders reschedule REMINDER_ID --expected-revision REVISION \
   --at 'YYYY-MM-DDT20:00:00-03:00'
+mnerys reminders pause REMINDER_ID --expected-revision REVISION
+mnerys reminders resume REMINDER_ID --expected-revision PAUSED_REVISION \
+  --at 'YYYY-MM-DDT21:00:00-03:00'
 mnerys reminders cancel REMINDER_ID --expected-revision REVISION
 ```
 
@@ -358,6 +361,10 @@ time, use the revision shown in the list. A stale edit is refused; reload
 rather than overwriting a newer change. After an unconfirmed reply,
 repeat the exact ID, time and revision to retry the same edit. Rescheduling
 does not create a second reminder and cannot reopen a delivered reminder.
+A paused reminder never delivers at its previous time. Resume it with a
+reviewed revision and an explicit new future time, or cancel it without
+rearming. The list includes paused reminders on a capable Gateway. Reuse
+the exact operation, revision and time after an unconfirmed response.
 For cancellation, use the reviewed revision to refuse a stale request,
 for example if another client moved the reminder first. The same ID and
 revision can be retried if confirmation was lost. The old CLI syntax
@@ -365,8 +372,11 @@ without a revision remains supported but does not protect a prior view.
 Reminders missed by more than 24 hours expire.
 
 Use **More tools → Private reminders** in Web to schedule, change the
-time, or cancel. Web shows the device time and the exact UTC instant
-before you submit.
+time, pause, resume, or cancel. Web shows the device time and the exact
+UTC instant before you submit. After downgrading to a release without
+pause/resume support, paused reminders remain inert; a supporting
+release is needed to manage them. Older browser clients talking to a
+capable Gateway continue to receive the legacy unpaused list.
 
 The existing scheduler produces one local receipt. It can show a toast
 inside a signed-in browser and is retained in Web notification history;

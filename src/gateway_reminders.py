@@ -79,12 +79,17 @@ def _from_record(task: ScheduledTask) -> dict:
     epoch, message = data["account_created"], data["message"]
     revision = data.get("schedule_revision", 0)
     original = data.get("original_scheduled_at") or _iso_utc(task.scheduled_date)
+    # Older edits were moves; revisions before the lifecycle feature need
+    # no migration and still replay exactly as those original moves.
+    operation = data.get("schedule_operation", "move")
     if (
         type(epoch) not in (int, float) or not isinstance(message, str) or not 1 <= len(message) <= 500
         or type(revision) is not int or not 0 <= revision < (1 << 53) or not isinstance(original, str)
+        or operation not in ("move", "pause", "resume")
     ):
         raise ValueError("Invalid reminder record")
-    return {**data, "schedule_revision": revision, "original_scheduled_at": original}
+    return {**data, "schedule_revision": revision, "original_scheduled_at": original,
+            "schedule_operation": operation}
 
 
 def _report(task: ScheduledTask, data: dict | None = None) -> dict:
@@ -149,21 +154,39 @@ class GatewayReminders:
             raise ReminderConflict("This reminder key was already used for a different request")
         return _report(record, data)
 
-    def list_for_owner(self, *, owner, epoch, limit) -> dict:
+    def list_for_owner(self, *, owner, epoch, limit, include_paused=False) -> dict:
         with self._sessions() as db:
-            rows = db.query(ScheduledTask).filter(
+            query = db.query(ScheduledTask).filter(
                 ScheduledTask.owner == owner, ScheduledTask.action == REMINDER_KIND,
                 ScheduledTask.id.startswith(_notice_prefix(epoch)),
-            ).order_by(ScheduledTask.scheduled_date.desc(), ScheduledTask.id).limit(limit + 1).all()
+            )
+            if not include_paused:
+                query = query.filter(ScheduledTask.status != "paused")
+            rows = query.order_by(ScheduledTask.scheduled_date.desc(), ScheduledTask.id).limit(limit + 1).all()
             return {"reminders": [_report(row) for row in rows[:limit]], "has_more": len(rows) > limit}
 
-    def reschedule(self, identifier, *, owner, epoch, expected_revision, scheduled_at, now) -> dict | None:
-        """Move a pending reminder without creating another task or receipt."""
+    def pause(self, identifier, *, owner, epoch, expected_revision) -> dict | None:
+        """Hold a pending in-app notice until it is explicitly rearmed."""
+        return self._change_schedule(identifier, owner=owner, epoch=epoch,
+                                     expected_revision=expected_revision, operation="pause")
+
+    def reschedule(self, identifier, *, owner, epoch, expected_revision, scheduled_at, now, resume=False) -> dict | None:
+        """Move a pending notice or explicitly rearm a paused one."""
+        return self._change_schedule(
+            identifier, owner=owner, epoch=epoch, expected_revision=expected_revision,
+            operation="resume" if resume else "move", scheduled_at=scheduled_at, now=now,
+        )
+
+    def _change_schedule(self, identifier, *, owner, epoch, expected_revision, operation, scheduled_at=None, now=None):
         if not identifier.startswith(_notice_prefix(epoch)):
             return None
+        expected_status = "paused" if operation == "resume" else "active"
+        next_status = "paused" if operation == "pause" else "active"
 
         def same_write(task, data):
-            return data["schedule_revision"] == expected_revision + 1 and task.scheduled_date == scheduled_at
+            if data["schedule_revision"] != expected_revision + 1 or data["schedule_operation"] != operation:
+                return False
+            return task.status == "paused" if operation == "pause" else task.scheduled_date == scheduled_at
 
         with self._sessions.begin() as db:
             task = db.get(ScheduledTask, identifier)
@@ -174,22 +197,25 @@ class GatewayReminders:
                 return None
             if same_write(task, data):
                 return _report(task, data)
-            if task.status != "active" or data["schedule_revision"] != expected_revision:
-                raise ReminderConflict("The reminder changed or is no longer pending")
-            if not now < scheduled_at <= now + _MAX_SCHEDULED_AHEAD:
-                raise ValueError("Choose a future instant within 366 days")
-            if task.scheduled_date == scheduled_at:
-                return _report(task, data)
+            if task.status != expected_status or data["schedule_revision"] != expected_revision:
+                raise ReminderConflict("The reminder or its schedule changed. Reload before trying again")
+            if operation != "pause":
+                if not now < scheduled_at <= now + _MAX_SCHEDULED_AHEAD:
+                    raise ValueError("Choose a future instant within 366 days")
+                if operation == "move" and task.scheduled_date == scheduled_at:
+                    return _report(task, data)
             if expected_revision >= (1 << 53) - 1:
-                raise ReminderConflict("This reminder can no longer be rescheduled")
+                raise ReminderConflict("This reminder can no longer change schedule")
             payload = json.dumps(
-                {**data, "schedule_revision": expected_revision + 1}, separators=(",", ":"), sort_keys=True,
+                {**data, "schedule_revision": expected_revision + 1, "schedule_operation": operation},
+                separators=(",", ":"), sort_keys=True,
             )
             changed = db.execute(update(ScheduledTask).where(
                 ScheduledTask.id == identifier, ScheduledTask.owner == owner,
-                ScheduledTask.action == REMINDER_KIND, ScheduledTask.status == "active",
+                ScheduledTask.action == REMINDER_KIND, ScheduledTask.status == expected_status,
                 ScheduledTask.scheduled_date == task.scheduled_date, ScheduledTask.prompt == task.prompt,
-            ).values(scheduled_date=scheduled_at, prompt=payload, next_run=None)
+            ).values(scheduled_date=scheduled_at if operation != "pause" else task.scheduled_date,
+                     status=next_status, prompt=payload, next_run=None)
              .execution_options(synchronize_session=False))
             db.expire(task)
             current = db.get(ScheduledTask, identifier)
@@ -218,7 +244,7 @@ class GatewayReminders:
                 return _report(task, data)
             changed = db.execute(update(ScheduledTask).where(
                 ScheduledTask.id == identifier, ScheduledTask.owner == owner,
-                ScheduledTask.action == REMINDER_KIND, ScheduledTask.status == "active",
+                ScheduledTask.action == REMINDER_KIND, ScheduledTask.status.in_(("active", "paused")),
                 ScheduledTask.prompt == task.prompt,
             ).values(status="cancelled", next_run=None).execution_options(synchronize_session=False))
             db.expire(task)
