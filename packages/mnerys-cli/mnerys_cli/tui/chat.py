@@ -17,6 +17,7 @@ from textual.widgets import Select, TextArea
 from mnerys_cli.errors import MnerysCliError
 from mnerys_cli.tui.events import TurnTracker
 from mnerys_cli.tui.pump import TurnPump
+from mnerys_cli.tui.search import SearchScreen, SearchSelection
 from mnerys_cli.tui.widgets import (
     AssistantMessage,
     SystemNotice,
@@ -59,17 +60,23 @@ class ChatScreen(Screen[None]):
 
     BINDINGS = [
         Binding("escape", "cancel_turn", "Cancel turn", priority=True, show=False),
+        Binding("ctrl+f", "open_search", "Search saved messages", priority=True, show=False),
         Binding("ctrl+s", "open_sessions", "Sessions", priority=True, show=False),
         Binding("a", "approve", "Approve", priority=True, show=False),
         Binding("d", "deny", "Deny", priority=True, show=False),
     ]
 
 
-    def __init__(self, client, session_id: str, *, session_name: str = ""):
+    def __init__(
+        self, client, session_id: str, *, session_name: str = "",
+        search_preview: bool = False, initial_history: dict | None = None,
+    ):
         super().__init__()
         self.client = client
         self.session_id = session_id
         self.session_name = session_name
+        self._search_preview = search_preview
+        self._initial_history = initial_history
         self._session_archived = False
         self.session_model: str | None = None
         self.session_endpoint_id: str | None = None
@@ -102,17 +109,19 @@ class ChatScreen(Screen[None]):
                     ("Reasoning · High", "high"),
                     ("Reasoning · Max", "max"),
                 )],
-                value="auto", allow_blank=False, id="reasoning-choice",
+                value="auto", allow_blank=False, id="reasoning-choice", disabled=self._search_preview,
             )
             yield ChatInput(
                 id="composer", placeholder="Message the Gateway… (Enter sends, Alt+Enter newline)",
-                soft_wrap=True, disabled=self._session_archived,
+                soft_wrap=True, disabled=self._session_archived or self._search_preview,
             )
 
     async def on_mount(self) -> None:
         self._update_header()
-        await self.reload_history()
-        await self._load_reasoning_preference()
+        detail, self._initial_history = self._initial_history, None
+        await self.reload_history(detail)
+        if not self._search_preview:
+            await self._load_reasoning_preference()
         # Keyboard-first: typing must land in the composer the moment the
         # conversation opens; the scroll list otherwise keeps the focus.
         await self._focus_composer()
@@ -140,7 +149,7 @@ class ChatScreen(Screen[None]):
             self._loading_reasoning = False
 
     async def on_select_changed(self, event: Select.Changed) -> None:
-        if event.select.id != "reasoning-choice" or self._loading_reasoning:
+        if event.select.id != "reasoning-choice" or self._loading_reasoning or self._search_preview:
             return
         value = str(event.value)
         if value not in {"auto", "off", "low", "medium", "high", "max"}:
@@ -180,9 +189,12 @@ class ChatScreen(Screen[None]):
             f" · max output {fmt('max_output_tokens', 'max_output_source')}"
         )
         archived = " · archived · read-only" if self._session_archived else ""
+        if self._search_preview and not archived:
+            archived = " · read-only preview"
+        keys = "escape close preview" if self._search_preview else "ctrl+s sessions · ctrl+f search"
         self.header.update(
             f"[b]{name}[/]  [class='help-line']model {model}{route} · "
-            f"{size}{archived} · ctrl+s sessions[/]"
+            f"{size}{archived} · {keys}[/]"
         )
 
     def _limit_route(self) -> tuple[str | None, str | None, int | None]:
@@ -209,20 +221,26 @@ class ChatScreen(Screen[None]):
         self.model_limits = limits
         self._update_header()
 
-    async def reload_history(self) -> None:
+    async def reload_history(self, detail: dict | None = None) -> None:
         """Load the persisted conversation from the Gateway (never local)."""
         await self.conversation.remove_children()
         try:
-            detail = await self.client.session_detail(self.session_id)
+            if detail is None:
+                detail = await self.client.session_detail(self.session_id)
         except MnerysCliError as exc:
             await self.conversation.mount(
                 SystemNotice(f"could not load history: {safe_markup(exc)}", tone="error"),
             )
             return
-        meta = detail.get("session") or {}
+        meta = detail.get("session") if isinstance(detail, dict) else None
+        if not isinstance(meta, dict) or (self._search_preview and meta.get("id") != self.session_id):
+            await self.conversation.mount(
+                SystemNotice("Could not confirm the selected conversation.", tone="error"),
+            )
+            return
         if type(meta.get("archived")) is bool:
             self._session_archived = meta["archived"]
-            self.query_one(ChatInput).disabled = self._session_archived
+            self.query_one(ChatInput).disabled = self._session_archived or self._search_preview
         self.session_model = meta.get("model") or self.session_model
         self.session_endpoint_id = meta.get("endpoint_id") or None
         revision = meta.get("revision")
@@ -232,7 +250,48 @@ class ChatScreen(Screen[None]):
             await self._mount_history_entry(entry)
         self.conversation.scroll_end(animate=False, force=True)
 
+    def action_open_search(self) -> None:
+        if not self._search_preview:
+            self.app.push_screen(SearchScreen(self.client), callback=self._on_search_picked)
+
+    async def _on_search_picked(self, selected: SearchSelection | None) -> None:
+        if selected is None:
+            await self._focus_composer()
+            return
+        if selected.archived:
+            preview = ChatScreen(self.client, selected.session_id, search_preview=True)
+            await self.app.push_screen(preview, callback=lambda _: self._focus_composer())
+            return
+        try:
+            opened = await self.client.session_detail(selected.session_id)
+        except MnerysCliError as exc:
+            await self.conversation.mount(SystemNotice(
+                f"Could not open search result: {safe_markup(exc)}", tone="error",
+            ))
+            await self._focus_composer()
+            return
+        meta = opened.get("session") if isinstance(opened, dict) else None
+        if not isinstance(meta, dict) or meta.get("id") != selected.session_id or meta.get("archived") is not False:
+            await self.conversation.mount(SystemNotice(
+                "The conversation is no longer in the active search scope.", tone="error",
+            ))
+            await self._focus_composer()
+            return
+        if selected.session_id == self.session_id and not self._session_archived:
+            await self._focus_composer()
+            return
+        if self._sending or self._tracker_is_live():
+            await self.conversation.mount(SystemNotice(
+                "Finish or cancel the active turn before switching conversations.", tone="pending",
+            ))
+            self.conversation.scroll_end(animate=False, force=True)
+            await self._focus_composer()
+            return
+        await self._replace_chat(selected.session_id, meta, initial_history=opened)
+
     async def action_open_sessions(self) -> None:
+        if self._search_preview:
+            return
         from mnerys_cli.tui.sessions import SessionsScreen
 
         def on_model_changed(model: str, endpoint_id: str, revision: int) -> None:
@@ -268,9 +327,12 @@ class ChatScreen(Screen[None]):
         # Replace this conversation with the newly selected session.
         opened = await self.client.session_detail(selected)
         meta = opened.get("session") or {}
+        await self._replace_chat(selected, meta)
+
+    async def _replace_chat(self, selected: str, meta: dict, *, initial_history: dict | None = None) -> None:
         name = str(meta.get("name") or "")
         new_chat = ChatScreen(
-            self.client, selected, session_name=name,
+            self.client, selected, session_name=name, initial_history=initial_history,
         )
         new_chat._session_archived = meta.get("archived") is True
         new_chat.session_model = meta.get("model") or None
@@ -302,6 +364,8 @@ class ChatScreen(Screen[None]):
         the turn, so a second Enter during the create-then-mount window can
         never start a duplicate turn.
         """
+        if self._search_preview:
+            return
         if self._session_archived:
             await self.conversation.mount(SystemNotice(
                 "Restore this archived conversation before sending a message.", tone="pending",
@@ -467,6 +531,9 @@ class ChatScreen(Screen[None]):
         return self.active_pump is not None and not self.active_pump._cancel_requested
 
     async def action_cancel_turn(self) -> None:
+        if self._search_preview:
+            self.dismiss(None)
+            return
         """Cancel the exact active turn; the server remains the authority.
 
         A silent no-op when nothing streams, so closing screens and help

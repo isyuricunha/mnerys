@@ -320,11 +320,21 @@ class GatewayClient:
             raise MnerysCliError("Gateway did not confirm cancellation") from None
         return data
 
-    def search_sessions(self, query: str, *, limit: int, archived: bool = False) -> dict:
+    @staticmethod
+    def _search_body(query: str, limit: int, archived: bool) -> dict:
         body = {"q": query, "limit": limit}
         if archived:
             body["archived"] = True
-        response = self._request("POST", "/api/v1/sessions/search", json_body=body)
+        return body
+
+    def search_sessions(self, query: str, *, limit: int, archived: bool = False) -> dict:
+        response = self._request(
+            "POST", "/api/v1/sessions/search", json_body=self._search_body(query, limit, archived),
+        )
+        return self._require_search_page(response, limit, archived)
+
+    @staticmethod
+    def _require_search_page(response: httpx.Response, limit: int, archived: bool) -> dict:
         try:
             payload = response.json()
             if response.status_code != 200 or not isinstance(payload, dict) or type(payload.get("partial")) is not bool:

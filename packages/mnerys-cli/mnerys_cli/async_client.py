@@ -139,6 +139,12 @@ class AsyncGatewayClient:
         )
         return response.json()
 
+    async def search_sessions(self, query: str, *, limit: int, archived: bool = False) -> dict:
+        response = await self._request(
+            "POST", "/api/v1/sessions/search", json_body=GatewayClient._search_body(query, limit, archived),
+        )
+        return GatewayClient._require_search_page(response, limit, archived)
+
     async def sessions(self, *, archived: bool = False) -> list[dict]:
         params = {"archived": "true"} if archived else None
         response = await self._request("GET", "/api/v1/sessions", params=params)

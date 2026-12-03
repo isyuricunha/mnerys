@@ -129,7 +129,8 @@ A base installation without the extra answers `mnerys tui` with the
 installation hint above and exit code 3. The shell shows the real Gateway
 connection state (endpoint, version, discovery counts); the conversation
 screen loads the session's persisted history and streams turns, with `q`
-quit, `ctrl+q` quit anywhere, `?` help, `r` refresh, `ctrl+s` sessions, `enter` send,
+quit, `ctrl+q` quit anywhere, `?` help, `r` refresh, `ctrl+s` sessions,
+`ctrl+f` search saved messages, `enter` send,
 `alt+enter` newline and `escape` cancelling the active turn. Tool activity
 renders as human-readable status lines. Pending reviews are read-only on
 a regular CLI token. Review and decide from the signed-in Web interface.
@@ -227,6 +228,14 @@ between active and archived conversations. Highlight a conversation and
 press **X** to archive or restore it. **Enter** opens its history; archived
 conversations are read-only until restored. Archiving does not cancel an
 already-running turn.
+
+Use **Ctrl+F** to search saved messages over the same Gateway as Web and
+CLI. Type a query and press **Enter**, then use **Down** and **Enter** to
+open a match. The default scope is active conversations. To search
+archived conversations instead, toggle **Archived conversations only**
+with **Tab** and **Space**, return to the search field, and press **Enter**
+again. Archived matches open as read-only previews; **Esc** returns to the
+previous conversation. A partial result does not cover the entire archive.
 
 If saved storage is temporarily unavailable, the Gateway reports an
 error rather than falling back to an incomplete list.

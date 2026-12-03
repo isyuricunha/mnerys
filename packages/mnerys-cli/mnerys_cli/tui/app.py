@@ -117,6 +117,7 @@ class HelpScreen(ModalScreen[None]):
                 ("?", "show this help"),
                 ("r", "re-check the Gateway connection"),
                 ("ctrl+s", "open the session list"),
+                ("ctrl+f", "search saved messages"),
                 ("enter", "send the composed message"),
                 ("alt+enter", "insert a newline in the composer"),
                 ("escape", "cancel the streaming turn / close a modal"),
