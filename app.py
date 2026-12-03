@@ -810,33 +810,10 @@ from src.tool_index import BUILTIN_TOOL_DESCRIPTIONS
 from src.turn_service import turn_service
 
 
-def _gateway_model_snapshot() -> list[dict]:
-    """Deterministic model discovery: enabled endpoints, names only."""
-    import json as _json
+def _gateway_model_snapshot(owner: str) -> list[dict]:
+    from src.gateway_model_catalog import list_gateway_models
 
-    items: list[dict] = []
-    try:
-        with SessionLocal() as db:
-            rows = db.query(ModelEndpoint).filter(
-                ModelEndpoint.is_enabled.is_(True),
-            ).all()
-        for row in rows:
-            host = str(row.base_url or "").split("//")[-1].split("/")[0]
-            cached = row.cached_models
-            if isinstance(cached, str):
-                try:
-                    cached = _json.loads(cached)
-                except ValueError:
-                    cached = None
-            names = cached if isinstance(cached, list) else None
-            # Without cached model IDs the endpoint announces nothing: the
-            # row has no single-model column, and probing is not allowed here.
-            for name in names or ():
-                if str(name).strip():
-                    items.append({"id": str(name), "host": host})
-    except Exception:
-        logger.warning("Gateway model discovery snapshot failed", exc_info=True)
-    return items
+    return list_gateway_models(SessionLocal, owner)
 
 
 app.state.gateway_turns = gateway_turns

@@ -13,6 +13,7 @@ import logging
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
+from starlette.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -689,11 +690,15 @@ async def put_reasoning_preference(body: ReasoningPreferenceBody, request: Reque
 @router.get("/models")
 async def discovery_models(request: Request) -> dict:
     """Capability discovery: model ids and names, never credentials."""
-    _require_owner(request)
+    owner = _require_owner(request)
     registry = getattr(request.app.state, "model_discovery", None)
     if registry is None:
         raise HTTPException(status_code=503, detail="Model discovery unavailable")
-    items = registry() if callable(registry) else registry
+    try:
+        items = await run_in_threadpool(registry, owner) if callable(registry) else registry
+    except Exception as exc:
+        logger.warning("Gateway model discovery unavailable (%s)", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Model discovery unavailable") from None
     return {"models": items or []}
 
 

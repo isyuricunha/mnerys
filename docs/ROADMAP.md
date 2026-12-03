@@ -952,7 +952,9 @@ existing shared endpoint or makes a private model the server default.
 Private setup requires a signed-in administrator. Explicit verification
 does not accept a stale catalog or modify the existing credential after
 a failed current model-list probe. The UI distinguishes listing models
-from generating a reply.
+from generating a reply. Gateway model discovery reads only enabled
+endpoints shared with or owned by the authenticated caller; it makes no
+provider requests.
 
 - Introduce incremental Web/CLI onboarding for user/agent identity,
   language, provider/model, credential mode, memory backend, tool
