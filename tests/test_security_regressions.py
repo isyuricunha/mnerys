@@ -1018,14 +1018,6 @@ def test_email_thread_rendering_sanitizes_body_html():
     assert "t.body_html" in text  # guard against the file being refactored away
 
 
-def test_session_html_export_escapes_name():
-    src = Path(__file__).resolve().parents[1] / "routes" / "session_routes.py"
-    text = src.read_text()
-    assert "safe_title = html.escape(session.name" in text
-    assert "<title>{session.name}" not in text
-    assert "<h1>{session.name}</h1>" not in text
-
-
 def test_mcp_oauth_page_escapes_reflected_values():
     src = Path(__file__).resolve().parents[1] / "routes" / "mcp" / "mcp_routes.py"
     text = src.read_text()

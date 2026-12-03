@@ -33,6 +33,7 @@ _SCENARIO = textwrap.dedent("""
         http.__enter__()
         assert app.state.gateway_reminders_scheduling is True
     creds = {"username": "setup-fixture", "password": "Fixture-Password-29!"}
+    export_name = 'Garden & "Kitchen"'
     headers = {"Origin": "http://local-test", "Sec-Fetch-Site": "same-origin"}
     checklist, reminders = "/api/v1/onboarding", "/api/v1/workflows/reminders"
     assert http.get(checklist, follow_redirects=False).status_code in (302, 303, 307, 401, 403)
@@ -115,7 +116,7 @@ _SCENARIO = textwrap.dedent("""
         assert selected_gateway.json()["endpoint_id"] == "settings-registry"
         assert selected_gateway.json()["revision"] == 3
         with SessionLocal.begin() as db:
-            db.add(Session(id="export-fixture", owner=creds["username"], name="Export fixture",
+            db.add(Session(id="export-fixture", owner=creds["username"], name=export_name,
                            endpoint_url="http://127.0.0.1:9/v1", model="fixture",
                            incarnation_id="export-epoch", revision=0))
             db.flush()
@@ -140,6 +141,7 @@ _SCENARIO = textwrap.dedent("""
             {"role":"assistant","content":"Saved reply <em>literal</em>."},
             {"role":"user","content":"Photo caption."},
         ]
+        assert cli_export.json()["name"] == web_export.json()["name"] == export_name
         assert cli_export.json()["messages"] == web_export.json()["messages"] == expected
         assert set(web_export.json()) == {"name", "model", "exported", "messages"}
         for kind in ("html", "txt", "md"):
@@ -148,6 +150,11 @@ _SCENARIO = textwrap.dedent("""
             assert "Hidden draft." not in exported.text and "fixture-bytes" not in exported.text
             assert "attachment;" in exported.headers["Content-Disposition"]
             if kind == "html":
+                escaped_name = "Garden &amp; &quot;Kitchen&quot;"
+                assert f"<title>{escaped_name}</title>" in exported.text
+                assert f"<h1>{escaped_name}</h1>" in exported.text
+                assert export_name not in exported.text
+                assert exported.headers["X-Content-Type-Options"] == "nosniff"
                 assert "&lt;em&gt;literal&lt;/em&gt;" in exported.text
         records = app.state.gateway_turn_records
         for token, epoch in (("saved-turn", "settings-epoch"), ("retired-turn", "old-epoch")):
@@ -308,7 +315,7 @@ _SCENARIO = textwrap.dedent("""
         exported = http.get("/api/v1/sessions/export-fixture/export")
         assert exported.status_code == 200 and len(exported.json()["messages"]) == 3
         metadata_only = http.get("/api/v1/sessions/export-fixture/settings")
-        assert metadata_only.status_code == 200 and metadata_only.json()["name"] == "Export fixture"
+        assert metadata_only.status_code == 200 and metadata_only.json()["name"] == export_name
         read_after_restart = http.get("/api/v1/sessions/export-fixture")
         assert read_after_restart.status_code == 200
         assert "Unmarked corrupt metadata." not in read_after_restart.text
