@@ -66,12 +66,13 @@ _SCENARIO = textwrap.dedent("""
         with SessionLocal.begin() as db:
             db.add(ModelEndpoint(id="settings-registry", owner=creds["username"], name="Pinned test",
                                  base_url="https://pinned.invalid/v1", endpoint_kind="api",
-                                 cached_models='["vendor/cached"]', pinned_models='["vendor/pinned"]',
+                                 cached_models='["vendor/cached"]', pinned_models='["vendor/pinned","vendor/second"]',
                                  is_enabled=True))
         current_models = http.get("/api/v1/models")
         assert current_models.status_code == 200, current_models.status_code
         assert current_models.json()["models"] == [
             {"id": "vendor/pinned", "host": "pinned.invalid", "endpoint_id": "settings-registry"},
+            {"id": "vendor/second", "host": "pinned.invalid", "endpoint_id": "settings-registry"},
         ]
         route = {"model": "vendor/pinned", "endpoint_id": "settings-registry",
                  "endpoint_url": "https://ignored.invalid/v1", "expected_revision": "1"}
@@ -92,6 +93,16 @@ _SCENARIO = textwrap.dedent("""
         assert stale_gateway.status_code == 409, stale_gateway.status_code
         gateway_settings = http.get(shared + "/settings").json()
         assert (gateway_settings["model"], gateway_settings["endpoint_id"]) == ("vendor/pinned", "settings-registry")
+        hidden_gateway = http.patch(shared, headers=headers, json={
+            "model": "vendor/cached", "name": "not selectable", "expected_revision": 2,
+        })
+        assert hidden_gateway.status_code == 400, hidden_gateway.status_code
+        selected_gateway = http.patch(shared, headers=headers, json={
+            "model": "vendor/second", "expected_revision": 2,
+        })
+        assert selected_gateway.status_code == 200, selected_gateway.text
+        assert selected_gateway.json()["endpoint_id"] == "settings-registry"
+        assert selected_gateway.json()["revision"] == 3
         text_import = http.post("/api/v1/attachments/text?format=md",
                                 headers={**headers, "Content-Type": "text/markdown"},
                                 content=b"Fixture text. No outbound model called.")
@@ -125,7 +136,7 @@ _SCENARIO = textwrap.dedent("""
         assert loaded.json()["status"] == "in_progress"
         assert loaded.json()["reviewed"] == ["identity"]
         settings = http.get("/api/v1/sessions/settings-fixture/settings").json()
-        assert (settings["name"], settings["revision"]) == ("From browser", 2)
+        assert (settings["name"], settings["revision"], settings["model"]) == ("From browser", 3, "vendor/second")
         saved = http.get(reminders)
         assert saved.status_code == 200, saved.status_code
         records = saved.json()["reminders"]

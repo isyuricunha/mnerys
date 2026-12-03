@@ -8,7 +8,7 @@ endpoint URLs and API keys are never accepted on this surface.
 """
 
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from typing import Any
 
 from core import database as core_database
@@ -192,10 +192,26 @@ def resolve_endpoint_row(owner: str, endpoint_id: str | None) -> ModelEndpoint:
         db.close()
 
 
-def validated_session_model(endpoint_row: Any, owner: str, model_hint: str | None) -> str:
-    """Validate the model hint against the endpoint registry, server-side."""
+def validated_session_model(
+    endpoint_row: Any, owner: str, model_hint: str | None, *, allow_live_bootstrap: bool = True,
+) -> str:
+    """Resolve configured choices before any optional, unconfigured-endpoint probe."""
+    from routes.model_routes import registered_picker_model_ids
+    from src.chatgpt_subscription import is_chatgpt_subscription_base
     from src.endpoint_resolver import build_chat_url, build_headers, normalize_base
     from src.llm_core import list_model_ids
+
+    if is_chatgpt_subscription_base(endpoint_row.base_url or "") and endpoint_row.owner != owner:
+        raise SessionStoreError("Model endpoint no longer exists")
+    configured = registered_picker_model_ids(endpoint_row)
+    has_inventory_state = any(
+        str(getattr(endpoint_row, key, None) or "").strip()
+        for key in ("cached_models", "pinned_models", "hidden_models")
+    )
+    if configured or has_inventory_state or not allow_live_bootstrap:
+        return _resolve_session_model(
+            configured, model_hint, empty_error="No selectable models at this endpoint",
+        )
 
     endpoint_url = build_chat_url(normalize_base(endpoint_row.base_url or ""))
     headers = build_headers(endpoint_row.api_key, endpoint_row.base_url or "") if (
@@ -336,13 +352,13 @@ def update_owner_session(
     endpoint_id: str | None = None, model_hint: str | None = None,
     cwd: str | None = None, reasoning_effort: str | None = None,
     expected_revision: int | None = None,
-    configured_model_ids: Callable[[ModelEndpoint], Iterable[str]] | None = None,
+    allow_live_model_bootstrap: bool = True,
 ) -> Any:
     """Validate the entire patch, then commit one revision-checked update.
 
-    The Web picker supplies its already configured registry projection; a
-    client that requests live inventory keeps the provider-backed contract.
-    The URL, binding, and credentials always come from the registered row.
+    The URL, binding, credentials, and visible choices come from the
+    registered row. Only a client allowing bootstrap may query a provider
+    when no inventory has been configured.
     """
     from src.endpoint_resolver import build_chat_url, build_headers, normalize_base
     from src.session_cwd import clearable_session_cwd
@@ -388,12 +404,8 @@ def update_owner_session(
     if model_hint or endpoint_id:
         endpoint_row = resolve_endpoint_row(owner, endpoint_id or current_endpoint_id)
         url = build_chat_url(normalize_base(endpoint_row.base_url or ""))
-        model = (
-            _resolve_session_model(
-                configured_model_ids(endpoint_row), model_hint,
-                empty_error="No selectable models at this endpoint",
-            ) if configured_model_ids is not None
-            else validated_session_model(endpoint_row, owner, model_hint)
+        model = validated_session_model(
+            endpoint_row, owner, model_hint, allow_live_bootstrap=allow_live_model_bootstrap,
         )
         changes.update(
             model=model, endpoint_url=url, endpoint_id=endpoint_row.id,

@@ -710,18 +710,8 @@ def setup_session_routes(
         if registered_pick or ordinary_settings:
             from src.gateway_session_store import SessionStoreError, update_owner_session
 
-            picker_inventory = None
-            if registered_pick:
-                from routes.model_routes import registered_picker_model_ids
-                from src.chatgpt_subscription import is_chatgpt_subscription_base
-
-                if any(isinstance(value, str) for value in (folder, yolo, yolo_confirm)):
-                    raise HTTPException(400, "Save folder and approval settings separately from the model.")
-
-                def picker_inventory(endpoint):
-                    if is_chatgpt_subscription_base(endpoint.base_url or "") and endpoint.owner != user:
-                        raise SessionStoreError("Model endpoint no longer exists")
-                    return registered_picker_model_ids(endpoint)
+            if registered_pick and any(isinstance(value, str) for value in (folder, yolo, yolo_confirm)):
+                raise HTTPException(400, "Save folder and approval settings separately from the model.")
 
             try:
                 saved = update_owner_session(
@@ -732,7 +722,7 @@ def setup_session_routes(
                     expected_revision=expected_revision if type(expected_revision) is int else None,
                     endpoint_id=endpoint_id.strip() if registered_pick else None,
                     model_hint=model.strip() if registered_pick else None,
-                    configured_model_ids=picker_inventory,
+                    allow_live_model_bootstrap=not registered_pick,
                 )
             except SessionStoreError as exc:
                 raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
