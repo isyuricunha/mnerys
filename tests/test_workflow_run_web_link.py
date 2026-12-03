@@ -1,6 +1,6 @@
 """A CLI workflow link reopens the shared owner-scoped run summary in Web."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import os
 import shutil
@@ -41,6 +41,7 @@ try {
       await tasks.getByRole('tab', { name: /^Tasks/ }).click();
       const paused = tasks.locator('#tasks-filter-chips').getByRole('button', { name: /^paused\s*\(/i });
       await paused.click();
+      assert.equal(await tasks.locator('.task-card[data-id="seedlings"]').count(), 0);
       const openHistory = async () => {
         const card = tasks.locator('.task-card[data-id="orchard"]');
         await card.getByTitle('Actions', { exact: true }).click();
@@ -120,7 +121,8 @@ def test_installed_cli_opens_exact_read_only_workflow_run_history(live_env, tmp_
                 ):
                     db.add(ScheduledTask(
                         id=identifier, owner=owner, name=identifier, schedule="once",
-                        next_run=instant, created_at=instant,
+                        next_run=instant,
+                        created_at=instant + timedelta(seconds=1) if identifier == "seedlings" else instant,
                         status="active" if identifier == "seedlings" else "paused",
                         prompt="Private fixture task text",
                     ))
@@ -128,6 +130,11 @@ def test_installed_cli_opens_exact_read_only_workflow_run_history(live_env, tmp_
                 for identifier in ("orchard", "recipes"):
                     db.add(TaskRun(id=identifier + "-run", task_id=identifier, started_at=instant,
                                    finished_at=instant, status="success", result="Private fixture result"))
+            unfiltered = json.loads(cli("workflows", "list", "--limit", "1", "--json"))
+            assert [row["id"] for row in unfiltered["workflows"]] == ["seedlings"]
+            paused = json.loads(cli("workflows", "list", "--status", "paused", "--limit", "1", "--json"))
+            assert paused["status_filter"] == "paused" and paused["has_more"] is False
+            assert [(row["id"], row["status"]) for row in paused["workflows"]] == [("orchard", "paused")]
             shared = "/workflows/orchard/runs"
             browser_history = web.get("/api/tasks/orchard/runs")
             assert browser_history.status_code == 200

@@ -71,3 +71,25 @@ def test_workflow_cli_refuses_unconfirmed_schedule_state(monkeypatch, tmp_path, 
     actual = capsys.readouterr()
     assert actual.out == ""
     assert "invalid workflow view" in actual.err
+
+
+@pytest.mark.parametrize("payload,valid", [
+    ({"workflows": [], "has_more": False}, False),
+    ({"workflows": [], "has_more": False, "status_filter": "active"}, False),
+    ({"workflows": [{"id": "garden", "status": "active"}], "has_more": False, "status_filter": "paused"}, False),
+    ({"workflows": [], "has_more": False, "status_filter": "paused"}, True),
+])
+def test_workflow_status_filter_requires_server_confirmation(payload, valid):
+    def respond(request):
+        assert request.method == "GET"
+        assert dict(request.url.params) == {"limit": "1", "status": "paused"}
+        return httpx.Response(200, json=payload)
+
+    from mnerys_cli.errors import MnerysCliError
+
+    with GatewayClient("https://fixture.invalid", "fixture", transport=httpx.MockTransport(respond)) as gateway:
+        if valid:
+            assert gateway.workflow_view("list", status_filter="paused", limit=1) == payload
+        else:
+            with pytest.raises(MnerysCliError, match="invalid workflow view"):
+                gateway.workflow_view("list", status_filter="paused", limit=1)

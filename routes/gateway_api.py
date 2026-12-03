@@ -999,8 +999,13 @@ def _workflow_view(request: Request, view: str, *args, limit: int) -> dict:
 
 
 @router.get("/workflows")
-def workflows(request: Request, response: Response, limit: int = Query(50, ge=1, le=100)) -> dict:
+def workflows(
+    request: Request, response: Response, limit: int = Query(50, ge=1, le=100),
+    status: Literal["active", "paused"] | None = Query(None),
+) -> dict:
     response.headers["Cache-Control"] = "no-store"
+    if status is not None:
+        return _workflow_view(request, "workflows", status, limit=limit)
     return _workflow_view(request, "workflows", limit=limit)
 
 

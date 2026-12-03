@@ -169,6 +169,7 @@ def build_parser() -> argparse.ArgumentParser:
     workflows.add_argument("view", nargs="?", default="list", choices=("list", "runs", "notifications", "link"))
     workflows.add_argument("workflow_id", nargs="?", help="workflow ID for runs or link")
     workflows.add_argument("--limit", type=int, help="number of recent entries, 1–100 (default 50)")
+    workflows.add_argument("--status", choices=("active", "paused"), help="filter the list by saved schedule status")
     workflows.add_argument("--json", action="store_true", help="structured output")
 
     reminders = _common_parser(subparsers, "reminders", "schedule private one-time Web reminders")

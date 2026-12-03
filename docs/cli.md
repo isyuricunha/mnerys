@@ -399,10 +399,16 @@ terminal state. Removed sessions cannot be opened through it.
 
 ```bash
 mnerys workflows list
+mnerys workflows list --status paused
 mnerys workflows runs WORKFLOW_ID --limit 20
 mnerys workflows link WORKFLOW_ID
 mnerys workflows notifications --json
 ```
+
+Filter the workflow list by `active` or `paused`, like the Web Tasks status
+chips. The Gateway applies the filter before taking the page, so the CLI
+does not overlook a match that falls outside the unfiltered result or
+assume an older server honored the filter.
 
 The normal run output labels both start and finish times, matching the saved
 Web history. The notification command returns the same ordered receipt

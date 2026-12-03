@@ -538,6 +538,8 @@ def cmd_onboarding(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 def cmd_workflows(args: argparse.Namespace) -> int:
+    if args.status is not None and args.view != "list":
+        raise UsageError("Only workflow list accepts a schedule status filter")
     if (args.view in {"runs", "link"}) != (args.workflow_id is not None):
         raise UsageError("Only workflow runs and link take a workflow ID")
     pattern = r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}" if args.view == "link" else r"[A-Za-z0-9_-]{1,128}"
@@ -557,7 +559,7 @@ def cmd_workflows(args: argparse.Namespace) -> int:
                 raise MnerysCliError("Gateway did not confirm that workflow's Web history")
             print(json.dumps({"url": url}) if args.json else url)
             return 0
-        result = client.workflow_view(args.view, workflow_id=args.workflow_id, limit=limit)
+        result = client.workflow_view(args.view, workflow_id=args.workflow_id, limit=limit, status_filter=args.status)
     if args.json:
         print(json.dumps(result, ensure_ascii=True, indent=2))
         return 0

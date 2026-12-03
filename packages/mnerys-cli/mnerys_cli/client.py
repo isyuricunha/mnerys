@@ -630,7 +630,10 @@ class GatewayClient:
             raise MnerysCliError("Gateway returned an invalid onboarding status") from None
         return {"status": status, "steps": steps, "reviewed": reviewed, "revision": revision}
 
-    def workflow_view(self, view: str, *, workflow_id: str | None = None, limit: int = 50) -> dict:
+    def workflow_view(
+        self, view: str, *, workflow_id: str | None = None, limit: int = 50,
+        status_filter: str | None = None,
+    ) -> dict:
         paths = {"list": ("/api/v1/workflows", "workflows"),
                  "notifications": ("/api/v1/workflows/notifications", "notifications")}
         if view == "runs" and workflow_id:
@@ -639,11 +642,21 @@ class GatewayClient:
             path, key = paths[view]
         else:
             raise ValueError("Invalid workflow view")
-        response = self._request("GET", path, params={"limit": limit})
+        params = {"limit": limit}
+        if status_filter is not None:
+            if key != "workflows" or status_filter not in ("active", "paused"):
+                raise ValueError("Invalid workflow schedule filter")
+            params["status"] = status_filter
+        response = self._request("GET", path, params=params)
         try:
             payload = response.json()
             rows = payload.get(key) if isinstance(payload, dict) else None
             if response.status_code != 200 or not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                raise ValueError
+            if status_filter is not None and (
+                payload.get("status_filter") != status_filter
+                or len(rows) > limit or any(row.get("status") != status_filter for row in rows)
+            ):
                 raise ValueError
             if type(payload.get("has_more")) is not bool:
                 raise ValueError
@@ -678,6 +691,8 @@ class GatewayClient:
             result["workflow_id"] = payload["workflow_id"]
         if schedule is not None:
             result["schedule_state"] = schedule
+        if status_filter is not None:
+            result["status_filter"] = status_filter
         return result
 
     def list_reminders(self) -> dict:

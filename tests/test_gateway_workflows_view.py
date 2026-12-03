@@ -53,6 +53,12 @@ def test_workflow_status_history_and_receipts_are_owner_scoped(tmp_path, monkeyp
             assert client.get(view + "/old/runs", headers=alice).status_code == 404
             assert client.get(view + "/missing/runs", headers=alice).status_code == 404
             assert client.get(view + "?limit=101", headers=alice).status_code == 422
+            assert client.get(view + "?status=completed", headers=alice).status_code == 422
+            no_paused = client.get(view + "?status=paused&limit=1", headers=alice).json()
+            assert no_paused == {"workflows": [], "has_more": False, "status_filter": "paused"}
+            active = client.get(view + "?status=active&limit=1", headers=alice).json()
+            assert active["status_filter"] == "active" and active["has_more"] is True
+            assert [item["id"] for item in active["workflows"]] == ["other"]
             history = client.get(view + "/reminder/runs", headers=alice)
             assert history.json() == {
                 "workflow_id": "reminder",

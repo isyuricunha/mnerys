@@ -2,6 +2,8 @@
 
 from datetime import timezone
 
+from sqlalchemy import func
+
 from core.database import NotificationLog, ScheduledTask, TaskRun
 from src.gateway_reminders import legacy_task_scope, visible_notification_scope
 
@@ -17,25 +19,29 @@ class GatewayWorkflowViews:
     def __init__(self, sessions):
         self._sessions = sessions
 
-    def workflows(self, owner, *, limit):
+    def workflows(self, owner, status_filter=None, *, limit):
         """Report persisted state only; no schedule resumption or capability checks."""
         with self._sessions() as db:
-            rows = db.query(
+            query = db.query(
                 ScheduledTask.id, ScheduledTask.name, ScheduledTask.status,
                 ScheduledTask.schedule, ScheduledTask.trigger_type,
                 ScheduledTask.next_run, ScheduledTask.last_run,
-            ).filter(ScheduledTask.owner == owner, legacy_task_scope()).order_by(
-                ScheduledTask.created_at.desc(), ScheduledTask.id.asc(),
-            ).limit(limit + 1).all()
-        return {
+            ).filter(ScheduledTask.owner == owner, legacy_task_scope())
+            if status_filter is not None:
+                query = query.filter(func.lower(ScheduledTask.status) == status_filter)
+            rows = query.order_by(ScheduledTask.created_at.desc(), ScheduledTask.id.asc()).limit(limit + 1).all()
+        result = {
             "workflows": [
-                {"id": identifier, "name": name, "status": status, "schedule": schedule,
+                {"id": identifier, "name": name, "status": status if status_filter is None else status.lower(),
+                 "schedule": schedule,
                  "trigger_type": trigger, "next_run": _timestamp(next_run), "last_run": _timestamp(last_run)}
                 for identifier, name, status, schedule, trigger, next_run, last_run in rows[:limit]
             ],
             "has_more": len(rows) > limit,
         }
-
+        if status_filter is not None:
+            result["status_filter"] = status_filter
+        return result
 
     def runs(self, owner, workflow_id, *, limit):
         with self._sessions() as db:
