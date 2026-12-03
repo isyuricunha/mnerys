@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 from urllib.parse import unquote, urlparse
-from sqlalchemy import DDL, event, create_engine, Column, String, Text, Boolean, DateTime, Integer, Float, ForeignKey, JSON, Index, func, inspect, text
+from sqlalchemy import DDL, event, create_engine, Column, String, Text, Boolean, DateTime, Integer, BigInteger, Float, ForeignKey, JSON, Index, func, inspect, text
 from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.types import TypeDecorator
 from sqlalchemy.ext.declarative import declarative_base, declared_attr
@@ -353,6 +353,35 @@ class BackgroundToolJob(Base):
     # delivered through a fenced writer.
     origin_incarnation_id = Column(String, nullable=True, default=None)
     created_at = Column(DateTime, default=utcnow_naive)
+
+
+class TelegramEnrollment(Base):
+    """Short-lived, two-channel pairing receipt. No plaintext codes."""
+    __tablename__ = "telegram_enrollments"
+
+    id = Column(String(32), primary_key=True)
+    bot_id = Column(BigInteger, nullable=False)
+    owner = Column(String, nullable=False, index=True)
+    session_id = Column(String, nullable=False)
+    incarnation_id = Column(String, nullable=False)
+    claim_digest = Column(String(64), nullable=False, unique=True)
+    confirmation_digest = Column(String(64), nullable=True)
+    sender_id = Column(BigInteger, nullable=True)
+    expires_at = Column(BigInteger, nullable=False, index=True)
+
+
+class TelegramSessionLink(Base):
+    """One exact, authenticated Telegram identity bound to one session lifetime."""
+    __tablename__ = "telegram_session_links"
+
+    bot_id = Column(BigInteger, primary_key=True)
+    sender_id = Column(BigInteger, primary_key=True)
+    chat_id = Column(BigInteger, primary_key=True)
+    # Telegram message_thread_id is positive; zero is the no-topic DB key.
+    thread_key = Column(BigInteger, primary_key=True)
+    owner = Column(String, nullable=False, index=True)
+    session_id = Column(String, nullable=False)
+    incarnation_id = Column(String, nullable=False)
 
 
 class GatewayTurn(Base):

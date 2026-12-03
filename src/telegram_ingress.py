@@ -6,14 +6,14 @@ approvals. Its trusted bindings must come from owner-authorized enrollment.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hmac import compare_digest
 import re
-from typing import Literal, Mapping
+from typing import Literal, Protocol
 
 
 _SECRET = re.compile(r"[A-Za-z0-9_-]{1,256}")
-_MAX_TELEGRAM_ID = (1 << 52) - 1
+TELEGRAM_MAX_ID = (1 << 52) - 1
 _MAX_TEXT = 4096
 
 
@@ -23,7 +23,7 @@ class TelegramIngressDenied(ValueError):
 
 def _id(value, *, minimum: int = 1) -> int:
     # JSON booleans and strings are not Telegram numeric IDs.
-    if type(value) is not int or not minimum <= value <= _MAX_TELEGRAM_ID:
+    if type(value) is not int or not minimum <= value <= TELEGRAM_MAX_ID:
         raise TelegramIngressDenied("Invalid Telegram identity")
     return value
 
@@ -32,6 +32,11 @@ def _id(value, *, minimum: int = 1) -> int:
 class TelegramBinding:
     owner_id: str
     session_id: str
+    incarnation_id: str | None = None
+
+
+class TelegramBindingLookup(Protocol):
+    def get(self, key: tuple[int, int, int | None]) -> TelegramBinding | None: ...
 
 
 @dataclass(frozen=True)
@@ -47,9 +52,75 @@ class TelegramInbound:
     binding: TelegramBinding
 
 
+_PAIRING_COMMAND = re.compile(r"/start ([A-Za-z0-9_-]{43})")
+_PAIRING_PROOF = object()
+
+
+@dataclass(frozen=True)
+class TelegramPairingClaim:
+    bot_id: int
+    sender_id: int
+    code: str = field(repr=False)
+    _proof: object = field(default=None, repr=False, compare=False)
+
+
+def require_telegram_pairing_claim(claim: TelegramPairingClaim) -> None:
+    proof = getattr(claim, "_proof", None)
+    if (
+        not isinstance(claim, TelegramPairingClaim) or not isinstance(proof, tuple)
+        or len(proof) != 4 or proof[0] is not _PAIRING_PROOF
+        or proof[1:] != (claim.bot_id, claim.sender_id, claim.code)
+    ):
+        raise TelegramIngressDenied("A verified Telegram pairing update is required")
+
+
+def _authenticate_webhook(presented_secret: str | None, configured_secret: str) -> None:
+    if (
+        not isinstance(configured_secret, str) or not _SECRET.fullmatch(configured_secret)
+        or not isinstance(presented_secret, str) or not _SECRET.fullmatch(presented_secret)
+        or not compare_digest(configured_secret, presented_secret)
+    ):
+        raise TelegramIngressDenied("Telegram webhook authentication failed")
+
+
+def read_telegram_pairing_claim(
+    update: dict, *, bot_id: int, presented_secret: str | None, configured_secret: str,
+) -> TelegramPairingClaim | None:
+    """Read a deep-link code only from an authenticated, human private chat.
+
+    Pairing messages never become Gateway chat turns. This verifies transport
+    and sender only; the store must still check the code and owner confirmation.
+    """
+    _authenticate_webhook(presented_secret, configured_secret)
+    if type(update) is not dict:
+        raise TelegramIngressDenied("Invalid Telegram update")
+    message = update.get("message")
+    text = message.get("text") if type(message) is dict else None
+    match = _PAIRING_COMMAND.fullmatch(text) if type(text) is str else None
+    if match is None:
+        return None
+    _id(update.get("update_id"), minimum=0)
+    _id(message.get("message_id"))
+    sender, chat = message.get("from"), message.get("chat")
+    if (
+        update.get("callback_query") is not None
+        or type(sender) is not dict or sender.get("is_bot") is not False
+        or type(chat) is not dict or chat.get("type") != "private"
+        or message.get("message_thread_id") is not None
+        or "sender_chat" in message or "forward_origin" in message
+        or type(message.get("date")) is not int or message["date"] <= 0
+    ):
+        raise TelegramIngressDenied("Pairing requires a direct Telegram message in the private chat")
+    sender_id = _id(sender.get("id"))
+    if _id(chat.get("id")) != sender_id:
+        raise TelegramIngressDenied("Telegram private chat identity does not match its sender")
+    bot_id = _id(bot_id)  # This comes from the verified bot installation.
+    return TelegramPairingClaim(bot_id, sender_id, match[1], (_PAIRING_PROOF, bot_id, sender_id, match[1]))
+
+
 def accept_telegram_update(
     update: dict, *, presented_secret: str | None, configured_secret: str,
-    bindings: Mapping[tuple[int, int, int | None], TelegramBinding],
+    bindings: TelegramBindingLookup,
 ) -> TelegramInbound | None:
     """Accept an exact (sender, chat, thread) match, never a looser default.
 
@@ -57,12 +128,7 @@ def accept_telegram_update(
     server-issued, owner/session-bound approval. Updates unsupported by this
     adapter can be acknowledged and ignored after authentication.
     """
-    if (
-        not isinstance(configured_secret, str) or not _SECRET.fullmatch(configured_secret)
-        or not isinstance(presented_secret, str) or not _SECRET.fullmatch(presented_secret)
-        or not compare_digest(configured_secret, presented_secret)
-    ):
-        raise TelegramIngressDenied("Telegram webhook authentication failed")
+    _authenticate_webhook(presented_secret, configured_secret)
     if type(update) is not dict:
         raise TelegramIngressDenied("Invalid Telegram update")
 
@@ -91,6 +157,8 @@ def accept_telegram_update(
         sender = message.get("from")
         kind = "text"
         content = message.get("text")
+        if type(content) is str and _PAIRING_COMMAND.fullmatch(content):
+            return None  # Enrollment must never send either code to a model.
         callback_id = None
 
     # Telegram's InaccessibleMessage variant has date == 0. Do not let
@@ -103,7 +171,7 @@ def accept_telegram_update(
     if "sender_chat" in message and kind == "text":
         raise TelegramIngressDenied("Telegram anonymous senders cannot be linked")
     sender_id = _id(sender.get("id"))
-    chat_id = _id(chat.get("id"), minimum=-_MAX_TELEGRAM_ID)
+    chat_id = _id(chat.get("id"), minimum=-TELEGRAM_MAX_ID)
     chat_kind = chat.get("type")
     if chat_kind == "private":
         if chat_id != sender_id:

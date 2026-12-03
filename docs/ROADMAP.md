@@ -886,8 +886,14 @@ sender, chat, and exact topic against a server-owned link. Text and
 callback data are separated; admission is not proof of an approved tool
 decision. Synthetic protocol fixtures exercise unknown senders, groups,
 private topics, inaccessible callback messages, and bad authentication.
-A real connector, durable owner enrollment, Gateway dispatch, and
-live acceptance are not implemented by this parser.
+Private one-to-one enrollment uses the authorized browser session and a
+short-lived Telegram deep-link code. Only the same browser owner/session
+can confirm the code returned in the verified private chat. Codes are
+hashed, claims are consumed once, and a link is rejected if its stored
+session incarnation no longer matches. This was tested against a
+disposable SQLite database, including a concurrent claim and restart.
+Group links, webhook setup, browser onboarding, Gateway dispatch, and
+live Telegram acceptance remain open.
 
 - Use the **same** Agent Core, session contracts, personas, models,
   permissions and tool results as Web/CLI/TUI. Telegram bot onboarding
