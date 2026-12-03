@@ -202,6 +202,7 @@ that ID to check state or replay events without starting new inference:
 ```bash
 mnerys turns status TURN_ID
 mnerys turns replay TURN_ID --after 0 --limit 100 --json
+mnerys turns link TURN_ID
 mnerys turns cancel TURN_ID --session SESSION_ID
 ```
 
@@ -209,6 +210,14 @@ Use the returned `last_sequence` to read the next page. An empty or
 finished replay page says nothing about whether the turn itself is
 finished; check `status`. Cancellation applies to the exact active
 turn and does not undo effects that might already have happened.
+
+`turns link` prints a Web URL locally without reading the saved token or
+contacting the server. Sign in to the same Mnerys account in a browser
+before following that URL. The page shows committed status and, when
+available, the saved completed reply as plain text. The URL does not grant
+access. Opening or reloading it does not start inference, accept a tool
+approval, or follow a live stream. Expired or removed sessions cannot be
+opened through it.
 
 ## Workflow history
 

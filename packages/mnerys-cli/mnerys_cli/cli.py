@@ -107,8 +107,8 @@ def build_parser() -> argparse.ArgumentParser:
     sessions.add_argument("--offset", type=int, help="history page offset")
     sessions.add_argument("--json", action="store_true", help="structured output")
 
-    turns = _common_parser(subparsers, "turns", "check, replay or cancel an existing turn")
-    turns.add_argument("action", choices=("status", "replay", "cancel"))
+    turns = _common_parser(subparsers, "turns", "check, replay, link or cancel an existing turn")
+    turns.add_argument("action", choices=("status", "replay", "link", "cancel"))
     turns.add_argument("turn_id", help="existing Gateway turn ID")
     turns.add_argument("--session", help="exact conversation ID for cancellation")
     turns.add_argument("--after", type=int, help="read events after this sequence")

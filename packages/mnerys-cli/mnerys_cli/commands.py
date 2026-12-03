@@ -13,6 +13,7 @@ import subprocess
 import sys
 import stat
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -24,6 +25,7 @@ from mnerys_cli.config import (
 from mnerys_cli.config import (
     load_profiles,
     resolve_endpoint,
+    resolve_endpoint_url,
     save_profile,
 )
 from mnerys_cli.errors import (
@@ -245,6 +247,22 @@ def cmd_sessions(args: argparse.Namespace) -> int:
     return 0
 
 
+def _turn_web_link(endpoint: str, turn_id: str) -> str:
+    try:
+        parsed = urlsplit(endpoint)
+        _ = parsed.port
+        if (
+            parsed.scheme not in {"http", "https"} or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+            or any(char in endpoint for char in "?#\\")
+            or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in endpoint)
+        ):
+            raise ValueError
+    except ValueError:
+        raise UsageError("A Web link requires a Gateway base URL without credentials, query or fragment") from None
+    return endpoint.rstrip("/") + "/turns/" + turn_id
+
+
 def cmd_turns(args: argparse.Namespace) -> int:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.turn_id):
         raise UsageError("Invalid turn ID")
@@ -257,23 +275,28 @@ def cmd_turns(args: argparse.Namespace) -> int:
     after, limit = (args.after if args.after is not None else 0), (args.limit if args.limit is not None else 100)
     if not 0 <= after <= 10_000_000 or not 1 <= limit <= 500:
         raise UsageError("Use a valid replay cursor and a limit between 1 and 500")
-    _require_profile(args)
-    with _client_for(args) as client:
-        if args.action == "replay":
-            result = client.replay_turn_page(args.turn_id, after=after, limit=limit)
-        else:
-            if args.action == "cancel":
-                reply = client.cancel_turn(args.turn_id, args.session)
-                if not isinstance(reply, dict) or reply.get("turn_id") != args.turn_id or reply.get("status") != "cancelled":
-                    raise MnerysCliError("Gateway did not confirm cancellation")
-                result = {"turn_id": args.turn_id, "status": "cancelled", "effects": "unknown"}
+    if args.action == "link":
+        endpoint = resolve_endpoint_url(load_profiles(), args.profile)
+        result = {"url": _turn_web_link(endpoint, args.turn_id)}
+    else:
+        with _client_for(args) as client:
+            if args.action == "replay":
+                result = client.replay_turn_page(args.turn_id, after=after, limit=limit)
             else:
-                reply = client.turn_snapshot(args.turn_id)
-                if not isinstance(reply, dict) or reply.get("turn_id") != args.turn_id or not isinstance(reply.get("status"), str):
-                    raise MnerysCliError("Gateway did not confirm the turn status")
-                result = {key: reply[key] for key in ("turn_id", "session_id", "status", "terminal") if key in reply}
+                if args.action == "cancel":
+                    reply = client.cancel_turn(args.turn_id, args.session)
+                    if not isinstance(reply, dict) or reply.get("turn_id") != args.turn_id or reply.get("status") != "cancelled":
+                        raise MnerysCliError("Gateway did not confirm cancellation")
+                    result = {"turn_id": args.turn_id, "status": "cancelled", "effects": "unknown"}
+                else:
+                    reply = client.turn_snapshot(args.turn_id)
+                    if not isinstance(reply, dict) or reply.get("turn_id") != args.turn_id or not isinstance(reply.get("status"), str):
+                        raise MnerysCliError("Gateway did not confirm the turn status")
+                    result = {key: reply[key] for key in ("turn_id", "session_id", "status", "terminal") if key in reply}
     if args.json:
         print(json.dumps(result, ensure_ascii=True, indent=2))
+    elif args.action == "link":
+        print(result["url"])
     elif args.action == "replay":
         for event in result["events"]:
             text = event["payload"].get("text") if event["kind"] in {"message.delta", "message.final"} else None

@@ -1,0 +1,75 @@
+"""Read-only, authenticated Web view of one persisted Gateway turn."""
+
+from html import escape
+import re
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import HTMLResponse
+
+from core.middleware import with_asgi_root_path
+from routes.auth_routes import SESSION_COOKIE
+from src.auth_helpers import is_delegated_credential
+
+router = APIRouter(tags=["turn view"])
+_TURN_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_STATUS = {
+    "running": "Still running",
+    "completed": "Completed",
+    "cancelled": "Cancelled",
+    "failed": "Failed",
+    "interrupted": "Interrupted",
+    "awaiting_approval": "Awaiting review",
+    "approval_decided": "Review recorded",
+}
+
+
+@router.get("/turns/{turn_id}", response_class=HTMLResponse)
+def turn_view(request: Request, turn_id: str) -> HTMLResponse:
+    """Read the exact saved result; never start, resume, or approve work."""
+    auth = getattr(request.app.state, "auth_manager", None)
+    lookup = getattr(auth, "get_username_for_token", None)
+    owner = None
+    if callable(lookup) and not is_delegated_credential(request):
+        owner = lookup(request.cookies.get(SESSION_COOKIE))
+    if not owner:
+        raise HTTPException(401, "Sign in to view this turn")
+    if not _TURN_ID.fullmatch(turn_id):
+        raise HTTPException(404, "Turn not found")
+    records = getattr(request.app.state, "gateway_turn_records", None)
+    if records is None:
+        raise HTTPException(503, "Saved turns are unavailable")
+
+    view = records.read_current_session_turn_view(turn_id=turn_id, owner=owner)
+    if view is None:
+        raise HTTPException(404, "Turn not found")
+
+    status = _STATUS.get(view["status"], "Unavailable")
+    text = view["text"]
+    result = (
+        f'<section aria-labelledby="answer"><h2 id="answer">Saved response</h2>'
+        f'<pre dir="auto">{escape(text)}</pre></section>'
+        if text else '<p>No completed response is available for this turn.</p>'
+    )
+    home = escape(with_asgi_root_path(request.scope, "/"), quote=True)
+    css = escape(with_asgi_root_path(request.scope, "/static/css/turn-view.css"), quote=True)
+    return HTMLResponse(
+        f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Saved turn · Mnerys</title>
+<link rel="stylesheet" href="{css}">
+</head><body><main>
+<a href="{home}">Back to Mnerys</a>
+<h1>Saved turn</h1>
+<p><strong>{status}</strong> · <span>Read only</span></p>
+<p class="turn-id"><span>Turn ID:</span> <code>{turn_id}</code></p>
+{result}
+<p class="hint">Reload to check the saved status. Viewing this page does not run the model.</p>
+</main></body></html>""",
+        headers={
+            "Cache-Control": "private, no-store",
+            "Referrer-Policy": "no-referrer",
+            "X-Robots-Tag": "noindex, nofollow",
+        },
+    )

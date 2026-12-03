@@ -77,12 +77,9 @@ def active_profile_name(profiles: dict, explicit: str | None) -> str | None:
     return profiles.get("active")
 
 
-def resolve_endpoint(profiles: dict, profile: str | None) -> tuple[str, str | None]:
-    """Return (endpoint, token) for the selected profile with env overrides."""
-    endpoint = os.environ.get("MNERYS_ENDPOINT")
-    token = os.environ.get("MNERYS_TOKEN")
-    if endpoint:
-        return endpoint, token
+def _endpoint_entry(profiles: dict, profile: str | None) -> tuple[str, str | None, dict | None]:
+    if endpoint := os.environ.get("MNERYS_ENDPOINT"):
+        return endpoint, None, None
     name = active_profile_name(profiles, profile)
     if not name:
         raise ConfigError(
@@ -95,6 +92,20 @@ def resolve_endpoint(profiles: dict, profile: str | None) -> tuple[str, str | No
     endpoint = entry.get("endpoint")
     if not endpoint:
         raise ConfigError(f"Profile {name!r} has no endpoint")
+    return endpoint, name, entry
+
+
+def resolve_endpoint_url(profiles: dict, profile: str | None) -> str:
+    """Read the configured URL without opening its credential."""
+    return _endpoint_entry(profiles, profile)[0]
+
+
+def resolve_endpoint(profiles: dict, profile: str | None) -> tuple[str, str | None]:
+    """Return (endpoint, token) for the selected profile with env overrides."""
+    endpoint, name, entry = _endpoint_entry(profiles, profile)
+    token = os.environ.get("MNERYS_TOKEN")
+    if entry is None or name is None:
+        return endpoint, token
     return endpoint, token or _read_credential(name, entry, profiles["profiles"])
 
 

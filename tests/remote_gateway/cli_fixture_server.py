@@ -37,6 +37,8 @@ from src import llm_core
 from src.gateway_admission import Principal
 from src.gateway_reminders import GatewayReminders
 from src.gateway_turn_events import TurnEvent, TurnOutcome, TypedTurnDelivery
+from src.gateway_turn_records import SqlTurnRecords
+from routes.turn_view_routes import router as turn_view_router
 from src.gateway_workflow_views import GatewayWorkflowViews
 from src.turn_service import TurnService
 
@@ -133,6 +135,11 @@ class FakeComposer:
         async def frames():
             async def event(kind, payload):
                 outcome.last_sequence += 1
+                if records is not None:
+                    records.append_event(
+                        turn_id=turn_id, owner=context_owner, sequence=outcome.last_sequence,
+                        kind=kind, payload=payload,
+                    )
                 return TurnEvent(outcome.last_sequence, kind, payload)
 
             for delta in deltas:
@@ -198,7 +205,10 @@ if prefs_path := os.environ.get("MNERYS_TEST_FIXTURE_PREFS_PATH"):
     from routes import prefs_routes
 
     prefs_routes.PREFS_FILE = prefs_path
-    app.state.auth_manager = SimpleNamespace(users={"alice": {"created": 100.0}}, get_privileges=lambda _owner: {})
+    app.state.auth_manager = SimpleNamespace(
+        users={"alice": {"created": 100.0}}, get_privileges=lambda _owner: {},
+        get_username_for_token={"owner-cookie": "alice", "other-cookie": "bob"}.get,
+    )
     app.state.gateway_reminders = GatewayReminders(factory, {"alice": 100.0}.get)
 app.state.session_manager = FixtureManager(factory)
 app.state.gateway_turns = FakeComposer()
@@ -209,11 +219,9 @@ app.state.chat_context_ports = SimpleNamespace()
 app.state.tool_approval_store = StubStore()
 app.state.model_discovery = [{"id": "m1", "host": "example.com"}]
 app.state.tool_discovery = ["manage_notes"]
-# The live fixture keeps the M3 flow: the detached run manager replays the
-# typed events from its own buffer, exactly like the M3 acceptance. The
-# durable record-backed endpoints (approvals listing) are covered by the
-# real-SQLite integration suite instead of this loopback server.
+app.state.gateway_turn_records = SqlTurnRecords(factory, GatewayTurn, GatewayTurnEvent, GatewayApproval)
 app.include_router(gateway_router)
+app.include_router(turn_view_router)
 
 
 @app.get("/api/health")

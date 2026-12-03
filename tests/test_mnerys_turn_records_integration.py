@@ -17,7 +17,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 from core.database import (
-    GatewayApproval, GatewayTurn, GatewayTurnEvent, Base,
+    GatewayApproval, GatewayTurn, GatewayTurnEvent, Base, Session as DbSession,
 )
 from src import turn_service as runtime
 from src.gateway_turn_records import SqlTurnRecords, TurnRecordError
@@ -55,7 +55,7 @@ def records_engine(request, tmp_path):
     try:
         Base.metadata.create_all(bind=engine, tables=[
             GatewayTurn.__table__, GatewayTurnEvent.__table__,
-            GatewayApproval.__table__,
+            GatewayApproval.__table__, DbSession.__table__,
         ])
         factory = sessionmaker(bind=engine, expire_on_commit=False)
         yield factory, engine
@@ -247,3 +247,31 @@ def test_finalized_turn_is_readable_by_a_fresh_interpreter(records_engine):
         check=True,
     )
     assert "TURN_RESTART_READ_OK" in job.stdout
+
+
+def test_saved_turn_view_projects_final_only_for_current_owned_incarnation(records_engine):
+    from uuid import uuid4
+
+    factory, _ = records_engine
+    records = _records(factory)
+    sid, incarnation, turn = (uuid4().hex for _ in range(3))
+    owner = "local-fixture-owner"
+    with factory.begin() as db:
+        db.add(DbSession(id=sid, owner=owner, incarnation_id=incarnation,
+                         name="Fixture", endpoint_url="http://127.0.0.1:9/v1", model="fixture"))
+    records.open_turn(owner=owner, session_id=sid, incarnation_id=incarnation, turn_id=turn)
+    records.append_event(turn_id=turn, owner=owner, sequence=1, kind="message.delta",
+                         payload={"text": "Uncommitted partial"})
+    records.append_event(turn_id=turn, owner=owner, sequence=2, kind="message.final",
+                         payload={"text": "Saved text", "extra": "Not part of the view"})
+    assert records.read_current_session_turn_view(turn_id=turn, owner=owner) == {
+        "status": "running", "text": None,
+    }
+    records.finalize_turn(turn_id=turn, owner=owner, status="completed")
+    assert records.read_current_session_turn_view(turn_id=turn, owner=owner) == {
+        "status": "completed", "text": "Saved text",
+    }
+    assert records.read_current_session_turn_view(turn_id=turn, owner="other-fixture-owner") is None
+    with factory.begin() as db:
+        db.get(DbSession, sid).incarnation_id = "another-lifetime"
+    assert records.read_current_session_turn_view(turn_id=turn, owner=owner) is None

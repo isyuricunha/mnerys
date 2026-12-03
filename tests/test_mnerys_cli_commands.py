@@ -416,3 +416,25 @@ def test_models_filter_uses_registered_endpoint_id_not_model_alias(monkeypatch, 
     ))
     assert main(["models", "list", "--endpoint-id", "provider-b", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == [{"id": "vendor/shared", "endpoint_id": "provider-b"}]
+
+
+def test_turn_link_uses_only_profile_url_and_refuses_userinfo(monkeypatch, capsys, tmp_path):
+    from mnerys_cli.cli import main
+    from mnerys_cli import config
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.delenv("MNERYS_ENDPOINT", raising=False)
+    monkeypatch.setattr(commands, "load_profiles", lambda: {
+        "active": "saved", "profiles": {"saved": {"endpoint": "https://fixture.invalid/mnerys/"}},
+    })
+
+    def no_secret(*_args):
+        pytest.fail("a view link must not access the profile credential")
+
+    monkeypatch.setattr(config, "_read_credential", no_secret)
+    assert main(["turns", "link", "fixture-turn", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"url": "https://fixture.invalid/mnerys/turns/fixture-turn"}
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://name:fixture-secret@fixture.invalid")
+    assert main(["turns", "link", "fixture-turn"]) == 2
+    out = capsys.readouterr()
+    assert not out.out and "fixture-secret" not in out.err

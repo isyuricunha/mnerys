@@ -103,6 +103,22 @@ _SCENARIO = textwrap.dedent("""
         assert selected_gateway.status_code == 200, selected_gateway.text
         assert selected_gateway.json()["endpoint_id"] == "settings-registry"
         assert selected_gateway.json()["revision"] == 3
+        records = app.state.gateway_turn_records
+        for token, epoch in (("saved-turn", "settings-epoch"), ("retired-turn", "old-epoch")):
+            records.open_turn(owner=creds["username"], session_id="settings-fixture",
+                              incarnation_id=epoch, turn_id=token)
+            records.append_event(turn_id=token, owner=creds["username"], sequence=1,
+                                 kind="message.final", payload={"text": "<em>literal reply</em>"})
+            records.finalize_turn(turn_id=token, owner=creds["username"], status="completed")
+        saved_view = http.get("/turns/saved-turn")
+        assert saved_view.status_code == 200, saved_view.text
+        assert "&lt;em&gt;literal reply&lt;/em&gt;" in saved_view.text
+        assert "<em>literal reply</em>" not in saved_view.text
+        assert saved_view.headers["Cache-Control"] == "private, no-store"
+        assert http.get("/turns/retired-turn").status_code == 404
+        with TestClient(app, base_url="http://local-test") as signed_out:
+            unauth = signed_out.get("/turns/saved-turn", follow_redirects=False)
+            assert unauth.status_code in (302, 401) and "literal reply" not in unauth.text
         text_import = http.post("/api/v1/attachments/text?format=md",
                                 headers={**headers, "Content-Type": "text/markdown"},
                                 content=b"Fixture text. No outbound model called.")
@@ -137,6 +153,8 @@ _SCENARIO = textwrap.dedent("""
         assert loaded.json()["reviewed"] == ["identity"]
         settings = http.get("/api/v1/sessions/settings-fixture/settings").json()
         assert (settings["name"], settings["revision"], settings["model"]) == ("From browser", 3, "vendor/second")
+        saved_view = http.get("/turns/saved-turn")
+        assert saved_view.status_code == 200 and "literal reply" in saved_view.text
         saved = http.get(reminders)
         assert saved.status_code == 200, saved.status_code
         records = saved.json()["reminders"]

@@ -377,3 +377,25 @@ def test_live_installed_cli_can_reopen_a_finished_turn_without_starting_another(
     refused = _cli(live_env, "turns", "cancel", turn, "--session", "session-1", check=False)
     assert refused.returncode != 0
     assert json.loads(_cli(live_env, "turns", "status", turn, "--json").stdout) == status
+
+
+
+def test_live_installed_cli_opens_the_same_saved_turn_on_web(live_env):
+    import re
+
+    import httpx
+
+    result = _cli(live_env, "chat", "Web recovery fixture", "--session", "session-1")
+    turn = re.search(r"Turn: ([a-z0-9_-]+)", result.stderr).group(1)
+    assert "Olá, CLI!" in result.stdout
+    link = _cli(live_env, "turns", "link", turn).stdout.strip()
+    assert link == live_env["endpoint"] + f"/turns/{turn}"
+    owner = {"Cookie": "odysseus_session=owner-cookie"}
+    summary = _cli(live_env, "turns", "status", turn, "--json").stdout
+    first = httpx.get(link, headers=owner)
+    assert first.status_code == 200 and "Olá, CLI!" in first.text
+    assert "Completed" in first.text and turn in first.text
+    assert httpx.get(link, headers=owner).text == first.text
+    assert _cli(live_env, "turns", "status", turn, "--json").stdout == summary
+    assert httpx.get(link, headers={"Cookie": "odysseus_session=other-cookie"}).status_code == 404
+    assert httpx.get(link, headers={"Authorization": "Bearer test-token"}).status_code == 401

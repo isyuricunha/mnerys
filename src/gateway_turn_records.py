@@ -465,6 +465,34 @@ class SqlTurnRecords:
                 return None
             return self._turn_dict(row)
 
+    def read_current_session_turn_view(self, *, turn_id: str, owner: str) -> dict | None:
+        """Project the saved answer for a still-existing, exact owned session."""
+        from sqlalchemy import and_, case
+        from core.database import Session
+
+        turn, event = self.turn_model, self.event_model
+        with self.session_factory() as db:
+            final = (
+                db.query(event.payload)
+                .filter(event.turn_id == turn.id, event.kind == "message.final")
+                .order_by(event.sequence.desc())
+                .limit(1).correlate(turn).scalar_subquery()
+            )
+            row = db.query(
+                turn.status, case((turn.status == "completed", final), else_=None).label("payload"),
+            ).select_from(turn).join(Session, and_(
+                Session.id == turn.session_id, Session.owner == turn.owner,
+                Session.incarnation_id == turn.incarnation_id,
+            )).filter(turn.id == turn_id, turn.owner == owner).first()
+        if row is None:
+            return None
+        try:
+            payload = json.loads(row.payload) if row.payload else None
+        except (TypeError, ValueError):
+            payload = None
+        text = payload.get("text") if isinstance(payload, dict) else None
+        return {"status": row.status, "text": text if isinstance(text, str) and text.strip() else None}
+
     def read_completed_text(self, *, turn_id: str, owner: str) -> str | None:
         """Return only the latest committed assistant text, never trace/events."""
         with self.session_factory() as db:
