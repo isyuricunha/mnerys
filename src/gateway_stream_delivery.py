@@ -2,7 +2,8 @@
 
 Only server-issued admission authorizes a turn. Client runtime hints select
 disconnect behavior but cannot grant session access, tool authority or change
-ownership. The raw SSE buffer stays process-local; durable Web audit is metadata only.
+ownership. The raw SSE buffer stays process-local. The durable audit can reference the
+exact saved reply, but stores no raw stream or copy of the conversation.
 """
 from dataclasses import dataclass
 from typing import Any, AsyncGenerator, AsyncIterator, Optional

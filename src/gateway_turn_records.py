@@ -476,21 +476,30 @@ class SqlTurnRecords:
         if after_text is not None and (type(after_text) is not int or not 0 <= after_text <= 10_000_000):
             raise TurnRecordError("Invalid text cursor")
 
-        def visible_text(raw):
+        def decode_payload(raw):
             try:
-                payload = json.loads(raw) if raw else None
+                parsed = json.loads(raw) if raw else None
             except (TypeError, ValueError, RecursionError):
-                return None
-            text = payload.get("text") if isinstance(payload, dict) else None
+                return {}
+            return parsed if isinstance(parsed, dict) else {}
+
+        def visible_text(raw):
+            text = decode_payload(raw).get("text")
             return text if isinstance(text, str) else None
 
         with self.session_factory() as db:
+            web_reference = turn.policy_version == "web-recovery-v1"
             final = (
-                db.query(event.payload).filter(event.turn_id == turn.id, event.kind == "message.final")
+                db.query(event.payload).filter(
+                    event.turn_id == turn.id,
+                    event.kind == case((web_reference, "turn.completed"), else_="message.final"),
+                )
                 .order_by(event.sequence.desc()).limit(1).correlate(turn).scalar_subquery()
             )
             query = db.query(
-                turn.status, case((turn.status == "completed", final), else_=None).label("payload"),
+                turn.status, turn.session_id, turn.incarnation_id,
+                web_reference.label("web_reference"),
+                case((turn.status == "completed", final), else_=None).label("payload"),
             ).select_from(turn).join(Session, and_(
                 Session.id == turn.session_id, Session.owner == turn.owner,
                 Session.incarnation_id == turn.incarnation_id,
@@ -502,10 +511,16 @@ class SqlTurnRecords:
                     event, and_(turn.status == "running", event.turn_id == turn.id,
                                 event.kind == "message.delta", event.sequence > after_text),
                 ).order_by(event.sequence.asc()).limit(64).all()
-        if not rows:
-            return None
-        row = rows[0]
-        text = visible_text(row.payload)
+            if not rows:
+                return None
+            row = rows[0]
+            if row.web_reference:
+                text = self._read_web_assistant_receipt(
+                    db, owner=owner, session_id=row.session_id, incarnation_id=row.incarnation_id,
+                    receipt=decode_payload(row.payload).get("assistant_receipt"),
+                )
+            else:
+                text = visible_text(row.payload)
         result = {"status": row.status, "text": text if text and text.strip() else None}
         if after_text is not None:
             preview, cursor, remaining = [], after_text, 16384
@@ -521,6 +536,34 @@ class SqlTurnRecords:
                     remaining -= len(preview[-1])
             result.update(preview="".join(preview), next_after_text=cursor)
         return result
+
+    @staticmethod
+    def _read_web_assistant_receipt(db, *, owner, session_id, incarnation_id, receipt) -> str | None:
+        """Resolve only the currently visible, exact original conversation row."""
+        from sqlalchemy import and_, func
+        from core.database import ChatMessage, Session
+        from src.gateway_session_export import _visible_content
+        from src.gateway_session_store import SessionStoreError, is_hidden_session_name
+        from src.saved_history_visibility import displayable_history_metadata
+
+        if type(receipt) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", receipt):
+            return None
+        row = db.query(Session.name, ChatMessage.content, ChatMessage.meta_data).select_from(Session).join(
+            ChatMessage, and_(ChatMessage.session_id == Session.id,
+                              ChatMessage.id == receipt, ChatMessage.role == "assistant"),
+        ).filter(
+            Session.id == session_id, Session.owner == owner, Session.incarnation_id == incarnation_id,
+            func.length(ChatMessage.content) <= _MAX_PAYLOAD_CHARS,
+        ).first()
+        if row is None or is_hidden_session_name(row.name) or (row.name or "").startswith("[CMP] "):
+            return None
+        metadata = displayable_history_metadata(row.meta_data)
+        if metadata is None or any(metadata.get(flag) for flag in ("stopped", "failure", "failed")):
+            return None
+        try:
+            return _visible_content(row.content)
+        except SessionStoreError:
+            return None
 
     def read_completed_text(self, *, turn_id: str, owner: str) -> str | None:
         """Return only the latest committed assistant text, never trace/events."""

@@ -201,6 +201,32 @@ _SCENARIO = textwrap.dedent("""
                 "turn_id": originated_id, "status": "completed", "text": "Four, from the local Web fixture.",
             }
         assert len(calls) == 1
+        os.environ["MNERYS_M21_WEB_CORE_CUTOVER"] = "1"
+        # The ordinary Web composer sends agent mode and no strict profile.
+        ordinary_web = http.post("/api/chat_stream", headers=headers, data={
+            "session": "web-origin-fixture", "message": "What is two plus three?",
+            "mode": "agent", "no_memory": "true", "use_rag": "false",
+        })
+        assert ordinary_web.status_code == 200, (ordinary_web.status_code, ordinary_web.text)
+        normal_id = ordinary_web.headers["x-odysseus-run-id"]
+        assert normal_id != originated_id and len(calls) == 2
+        observed = http.get(f"/api/v1/turns/{normal_id}/saved-view?after_text=0")
+        assert observed.json() == {
+            "turn_id": normal_id, "status": "completed", "text": "Four, from the local Web fixture.",
+            "preview": "", "next_after_text": 0,
+        }, (observed.status_code, observed.text)
+        projected = list(records.iter_events(turn_id=normal_id, owner=creds["username"]))
+        terminal = next(event for event in projected if event["kind"] == "turn.completed")
+        response_id = terminal["payload"]["assistant_receipt"]
+        with SessionLocal.begin() as db:
+            normal_message = db.get(ChatMessage, response_id)
+            assert normal_message.session_id == "web-origin-fixture"
+            normal_message.content = "Edited committed reply."
+        assert http.get(f"/api/v1/turns/{normal_id}/saved-view").json()["text"] == "Edited committed reply."
+        with SessionLocal.begin() as db:
+            db.delete(db.get(ChatMessage, response_id))
+        assert http.get(f"/api/v1/turns/{normal_id}/saved-view").json()["text"] is None
+        assert len(calls) == 2
         with TestClient(app, base_url="http://local-test") as signed_out:
             unauth = signed_out.get("/turns/saved-turn", follow_redirects=False)
             assert unauth.status_code in (302, 401) and "literal reply" not in unauth.text

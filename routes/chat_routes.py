@@ -4676,6 +4676,7 @@ def setup_chat_routes(
                                     used_memories=ctx.used_memories,
                                     do_research=effective_do_research,
                                     incognito=incognito,
+                                    share_web_receipt=not (compare_mode or tool_approval_continuation),
                                 )
                                 # Mark success before yielding events: a late
                                 # duplicate DONE or disconnect must not resave.
@@ -5089,6 +5090,7 @@ def setup_chat_routes(
                                             rag_sources=ctx.rag_sources,
                                             used_memories=ctx.used_memories,
                                             incognito=incognito,
+                                            share_web_receipt=not (compare_mode or tool_approval_continuation),
                                         )
                                         _terminal_saved = True
                                         if _saved_id:
@@ -5142,6 +5144,7 @@ def setup_chat_routes(
                                     rag_sources=ctx.rag_sources,
                                     used_memories=ctx.used_memories,
                                     incognito=incognito,
+                                    share_web_receipt=not (compare_mode or tool_approval_continuation),
                                 )
                                 # A completed Agent turn must be saved at
                                 # most once inside this stream, even on close.

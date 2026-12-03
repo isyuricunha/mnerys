@@ -17,7 +17,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 from core.database import (
-    GatewayApproval, GatewayTurn, GatewayTurnEvent, Base, Session as DbSession,
+    GatewayApproval, GatewayTurn, GatewayTurnEvent, Base, ChatMessage as DbChatMessage, Session as DbSession,
 )
 from src import turn_service as runtime
 from src.gateway_turn_records import SqlTurnRecords, TurnRecordError
@@ -55,7 +55,7 @@ def records_engine(request, tmp_path):
     try:
         Base.metadata.create_all(bind=engine, tables=[
             GatewayTurn.__table__, GatewayTurnEvent.__table__,
-            GatewayApproval.__table__, DbSession.__table__,
+            GatewayApproval.__table__, DbSession.__table__, DbChatMessage.__table__,
         ])
         factory = sessionmaker(bind=engine, expire_on_commit=False)
         yield factory, engine
@@ -316,3 +316,68 @@ def test_current_view_preview_is_bounded_and_never_promotes_partial_text(records
     assert records.read_current_session_turn_view(turn_id=turn, owner=owner, after_text=0) == {
         "status": "failed", "text": None, "preview": "", "next_after_text": 0,
     }
+
+
+def test_web_assistant_receipt_never_outlives_its_visible_message(records_engine):
+    from uuid import uuid4
+
+    factory, _ = records_engine
+    records = _records(factory)
+    sid, foreign_sid, incarnation, turn, receipt, foreign_receipt, foreign_turn = (
+        uuid4().hex for _ in range(7)
+    )
+    owner = "web-receipt-fixture"
+    with factory.begin() as db:
+        for target, person in ((sid, owner), (foreign_sid, "someone-else")):
+            db.add(DbSession(id=target, owner=person, incarnation_id=incarnation,
+                             name="Fixture", endpoint_url="http://127.0.0.1:9/v1", model="fixture"))
+        db.flush()
+        for target, message_id in ((sid, receipt), (foreign_sid, foreign_receipt)):
+            db.add(DbChatMessage(id=message_id, session_id=target, role="assistant", content="Original answer"))
+    for token, linked_message in ((turn, receipt), (foreign_turn, foreign_receipt)):
+        records.open_turn(owner=owner, session_id=sid, incarnation_id=incarnation,
+                          turn_id=token, policy_version="web-recovery-v1")
+        records.finalize_with_event(turn_id=token, owner=owner, status="completed",
+                                    kind="turn.completed", payload={"assistant_receipt": linked_message})
+    for cursor in (None, 0):
+        assert records.read_current_session_turn_view(turn_id=turn, owner=owner, after_text=cursor)["text"] == "Original answer"
+        assert records.read_current_session_turn_view(turn_id=foreign_turn, owner=owner, after_text=cursor)["text"] is None
+    assert records.read_current_session_turn_view(turn_id=turn, owner="someone-else") is None
+    with factory.begin() as db:
+        db.get(DbChatMessage, receipt).content = "Edited answer"
+    assert records.read_current_session_turn_view(turn_id=turn, owner=owner)["text"] == "Edited answer"
+    with factory.begin() as db:
+        db.get(DbChatMessage, receipt).meta_data = '{"hidden":true}'
+    assert records.read_current_session_turn_view(turn_id=turn, owner=owner)["text"] is None
+    with factory.begin() as db:
+        db.delete(db.get(DbChatMessage, receipt))
+    assert records.read_current_session_turn_view(turn_id=turn, owner=owner)["text"] is None
+    stored = list(records.iter_events(turn_id=turn, owner=owner))
+    assert [row["payload"] for row in stored] == [{"assistant_receipt": receipt}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["untrusted_frame", "ambiguous_writer", "failed_writer"])
+async def test_web_recovery_never_publishes_an_unconfirmed_assistant_reference(records_engine, scenario):
+    from uuid import uuid4
+
+    from src.gateway_web_recovery import WebRunJournal
+
+    factory, _ = records_engine
+    records = _records(factory)
+    journal = WebRunJournal(records, owner="alice", session_id=uuid4().hex, incarnation_id=uuid4().hex)
+
+    async def frames():
+        yield 'data: {"type":"message_saved","id":"not-a-trusted-receipt"}\n\n'
+        if scenario == "ambiguous_writer":
+            journal.observe_saved_assistant("assistant-one")
+            journal.observe_saved_assistant("assistant-two")
+        if scenario == "failed_writer":
+            journal.observe_saved_assistant("assistant-one")
+            yield 'event: error\ndata: {"code":"fixture-failed"}\n\n'
+        yield "data: [DONE]\n\n"
+
+    assert [frame async for frame in journal.wrap(frames())]
+    events = list(records.iter_events(turn_id=journal.turn_id, owner="alice"))
+    assert len(events) == 1 and "assistant_receipt" not in events[0]["payload"]
+    assert events[0]["kind"] == ("turn.failed" if scenario == "failed_writer" else "turn.completed")

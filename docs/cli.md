@@ -258,8 +258,11 @@ gate holds provider text until validation finishes, the clients show
 running status rather than bypassing that gate. The committed answer
 remains separate. The signed-in Web HTTP strict text profile also shares this
 view when the server enables that profile and durable records are
-available. The ordinary legacy Web composer is not migrated by this
-change and may have only saved status. Stopping or timing out in either
+available. With the Web Core recovery switch enabled, the ordinary
+signed-in Web composer can also share a completed reply. It reads the
+same saved conversation message rather than keeping a copy: edits show
+up on a later read, and hidden or removed replies no longer appear.
+Legacy runs without a confirmed saved reply still show status only. Stopping or timing out in either
 client does not cancel the turn. Web waits up to two minutes;
 CLI accepts 1–300 seconds and reports a timeout separately from a saved
 terminal state. Removed sessions cannot be opened through it.

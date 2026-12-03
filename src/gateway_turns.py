@@ -7,6 +7,7 @@ Web adapters from calling the unrestricted legacy run manager directly.
 
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
+import re
 from collections.abc import Mapping
 from typing import Any, AsyncGenerator, Callable, Iterable, Optional
 from uuid import uuid4
@@ -1047,9 +1048,24 @@ class GatewayTurns:
         do_research: bool = False,
         tool_events: list | None = None,
         incognito: bool = False,
+        share_web_receipt: bool = False,
     ) -> Any:
         """Persist through the inherited writer after owner-bound admission."""
-        return save_admitted_assistant_response(
+        journal = cursor = None
+        if (
+            share_web_receipt is True and not incognito and not do_research
+            and (last_metrics is None or isinstance(last_metrics, dict))
+        ):
+            from src.gateway_text_persistence import snapshot_session_receipts
+            from src.gateway_web_recovery import web_output_journal
+            if not any((last_metrics or {}).get(flag) for flag in ("failed", "failure", "stopped", "hidden")):
+                journal = web_output_journal(session, context_owner)
+                if journal is not None:
+                    try:
+                        cursor = snapshot_session_receipts(session)
+                    except AdmissionDenied:
+                        pass
+        saved = save_admitted_assistant_response(
             admission, session, session_manager, claimed_session_id,
             full_response, last_metrics,
             context_owner=context_owner,
@@ -1063,6 +1079,17 @@ class GatewayTurns:
             tool_events=tool_events,
             incognito=incognito,
         )
+        if journal is not None and cursor is not None and isinstance(saved, str):
+            from src.gateway_text_persistence import LegacyWriteNotConfirmed, require_new_session_receipt
+
+            try:
+                receipt = require_new_session_receipt(session, cursor, "assistant")
+            except LegacyWriteNotConfirmed:
+                pass
+            else:
+                if receipt == saved and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", receipt):
+                    journal.observe_saved_assistant(receipt)
+        return saved
 
     def open_composed_text_events(
         self,

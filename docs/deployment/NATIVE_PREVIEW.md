@@ -112,9 +112,10 @@ uv pip check --python /path/to/isolated-venv/bin/python
 
 The test builds and installs the client wheel separately, uses a temporary
 home, starts the native app on loopback, and connects through the normal
-login and chat-token flow. A loopback simulated provider supplies one Web
-text turn; the CLI checks the same reply after a native restart and after an
-archive restore into a new data directory. The test does not require live
+login and chat-token flow. Loopback simulated providers supply an opt-in Web text turn and an
+ordinary Web composer turn with Web Core recovery enabled. The CLI
+checks the original completed replies after restoring the archive into a
+new data directory. The test does not require live
 credentials, change a preview service, or exercise Docker, ARM or a freshly
 provisioned OS. This is a local check, not a deployment step.
 
