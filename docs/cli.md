@@ -144,6 +144,11 @@ A change is reflected in the header only after the server confirms the
 exact route. If another client changes the conversation while the picker
 is open, close and reopen the picker to review the current settings.
 
+In the TUI, **Ctrl+R** reads the current account-wide reasoning setting used
+by Web and the noninteractive CLI. Refreshing does not save a preference.
+If the setting cannot be read or the Gateway does not confirm your change,
+the picker stays unavailable until a fresh read succeeds.
+
 ## Profiles and credentials
 
 `mnerys connect --profile work --endpoint ...` stores a named profile in

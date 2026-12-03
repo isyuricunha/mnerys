@@ -28,6 +28,7 @@ from mnerys_cli.tui.widgets import (
 )
 
 logger = logging.getLogger("mnerys.tui.chat")
+_REASONING_LEVELS = ("auto", "off", "low", "medium", "high", "max")
 
 
 class ChatInput(TextArea):
@@ -60,6 +61,7 @@ class ChatScreen(Screen[None]):
 
     BINDINGS = [
         Binding("escape", "cancel_turn", "Cancel turn", priority=True, show=False),
+        Binding("ctrl+r", "refresh_reasoning", "Refresh reasoning", priority=True, show=False),
         Binding("ctrl+f", "open_search", "Search saved messages", priority=True, show=False),
         Binding("ctrl+s", "open_sessions", "Sessions", priority=True, show=False),
         Binding("a", "approve", "Approve", priority=True, show=False),
@@ -90,9 +92,8 @@ class ChatScreen(Screen[None]):
         self._sending = False
         self._active_message: AssistantMessage | None = None
         self._active_tracker: TurnTracker | None = None
-        self.reasoning_preference = "auto"
-        # Ignore Textual's mount-time Select.Changed event until Gateway GET completes.
-        self._loading_reasoning = True
+        self.reasoning_preference: str | None = None
+        self._reasoning_busy = False
 
     def compose(self):
         with Vertical():
@@ -101,15 +102,8 @@ class ChatScreen(Screen[None]):
             self.conversation = VerticalScroll(id="conversation")
             yield self.conversation
             yield Select(
-                [(label, value) for label, value in (
-                    ("Reasoning · Auto", "auto"),
-                    ("Reasoning · Off", "off"),
-                    ("Reasoning · Low", "low"),
-                    ("Reasoning · Medium", "medium"),
-                    ("Reasoning · High", "high"),
-                    ("Reasoning · Max", "max"),
-                )],
-                value="auto", allow_blank=False, id="reasoning-choice", disabled=self._search_preview,
+                [(f"Reasoning · {value.title()}", value) for value in _REASONING_LEVELS],
+                allow_blank=True, prompt="Reasoning · not confirmed", id="reasoning-choice", disabled=True,
             )
             yield ChatInput(
                 id="composer", placeholder="Message the Gateway… (Enter sends, Alt+Enter newline)",
@@ -120,7 +114,7 @@ class ChatScreen(Screen[None]):
         self._update_header()
         detail, self._initial_history = self._initial_history, None
         await self.reload_history(detail)
-        if not self._search_preview:
+        if self._begin_reasoning_io():
             await self._load_reasoning_preference()
         # Keyboard-first: typing must land in the composer the moment the
         # conversation opens; the scroll list otherwise keeps the focus.
@@ -131,43 +125,71 @@ class ChatScreen(Screen[None]):
         if not composer.disabled:
             composer.focus()
 
+    def _render_reasoning_preference(self) -> None:
+        selector = self.query_one("#reasoning-choice", Select)
+        # Textual queues Changed even for programmatic assignments. Suppress
+        # it at the widget rather than letting a read become a write.
+        with selector.prevent(Select.Changed):
+            selector.value = self.reasoning_preference or Select.NULL
+        selector.disabled = self._reasoning_busy or self.reasoning_preference is None
+        if selector.disabled:
+            selector.expanded = False
+
+    def _begin_reasoning_io(self) -> bool:
+        if self._search_preview or self._reasoning_busy:
+            return False
+        self._reasoning_busy = True
+        self.reasoning_preference = None
+        self._render_reasoning_preference()
+        return True
+
+    def action_refresh_reasoning(self) -> None:
+        if self._begin_reasoning_io():
+            self.run_worker(self._load_reasoning_preference, group="account-reasoning")
+
     async def _load_reasoning_preference(self) -> None:
-        self._loading_reasoning = True
         try:
             response = await self.client.reasoning()
-            preference = str(response.get("effort") or "auto")
-            if preference not in {"auto", "off", "low", "medium", "high", "max"}:
-                preference = "auto"
-            self.reasoning_preference = preference
-            self.query_one("#reasoning-choice", Select).value = preference
+            effort = response.get("effort")
+            if effort not in _REASONING_LEVELS:
+                raise MnerysCliError("Gateway returned an invalid reasoning preference")
+            self.reasoning_preference = effort
         except MnerysCliError as exc:
             await self.conversation.mount(SystemNotice(
-                f"could not load reasoning preference: {safe_markup(str(exc))}",
+                f"could not load reasoning preference: {safe_markup(exc)}. Ctrl+R to check again.",
                 tone="error",
             ))
         finally:
-            self._loading_reasoning = False
+            self._reasoning_busy = False
+            self._render_reasoning_preference()
 
-    async def on_select_changed(self, event: Select.Changed) -> None:
-        if event.select.id != "reasoning-choice" or self._loading_reasoning or self._search_preview:
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id != "reasoning-choice" or self._search_preview or self._reasoning_busy:
             return
-        value = str(event.value)
-        if value not in {"auto", "off", "low", "medium", "high", "max"}:
+        value = event.value
+        if self.reasoning_preference is None or value not in _REASONING_LEVELS:
+            self._render_reasoning_preference()
             return
+        if value != self.reasoning_preference and self._begin_reasoning_io():
+            self.run_worker(self._save_reasoning_preference(value), group="account-reasoning")
+
+    async def _save_reasoning_preference(self, value: str) -> None:
         try:
             response = await self.client.set_reasoning(value)
-            self.reasoning_preference = str(response["effort"])
+            if response.get("effort") != value:
+                raise MnerysCliError("Gateway did not confirm the requested reasoning preference")
+            self.reasoning_preference = value
             await self.conversation.mount(SystemNotice(
-                f"Global reasoning: {self.reasoning_preference} (Chat, Utility, Research)",
+                f"Global reasoning: {value} (Chat, Utility, Research)",
             ))
         except MnerysCliError as exc:
-            self._loading_reasoning = True
-            self.query_one("#reasoning-choice", Select).value = self.reasoning_preference
-            self._loading_reasoning = False
             await self.conversation.mount(SystemNotice(
-                f"reasoning preference not saved: {safe_markup(str(exc))}",
+                f"reasoning preference not confirmed: {safe_markup(exc)}. Ctrl+R to check again.",
                 tone="error",
             ))
+        finally:
+            self._reasoning_busy = False
+            self._render_reasoning_preference()
 
     def _update_header(self) -> None:
         name = safe_markup(self.session_name or self.session_id)
@@ -191,7 +213,7 @@ class ChatScreen(Screen[None]):
         archived = " · archived · read-only" if self._session_archived else ""
         if self._search_preview and not archived:
             archived = " · read-only preview"
-        keys = "escape close preview" if self._search_preview else "ctrl+s sessions · ctrl+f search"
+        keys = "escape close preview" if self._search_preview else "ctrl+s sessions · ctrl+f search · ctrl+r reasoning"
         self.header.update(
             f"[b]{name}[/]  [class='help-line']model {model}{route} · "
             f"{size}{archived} · {keys}[/]"

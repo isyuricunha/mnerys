@@ -893,16 +893,18 @@ async def put_reasoning_preference(body: ReasoningPreferenceBody, request: Reque
     """Store one account preference without changing another user's sessions."""
     owner = _require_owner(request)
     from src.global_reasoning import CHOICES, normalize_preference
-    from routes.prefs_routes import _load_for_user, _save_for_user
+    from routes.prefs_routes import set_user_preference
     try:
         effort = normalize_preference(body.effort)
     except ValueError as exc:
         raise HTTPException(400, "Unsupported reasoning preference") from exc
-    prefs = _load_for_user(owner)
-    # Keep explicit Auto as a non-empty owner override: an empty preference
-    # would accidentally inherit an administrator's global default.
-    prefs["default_reasoning_effort"] = effort
-    _save_for_user(owner, prefs)
+    # Update only this key under the preference store lock. A full snapshot
+    # written after another client's update could revert its unrelated settings.
+    # Explicit Auto is a nonempty owner override, not the global default.
+    try:
+        await run_in_threadpool(set_user_preference, owner, "default_reasoning_effort", effort)
+    except (OSError, ValueError):
+        raise HTTPException(503, "Reasoning preference is unavailable") from None
     return {"effort": effort, "choices": list(CHOICES),
             "scope": "account", "roles": ["chat", "utility", "research"]}
 
