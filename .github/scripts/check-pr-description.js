@@ -5,7 +5,6 @@
 module.exports = async ({ github, context, core }) => {
   const body   = context.payload.pull_request.body || '';
   const prNum  = context.payload.pull_request.number;
-  const MARKER = '<!-- pr-description-check-bot -->';
   const owner  = context.repo.owner;
   const repo   = context.repo.repo;
   const isMaintainerPreview =
@@ -76,8 +75,7 @@ module.exports = async ({ github, context, core }) => {
     descriptionProblems.push('**How to Test** — explain how a reviewer can verify this change. Numbered steps, the commands you ran, or a short code block all work — give a sentence or two of real detail (not just "tested locally").');
   }
 
-  // Classify paths from GitHub's API. This workflow runs in the privileged base
-  // context, so it must never check out or execute code from the PR branch.
+  // Classify paths using GitHub's read-only API, not input interpolated into code.
   const changedFiles = await github.paginate(github.rest.pulls.listFiles, {
     owner, repo, pull_number: prNum, per_page: 100,
   });
@@ -124,15 +122,11 @@ module.exports = async ({ github, context, core }) => {
   const screenshotSection = section('Screenshots / clips');
   const hasVisualEvidence = /!\[[^\]]*\]\([^)]+\)|<(?:img|video|source)\b[^>]*(?:src|href)=|https?:\/\/[^\s)]+/i.test(screenshotSection);
   const evidenceGaps = [];
-  let needsRuntimeValidation = false;
-  let needsVisualEvidence = false;
 
   if (classification === 'backend/runtime' || classification === 'UI-sensitive') {
     if (appRan && appNotRun) {
-      needsRuntimeValidation = true;
       evidenceGaps.push('The app-run and explicit not-run boxes are both checked. Select the one state that is true.');
     } else if (!appRan) {
-      needsRuntimeValidation = true;
       if (appNotRun) {
         evidenceGaps.push('The author explicitly reports that app/runtime validation was not performed.');
       } else {
@@ -143,118 +137,32 @@ module.exports = async ({ github, context, core }) => {
 
   if (classification === 'UI-sensitive') {
     if (!screenshotChecked) {
-      needsVisualEvidence = true;
       evidenceGaps.push('The screenshot/clip checkbox is not checked for this UI-sensitive change.');
     }
     if (!hasVisualEvidence) {
-      needsVisualEvidence = true;
       evidenceGaps.push('The Screenshots / clips section does not contain an actual attachment or link.');
-    }
-  }
-
-  // ── Comment ──────────────────────────────────────────────────────────────
-  const comments = await github.paginate(github.rest.issues.listComments, {
-    owner, repo, issue_number: prNum, per_page: 100,
-  });
-  const existing = comments.find(c => (c.body ?? '').includes(MARKER));
-
-  if (descriptionProblems.length === 0 && evidenceGaps.length === 0) {
-    if (existing) {
-      await github.rest.issues.deleteComment({ owner, repo, comment_id: existing.id });
-    }
-  } else {
-    const commentLines = [MARKER];
-    if (descriptionProblems.length > 0) {
-      commentLines.push(
-        '⚠️ **PR description — action needed**',
-        '',
-        'The following required sections are missing or incomplete. Please update the PR description to address them:',
-        '',
-        descriptionProblems.map(problem => `- ${problem}`).join('\n'),
-      );
-    } else {
-      commentLines.push(
-        '⚠️ **PR description is complete; validation evidence is still outstanding**',
-        '',
-        `Changed-file classification: **${classification}**.`,
-      );
-    }
-    if (evidenceGaps.length > 0) {
-      commentLines.push(
-        '',
-        '**Author-reported runtime / visual state**',
-        '',
-        evidenceGaps.map(gap => `- ${gap}`).join('\n'),
-        '',
-        'Checkboxes are author attestations. GitHub Actions results remain the execution evidence for CI; this check does not prove that a local command ran.',
-      );
-    }
-    commentLines.push(
-      '',
-      '---',
-      '_This comment updates automatically when the description or changed files change._',
-    );
-    const commentBody = commentLines.join('\n');
-
-    if (existing) {
-      await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body: commentBody });
-    } else {
-      await github.rest.issues.createComment({ owner, repo, issue_number: prNum, body: commentBody });
-    }
-  }
-
-  // ── Labels ────────────────────────────────────────────────────────────────
-  // These labels are expected to already exist in the repo — managing the
-  // repo's label set is the maintainer's job, not this workflow's. We check a
-  // label exists before applying it (issues.addLabels would otherwise silently
-  // create a missing label) and fail soft — warn and skip — if it's absent.
-  async function labelExists(name) {
-    try {
-      await github.rest.issues.getLabel({ owner, repo, name });
-      return true;
-    } catch (e) {
-      if (e.status === 404) return false;
-      if (e.status === 403) {
-        core.warning(`Could not inspect label "${name}" — token lacks label read access; skipping.`);
-        return false;
-      }
-      throw e;
-    }
-  }
-
-  async function setLabel(name, wanted) {
-    if (wanted && await labelExists(name)) {
-      try {
-        await github.rest.issues.addLabels({ owner, repo, issue_number: prNum, labels: [name] });
-      } catch (e) {
-        // Fail soft on a token that can't write labels so a label permission
-        // problem never masks the actual description verdict.
-        if (e.status !== 403 && e.status !== 404) throw e;
-        core.warning(`Could not add "${name}" — label is unavailable or the token lacks label write access; skipping.`);
-      }
-    } else if (wanted) {
-      core.warning(`Label "${name}" does not exist in the repo — skipping. Create it once to enable labelling.`);
-    } else {
-      try {
-        await github.rest.issues.removeLabel({ owner, repo, issue_number: prNum, name });
-      } catch (e) {
-        if (e.status !== 404 && e.status !== 410 && e.status !== 403) throw e;
-      }
     }
   }
 
   const descriptionComplete = descriptionProblems.length === 0;
   const evidenceComplete = evidenceGaps.length === 0;
-  const isDraft = Boolean(context.payload.pull_request.draft);
-  await setLabel(
-    'ready for review',
-    descriptionComplete && evidenceComplete && !isDraft,
-  );
-  await setLabel('needs work', !descriptionComplete);
-  await setLabel('needs runtime validation', needsRuntimeValidation);
-  await setLabel('needs visual evidence', needsVisualEvidence);
-
+  const readyForReview = descriptionComplete && evidenceComplete && !context.payload.pull_request.draft;
+  const report = [
+    '## PR description and evidence',
+    '',
+    `Changed-file classification: **${classification}**.`,
+    '',
+    readyForReview ? 'Ready for review.' : 'Not marked ready for review.',
+    '',
+    ...descriptionProblems.map(problem => `- ${problem}`),
+    ...evidenceGaps.map(gap => `- ${gap}`),
+    '',
+    'Author attestations do not replace the GitHub Actions execution results.',
+  ];
+  await core.summary.addRaw(report.join('\n')).write();
+  for (const gap of evidenceGaps) core.warning(gap);
   if (!descriptionComplete) {
-    core.setFailed(`PR description has ${descriptionProblems.length} issue(s) — see bot comment for details.`);
+    core.setFailed(`PR description has ${descriptionProblems.length} issue(s); see the check summary.`);
   }
+  return { classification, descriptionComplete, evidenceComplete, readyForReview };
 };
