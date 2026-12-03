@@ -38,38 +38,14 @@ def _stub_heavy(monkeypatch):
             monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
 
 
-def _setup_isolated_db(monkeypatch):
+def _setup_isolated_db(monkeypatch, tmp_path):
     import core.database as cd
-    B = declarative_base()
-
-    class ScheduledTask(B):
-        __tablename__ = "scheduled_tasks"
-        id = Column(String, primary_key=True)
-        owner = Column(String)
-        name = Column(String, default="t")
-        prompt = Column(Text)
-        task_type = Column(String, default="llm")
-        next_run = Column(DateTime, index=True)
-        last_run = Column(DateTime)
-        status = Column(String, default="active")
-        run_count = Column(Integer, default=0)
-
-    class TaskRun(B):
-        __tablename__ = "task_runs"
-        id = Column(String, primary_key=True)
-        task_id = Column(String)
-        started_at = Column(DateTime)
-        finished_at = Column(DateTime)
-        status = Column(String, default="queued")
-        error = Column(Text)
-
-    eng = create_engine("sqlite:///:memory:")
-    B.metadata.create_all(eng)
+    eng = create_engine(f"sqlite:///{tmp_path / 'restart.db'}")
+    cd.Base.metadata.create_all(eng)
     monkeypatch.setattr(cd, "engine", eng)
-    monkeypatch.setattr(cd, "SessionLocal", sessionmaker(bind=eng, autocommit=False, autoflush=False))
-    monkeypatch.setattr(cd, "ScheduledTask", ScheduledTask)
-    monkeypatch.setattr(cd, "TaskRun", TaskRun)
-    return cd, ScheduledTask, TaskRun
+    monkeypatch.setattr(cd, "SessionLocal", sessionmaker(bind=eng, autoflush=False))
+    return cd, cd.ScheduledTask, cd.TaskRun
+
 
 
 def test_scheduler_utcnow_preserves_naive_utc_contract():
@@ -81,10 +57,10 @@ def test_scheduler_utcnow_preserves_naive_utc_contract():
     assert abs((now - _test_utcnow()).total_seconds()) < 2
 
 
-def _drive_scheduler(monkeypatch, pre_start_setup=None):
+def _drive_scheduler(monkeypatch, tmp_path, pre_start_setup=None):
     """Build a TaskScheduler bypassing __init__ and run start() + two polls."""
     _stub_heavy(monkeypatch)
-    cd, ScheduledTask, TaskRun = _setup_isolated_db(monkeypatch)
+    cd, ScheduledTask, TaskRun = _setup_isolated_db(monkeypatch, tmp_path)
 
     from src.task_scheduler import TaskScheduler
     sch = TaskScheduler.__new__(TaskScheduler)
@@ -139,7 +115,7 @@ def _drive_scheduler(monkeypatch, pre_start_setup=None):
     return cd, ScheduledTask, TaskRun, real_dispatches
 
 
-def test_restart_does_not_re_dispatch_overdue_task(monkeypatch):
+def test_restart_does_not_re_dispatch_overdue_task(monkeypatch, tmp_path):
     """After restart, an overdue active task should fire at most once across
     two consecutive polls (the first poll re-fires it, but next_run is then
     advanced so the second poll does not)."""
@@ -154,7 +130,7 @@ def test_restart_does_not_re_dispatch_overdue_task(monkeypatch):
         db.commit()
         db.close()
 
-    cd, ScheduledTask, TaskRun, dispatched = _drive_scheduler(monkeypatch, _setup)
+    cd, ScheduledTask, TaskRun, dispatched = _drive_scheduler(monkeypatch, tmp_path, _setup)
 
     db = cd.SessionLocal()
     t = db.query(ScheduledTask).filter(ScheduledTask.id == "t_due_1").first()
@@ -170,7 +146,7 @@ def test_restart_does_not_re_dispatch_overdue_task(monkeypatch):
     )
 
 
-def test_startup_does_not_advance_fresh_tasks(monkeypatch):
+def test_startup_does_not_advance_fresh_tasks(monkeypatch, tmp_path):
     """Tasks whose next_run is in the future must be untouched by the startup
     sweep — only overdue ones get pushed forward."""
     future = _test_utcnow() + timedelta(hours=2)
@@ -183,7 +159,7 @@ def test_startup_does_not_advance_fresh_tasks(monkeypatch):
         db.commit()
         db.close()
 
-    cd, ScheduledTask, TaskRun, dispatched = _drive_scheduler(monkeypatch, _setup)
+    cd, ScheduledTask, TaskRun, dispatched = _drive_scheduler(monkeypatch, tmp_path, _setup)
 
     db = cd.SessionLocal()
     t = db.query(ScheduledTask).filter(ScheduledTask.id == "t_fresh").first()
@@ -194,7 +170,7 @@ def test_startup_does_not_advance_fresh_tasks(monkeypatch):
     assert len(dispatched) == 0
 
 
-def test_startup_does_not_advance_paused_tasks(monkeypatch):
+def test_startup_does_not_advance_paused_tasks(monkeypatch, tmp_path):
     """A paused task with an old next_run is not overdue for execution —
     it should not be advanced by the startup sweep."""
     def _setup(cd, ScheduledTask, TaskRun):
@@ -208,7 +184,7 @@ def test_startup_does_not_advance_paused_tasks(monkeypatch):
         db.commit()
         db.close()
 
-    cd, ScheduledTask, TaskRun, dispatched = _drive_scheduler(monkeypatch, _setup)
+    cd, ScheduledTask, TaskRun, dispatched = _drive_scheduler(monkeypatch, tmp_path, _setup)
 
     db = cd.SessionLocal()
     t = db.query(ScheduledTask).filter(ScheduledTask.id == "t_paused").first()

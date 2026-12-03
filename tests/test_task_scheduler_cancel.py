@@ -4,54 +4,19 @@ import threading
 import pytest
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import Column, DateTime, String, Text, create_engine
-from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 
 def _setup_db(tmp_path, monkeypatch):
     import core.database as cd
 
-    base = declarative_base()
-
-    class ScheduledTask(base):
-        __tablename__ = "scheduled_tasks"
-
-        id = Column(String, primary_key=True)
-        owner = Column(String)
-        name = Column(String)
-        task_type = Column(String, default="llm")
-        action = Column(String)
-        status = Column(String, default="active")
-        next_run = Column(DateTime)
-        last_run = Column(DateTime)
-        prompt = Column(Text, default='')
-        request_authority_json = Column(Text)
-        trigger_type = Column(String, default='schedule')
-        schedule = Column(String, default='daily')
-        scheduled_time = Column(String, default='08:00')
-        scheduled_day = Column(String)
-        scheduled_date = Column(DateTime)
-        cron_expression = Column(String)
-
-    class TaskRun(base):
-        __tablename__ = "task_runs"
-
-        id = Column(String, primary_key=True)
-        task_id = Column(String)
-        started_at = Column(DateTime)
-        finished_at = Column(DateTime)
-        status = Column(String)
-        result = Column(Text)
-        error = Column(Text)
-        model = Column(String)
-
     engine = create_engine(f"sqlite:///{tmp_path / 'tasks.db'}")
-    base.metadata.create_all(engine)
-    session_local = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    cd.Base.metadata.create_all(engine)
+    session_local = sessionmaker(bind=engine, autoflush=False)
     monkeypatch.setattr(cd, "SessionLocal", session_local)
-    monkeypatch.setattr(cd, "ScheduledTask", ScheduledTask)
-    monkeypatch.setattr(cd, "TaskRun", TaskRun)
-    return session_local, ScheduledTask, TaskRun
+    return session_local, cd.ScheduledTask, cd.TaskRun
+
 
 
 def test_stop_task_cleans_up_queued_handle_and_run(tmp_path, monkeypatch):
@@ -124,11 +89,11 @@ def test_stop_task_cleans_up_queued_handle_and_run(tmp_path, monkeypatch):
 def test_cancel_keeps_event_loop_responsive_during_database_lock(tmp_path, monkeypatch, mode, lock_mode):
     session_local, ScheduledTask, TaskRun = _setup_db(tmp_path, monkeypatch)
     with session_local() as db:
-        if mode.startswith('queued'):
-            db.add(ScheduledTask(id='locked-task', owner='alice', name='Fixture',
-                task_type='llm', status='active',
-                next_run=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=1)))
-        else:
+        db.add(ScheduledTask(id='locked-task', owner='alice', name='Fixture',
+            task_type='llm', status='active', schedule='daily', scheduled_time='08:00',
+            next_run=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=1)))
+        db.flush()
+        if not mode.startswith('queued'):
             db.add(TaskRun(id='locked-run', task_id='locked-task', status='running'))
         db.commit()
     from src.task_scheduler import TaskScheduler
@@ -192,6 +157,7 @@ def test_running_task_cancel_keeps_event_loop_responsive_during_database_lock(tm
     with session_local() as db:
         db.add(ScheduledTask(id='running-task', owner='alice', name='Fixture action',
             task_type='action', action='fixture_wait', status='active',
+            schedule='daily', scheduled_time='08:00', prompt='',
             request_authority_json=seal_task_authority('', 'action', 'fixture_wait', owner='alice')))
         db.commit()
     started = asyncio.Event()

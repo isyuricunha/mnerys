@@ -134,7 +134,7 @@ provisioned OS. This is a local check, not a deployment step.
 **Implemented native deployment workflow:**
 
 1. Prepare a candidate release from a **clean `main` checkout** using a fixed Git revision and a separate Python 3.12 virtual environment. The running version stays active during preparation.
-2. Validate the candidate with selected regression tests and JavaScript syntax checks. This avoids starting duplicate agents, schedulers or background workers against live state.
+2. Validate the candidate with selected regression tests and JavaScript syntax checks. This avoids starting duplicate agents, schedulers or background workers against live state. Keep the old scheduler stopped before changing versions against the same database, especially when upgrading from a build that does not record task-run ownership.
 3. Check for database-sensitive source changes and **refuse migration-risk revisions** without a separately reviewed migration and recovery plan.
 4. Take a **private, restricted snapshot** of persistent files and remaining SQLite databases (via the SQLite online backup API). For a PostgreSQL-backed preview, also create and verify a PostgreSQL 17 custom-format archive with the private backup helper **before** promotion. Keep previous releases.
 5. Update the native `systemd` service and private source revision, then perform a **short, controlled restart**.

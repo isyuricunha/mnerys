@@ -1064,9 +1064,17 @@ pollers use the same durable receipt for a given task and exact saved UTC
 due instant. SQLite and PostgreSQL 17 tests hold the first run open while
 another poller tries to launch it, and verify that a rescheduled occurrence
 cannot start from an obsolete queue entry. Explicit manual executions are
-still distinct. This does not fence independent worker startups, resume
-arbitrary effects, or undo work that already began. Skipped runs remain
-visible in the workflow history.
+still distinct. A new scheduler process leaves another worker's live
+receipt alone. Each queued receipt and its expiring ownership are
+stored together; the worker renews that ownership using the database
+clock. An abandoned queued run never started and can be rescheduled.
+An abandoned running occurrence has an unknown outcome: the receipt
+becomes aborted, and an unchanged automatic schedule is paused for
+review rather than silently firing again. This does not resume
+arbitrary effects, cancel a remote worker, or undo work that already
+began. Stop the old scheduler before upgrading from a version that
+does not record this ownership. Skipped runs remain visible in the
+workflow history.
 
 - Deliver shared workflow definitions, scheduled/conditional jobs,
   long-running resumable tasks, notifications, MCP-powered integrations

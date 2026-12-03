@@ -1,0 +1,341 @@
+"""A startup reconciles abandoned, not another live worker's scheduler rows."""
+
+import asyncio
+from datetime import datetime, timedelta
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from core import database
+from src.builtin_actions import TaskNoop
+from src.task_scheduler import TaskScheduler
+from tests.test_task_scheduler_queued_claim import isolated_legacy_session_database, store
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scheduled", (False, True))
+async def test_starting_second_worker_leaves_active_receipt_alone(store, monkeypatch, scheduled):
+    now = datetime(2090, 12, 3, 12, 0)
+    future = now + timedelta(hours=1)
+    with store.begin() as db:
+        task = db.get(database.ScheduledTask, "selected")
+        task.schedule = "daily"
+        task.trigger_type = "schedule"
+        task.scheduled_time = "13:00"
+        task.next_run = future
+
+    entered = asyncio.Event()
+    release_action = asyncio.Event()
+    idle_worker = asyncio.Event()
+    seen = []
+
+    async def inert_loop():
+        await idle_worker.wait()
+
+    async def dispatch(task, run_id):
+        seen.append((task.id, run_id))
+        entered.set()
+        await release_action.wait()
+        raise TaskNoop("No outward effects")
+
+    async def quiet(_reason):
+        return None
+
+    monkeypatch.setattr("src.task_scheduler._utcnow", lambda: now)
+    monkeypatch.setattr("src.interactive_gate.has_foreground_activity", lambda: False)
+    monkeypatch.setattr("src.interactive_gate.wait_for_interactive_quiet", quiet)
+    first, second = TaskScheduler(None), TaskScheduler(None)
+    for worker in (first, second):
+        # This isolates startup reconciliation, not the unrelated Notes loop.
+        monkeypatch.setattr(worker, "_loop", inert_loop)
+        monkeypatch.setattr(worker, "_note_pings_loop", inert_loop)
+    monkeypatch.setattr(first, "_execute_action", dispatch)
+    await first.start()
+    due_at = now - timedelta(seconds=1) if scheduled else None
+    if due_at is not None:
+        with store.begin() as db:
+            db.get(database.ScheduledTask, "selected").next_run = due_at
+    pending = asyncio.create_task(first._execute_task("selected", scheduled_for=due_at))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        assert len(seen) == 1 and seen[0][0] == "selected"
+        run_id = seen[0][1]
+        with store() as db:
+            assert db.get(database.TaskRun, run_id).status == "running"
+        await second.start()
+        from routes.task import task_routes
+        monkeypatch.setattr(task_routes, "SessionLocal", store)
+        monkeypatch.setattr(task_routes, "get_current_user", lambda _request: "alice")
+        app = FastAPI()
+        app.include_router(task_routes.setup_task_routes(second))
+        async with httpx.AsyncClient(base_url="http://fixture.test", transport=httpx.ASGITransport(app=app)) as web:
+            refused = await web.post("/api/tasks/selected/stop")
+        assert refused.status_code == 404 and "on this worker" in refused.json()["detail"]
+        with store() as db:
+            assert db.get(database.TaskRun, run_id).status == "running"
+            assert db.get(database.ScheduledTask, "selected").next_run == (due_at or future)
+    finally:
+        release_action.set()
+        await asyncio.wait_for(pending, timeout=5)
+        await second.stop()
+        await first.stop()
+
+
+async def _wait_for_lease(store):
+    async with asyncio.timeout(5):
+        while True:
+            with store() as db:
+                lease = db.query(database.TaskRunLease).first()
+                if lease is not None:
+                    return lease.run_id, lease.holder
+            await asyncio.sleep(0.02)
+
+
+def _expire(store, run_id):
+    with store.begin() as db:
+        db.get(database.TaskRunLease, run_id).expires_epoch = 1
+
+
+def _schedule(store, due_at):
+    with store.begin() as db:
+        task = db.get(database.ScheduledTask, "selected")
+        task.schedule = "daily"
+        task.trigger_type = "schedule"
+        task.scheduled_time = "13:00"
+        task.next_run = due_at
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("effect_error,rescheduled", ((False, False), (True, False), (False, True)))
+async def test_expired_running_receipt_requires_review_even_if_old_worker_returns(
+    store, monkeypatch, effect_error, rescheduled,
+):
+    from src import task_run_leases
+
+    now = datetime(2090, 12, 3, 12, 0)
+    due_at = now - timedelta(minutes=1)
+    _schedule(store, due_at)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def execute(_task, run_id):
+        entered.set()
+        await release.wait()
+        if effect_error:
+            raise RuntimeError("Synthetic late error")
+        return "Synthetic completed action", True
+
+    async def no_delivery(*args, **kwargs):
+        pytest.fail("An expired receipt must not deliver an action result")
+
+    async def quiet(_reason):
+        return None
+
+    monkeypatch.setattr("src.task_scheduler._utcnow", lambda: now)
+    monkeypatch.setattr("src.interactive_gate.has_foreground_activity", lambda: False)
+    monkeypatch.setattr("src.interactive_gate.wait_for_interactive_quiet", quiet)
+    original, observer = TaskScheduler(None), TaskScheduler(None)
+    monkeypatch.setattr(original, "_execute_action", execute)
+    monkeypatch.setattr(original, "_deliver_task_result", no_delivery)
+    pending = asyncio.create_task(original._execute_task("selected", scheduled_for=due_at))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        run_id, holder = await _wait_for_lease(store)
+        newer = now + timedelta(hours=4)
+        if rescheduled:
+            _schedule(store, newer)
+        _expire(store, run_id)
+        assert task_run_leases.renew(store, run_id, holder) is False
+        observer._recover_task_runs()
+        with store() as db:
+            assert db.get(database.TaskRun, run_id).status == "aborted"
+            task = db.get(database.ScheduledTask, "selected")
+            if rescheduled:
+                assert task.status == "active" and task.next_run == newer
+            else:
+                assert task.status == "paused" and task.next_run is None
+    finally:
+        release.set()
+        await asyncio.wait_for(pending, timeout=5)
+    with store() as db:
+        receipt = db.get(database.TaskRun, run_id)
+        assert receipt.status == "aborted" and "delivery may have occurred" in receipt.error
+        assert db.query(database.NotificationLog).count() == 0
+        assert db.get(database.TaskRunLease, run_id) is None
+
+
+@pytest.mark.asyncio
+async def test_expired_queued_receipt_releases_due_time_without_executing(store, monkeypatch):
+    now = datetime(2090, 12, 3, 12, 0)
+    due_at = now - timedelta(minutes=1)
+    _schedule(store, due_at)
+    with store.begin() as db:
+        # Use the native model slot to keep this receipt queued before admission.
+        db.get(database.ScheduledTask, "selected").task_type = "llm"
+
+    async def no_execute(*args, **kwargs):
+        pytest.fail("Original expired queued receipt was dispatched")
+
+    monkeypatch.setattr("src.task_scheduler._utcnow", lambda: now)
+    original, observer = TaskScheduler(None), TaskScheduler(None)
+    await original._run_semaphore.acquire()
+    monkeypatch.setattr(original, "_execute_llm_task", no_execute)
+    pending = asyncio.create_task(original._execute_task("selected", scheduled_for=due_at))
+    try:
+        run_id, _ = await _wait_for_lease(store)
+        _expire(store, run_id)
+        observer._recover_task_runs()
+    finally:
+        original._run_semaphore.release()
+        await asyncio.wait_for(pending, timeout=5)
+    retry_at = now + timedelta(seconds=60)
+    with store() as db:
+        receipt = db.get(database.TaskRun, run_id)
+        assert receipt.status == "aborted" and "delivery may have occurred" not in receipt.error
+        task = db.get(database.ScheduledTask, "selected")
+        assert task.status == "active" and task.next_run == retry_at
+        assert db.get(database.TaskRunLease, run_id) is None
+
+    async def quiet(_reason):
+        return None
+
+    calls = []
+
+    async def recovered_turn(task, db):
+        calls.append(task.id)
+        raise TaskNoop("New passive occurrence")
+
+    monkeypatch.setattr("src.interactive_gate.wait_for_interactive_quiet", quiet)
+    monkeypatch.setattr("src.interactive_gate.has_foreground_activity", lambda: False)
+    monkeypatch.setattr(observer, "_execute_llm_task", recovered_turn)
+    await observer._execute_task("selected", scheduled_for=retry_at)
+    assert not calls  # The saved retry is not due yet.
+    monkeypatch.setattr("src.task_scheduler._utcnow", lambda: retry_at)
+    await observer._execute_task("selected", scheduled_for=retry_at)
+    assert calls == ["selected"]
+    with store() as db:
+        assert sorted(row.status for row in db.query(database.TaskRun).all()) == ["aborted", "skipped"]
+
+
+@pytest.mark.asyncio
+async def test_delivery_commit_cannot_flush_a_provisional_success_over_recovery(store, monkeypatch):
+    now = datetime(2090, 12, 3, 12, 0)
+    due_at = now - timedelta(minutes=1)
+    _schedule(store, due_at)
+
+    async def quiet(_reason):
+        return None
+
+    monkeypatch.setattr("src.task_scheduler._utcnow", lambda: now)
+    monkeypatch.setattr("src.interactive_gate.has_foreground_activity", lambda: False)
+    monkeypatch.setattr("src.interactive_gate.wait_for_interactive_quiet", quiet)
+    original, observer = TaskScheduler(None), TaskScheduler(None)
+    receipt_ids = []
+
+    async def execute(_task, run_id):
+        receipt_ids.append(run_id)
+        return "Synthetic output", True
+
+    async def delivery(_task, _result, db, **_kwargs):
+        _expire(store, receipt_ids[0])
+        assert observer._recover_task_runs()
+        # Like the native session delivery, the callback can commit the
+        # caller's session. Only its output may be pending, not run success.
+        db.commit()
+
+    monkeypatch.setattr(original, "_execute_action", execute)
+    monkeypatch.setattr(original, "_deliver_task_result", delivery)
+    await original._execute_task("selected", scheduled_for=due_at)
+    assert len(receipt_ids) == 1
+    with store() as db:
+        assert db.get(database.TaskRun, receipt_ids[0]).status == "aborted"
+        assert db.get(database.ScheduledTask, "selected").status == "paused"
+        assert db.query(database.NotificationLog).count() == 0
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_renews_a_live_lease_using_the_database_clock(store, monkeypatch):
+    from sqlalchemy import select
+    from src import task_run_leases
+
+    now = datetime(2090, 12, 3, 12, 0)
+    await_release = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def action(_task, run_id):
+        entered.set()
+        await await_release.wait()
+        raise TaskNoop("Synthetic")
+
+    async def quiet(_reason):
+        return None
+
+    monkeypatch.setattr("src.task_scheduler._utcnow", lambda: now)
+    monkeypatch.setattr("src.interactive_gate.has_foreground_activity", lambda: False)
+    monkeypatch.setattr("src.interactive_gate.wait_for_interactive_quiet", quiet)
+    monkeypatch.setattr(task_run_leases, "HEARTBEAT_SECONDS", 0.025)
+    scheduler = TaskScheduler(None)
+    monkeypatch.setattr(scheduler, "_execute_action", action)
+    pending = asyncio.create_task(scheduler._execute_task("selected"))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        run_id, holder = await _wait_for_lease(store)
+        with store.begin() as db:
+            soon = db.scalar(select(task_run_leases.db_epoch(db))) + 10
+            db.get(database.TaskRunLease, run_id).expires_epoch = soon
+        async with asyncio.timeout(5):
+            while True:
+                with store() as db:
+                    current = db.get(database.TaskRunLease, run_id)
+                    assert current.holder == holder
+                    if current.expires_epoch > soon:
+                        break
+                await asyncio.sleep(0.02)
+    finally:
+        await_release.set()
+        await asyncio.wait_for(pending, timeout=5)
+    with store() as db:
+        assert db.get(database.TaskRun, run_id).status == "skipped"
+        assert db.get(database.TaskRunLease, run_id) is None
+
+
+def test_lease_table_can_be_added_without_rewriting_legacy_history(store):
+    from sqlalchemy import inspect
+
+    with store.begin() as db:
+        engine = db.get_bind()
+        db.add(database.TaskRun(id="prior", task_id="selected", status="success", result="Saved"))
+    database.TaskRunLease.__table__.drop(engine)
+    assert not inspect(engine).has_table("task_run_leases")
+    database.Base.metadata.create_all(engine)
+    with store() as db:
+        assert db.get(database.TaskRun, "prior").result == "Saved"
+        assert db.query(database.TaskRunLease).count() == 0
+
+
+@pytest.mark.asyncio
+async def test_receipt_without_committed_ownership_is_not_dispatched(store, monkeypatch):
+    from sqlalchemy import event
+
+    scheduler = TaskScheduler(None)
+    attempted = []
+
+    def reject_lease(_mapper, _connection, lease):
+        attempted.append(lease.run_id)
+        raise OSError("Synthetic lease persistence failure")
+
+    async def refuse_execution(*args, **kwargs):
+        pytest.fail("The action started without a committed receipt lease")
+
+    monkeypatch.setattr(scheduler, "_execute_task_locked", refuse_execution)
+    scheduler._executing.add("selected")
+    event.listen(database.TaskRunLease, "before_insert", reject_lease)
+    try:
+        await scheduler._execute_task("selected")
+    finally:
+        event.remove(database.TaskRunLease, "before_insert", reject_lease)
+    assert len(attempted) == 1
+    assert not scheduler._task_handles and not scheduler._executing
+    with store() as db:
+        assert db.query(database.TaskRun).count() == 0
+        assert db.query(database.TaskRunLease).count() == 0

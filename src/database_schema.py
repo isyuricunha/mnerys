@@ -894,6 +894,16 @@ class TaskRun(Base):
     )
 
 
+class TaskRunLease(Base):
+    """Internal ownership record for a queued or running scheduler receipt."""
+    __tablename__ = "task_run_leases"
+
+    run_id = Column(String, ForeignKey("task_runs.id", ondelete="CASCADE"), primary_key=True)
+    holder = Column(String, nullable=False)
+    expires_epoch = Column(BigInteger, nullable=False, index=True)
+    scheduled_for = Column(DateTime, nullable=True)
+
+
 class NotificationLog(Base):
     """Persisted task notifications, including completion and error text."""
     __tablename__ = "notification_logs"

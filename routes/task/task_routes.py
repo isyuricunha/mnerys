@@ -980,7 +980,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             db.close()
         stopped = await task_scheduler.stop_task(task_id)
         if not stopped:
-            raise HTTPException(404, "Task is not running")
+            raise HTTPException(404, "No running task could be stopped on this worker")
         return {"ok": True, "message": "Task stopped"}
 
     @router.get("/runs/recent")
