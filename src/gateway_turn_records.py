@@ -465,6 +465,43 @@ class SqlTurnRecords:
                 return None
             return self._turn_dict(row)
 
+    def read_owned_turn_session_reference(self, *, turn_id: str, owner: str) -> tuple[str, str] | None:
+        """Return only the session reference needed for a fenced list read."""
+        turn = self.turn_model
+        with self.session_factory() as db:
+            row = db.query(turn.session_id, turn.incarnation_id).filter(
+                turn.id == turn_id, turn.owner == owner,
+            ).first()
+        return (row.session_id, row.incarnation_id) if row else None
+
+    def list_current_session_turns(
+        self, *, session_id: str, owner: str, limit: int, incarnation_id: str | None = None,
+    ) -> list[dict] | None:
+        """List recent IDs for the exact current conversation lifetime only."""
+        from sqlalchemy import and_
+        from core.database import Session
+        from src.gateway_session_store import is_hidden_session_name
+
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise TurnRecordError("Invalid saved turn list limit")
+        turn = self.turn_model
+        with self.session_factory() as db:
+            query = db.query(
+                Session.name, turn.id, turn.status, turn.created_at,
+            ).select_from(Session).outerjoin(turn, and_(
+                turn.session_id == Session.id, turn.owner == Session.owner,
+                turn.incarnation_id == Session.incarnation_id,
+            )).filter(Session.id == session_id, Session.owner == owner)
+            if incarnation_id is not None:
+                query = query.filter(Session.incarnation_id == incarnation_id)
+            rows = query.order_by(turn.created_at.desc(), turn.id.desc()).limit(limit).all()
+        if not rows or is_hidden_session_name(rows[0].name) or (rows[0].name or "").startswith("[CMP] "):
+            return None
+        return [{
+            "turn_id": row.id, "status": row.status,
+            "created_at": _as_utc_naive(row.created_at).isoformat() + "Z" if row.created_at else None,
+        } for row in rows if row.id is not None]
+
     def read_current_session_turn_view(
         self, *, turn_id: str, owner: str, after_text: int | None = None,
     ) -> dict | None:

@@ -381,3 +381,30 @@ async def test_web_recovery_never_publishes_an_unconfirmed_assistant_reference(r
     events = list(records.iter_events(turn_id=journal.turn_id, owner="alice"))
     assert len(events) == 1 and "assistant_receipt" not in events[0]["payload"]
     assert events[0]["kind"] == ("turn.failed" if scenario == "failed_writer" else "turn.completed")
+
+
+def test_saved_turn_list_uses_current_owner_lifetime_and_a_bounded_order(records_engine):
+    from datetime import datetime
+    from uuid import uuid4
+
+    factory, _ = records_engine
+    records = _records(factory)
+    session_id, hidden_id, empty_id, stale, first, second = (uuid4().hex for _ in range(6))
+    owner = "turn-list-fixture"
+    with factory.begin() as db:
+        for sid, label in ((session_id, "Visible"), (hidden_id, "[CMP] Hidden"), (empty_id, "Empty")):
+            db.add(DbSession(id=sid, owner=owner, incarnation_id="current", name=label,
+                             endpoint_url="http://127.0.0.1:9/v1", model="fixture"))
+    for identifier, lifetime, day in ((first, "current", 1), (second, "current", 2), (stale, "retired", 3)):
+        records.open_turn(owner=owner, session_id=session_id, incarnation_id=lifetime, turn_id=identifier)
+        with factory.begin() as db:
+            db.get(GatewayTurn, identifier).created_at = datetime(2026, 12, day)
+    assert records.list_current_session_turns(session_id=session_id, owner=owner, limit=1) == [
+        {"turn_id": second, "status": "running", "created_at": "2026-12-02T00:00:00Z"},
+    ]
+    assert [row["turn_id"] for row in records.list_current_session_turns(
+        session_id=session_id, owner=owner, limit=100,
+    )] == [second, first]
+    assert records.list_current_session_turns(session_id=session_id, owner="foreign", limit=1) is None
+    assert records.list_current_session_turns(session_id=hidden_id, owner=owner, limit=1) is None
+    assert records.list_current_session_turns(session_id=empty_id, owner=owner, limit=1) == []

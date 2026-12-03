@@ -526,6 +526,23 @@ def check_session_image_input(session_id: str, request: Request, response: Respo
     return {"session_id": session_id, "image_input": True}
 
 
+@router.get("/sessions/{session_id}/turns")
+def list_session_turns(
+    session_id: str, request: Request, response: Response,
+    limit: int = Query(default=25, ge=1, le=100),
+) -> dict:
+    """Discover exact existing turn IDs, without reading content or model state."""
+    owner = _require_owner(request)
+    records = _records_for(request)
+    if records is None:
+        raise HTTPException(503, "Saved turns are unavailable")
+    turns = records.list_current_session_turns(session_id=session_id, owner=owner, limit=limit)
+    if turns is None:
+        raise HTTPException(404, "Conversation not found")
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"session_id": session_id, "turns": turns}
+
+
 @router.get("/sessions/{session_id}/settings")
 def conversation_settings(session_id: str, request: Request, response: Response) -> dict:
     from src.gateway_session_store import SessionStoreError, read_session_settings

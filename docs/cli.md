@@ -231,6 +231,7 @@ The chat command prints its turn ID to stderr. After a disconnect, use
 that ID to check state or replay events without starting new inference:
 
 ```bash
+mnerys turns list --session CONVERSATION_ID --limit 20
 mnerys turns status TURN_ID
 mnerys turns watch TURN_ID --wait 120
 mnerys turns watch TURN_ID --live
@@ -250,8 +251,11 @@ offers **Open saved turn** on the streamed reply. The page also gives
 you the exact CLI watch command. Sign in to the same Mnerys account in a
 browser before following that URL. The page shows committed status and, when
 available, the saved completed reply as plain text. The URL does not grant
-access. Opening or reloading it does not start inference or accept a tool
-approval. Choose **Watch status** on the active Web page, or use
+access. **Recent turns in this conversation** opens the same read-only
+index in the browser. If you no longer have the link, `turns list --session ID` lists
+recent IDs and status for that exact current conversation, without model
+calls or message text. Opening or reloading a saved view does not start
+inference or accept a tool approval. Choose **Watch status** on the active Web page, or use
 `turns watch`, to check the same saved turn until it settles. Web also
 shows a bounded live preview of already-recorded assistant text from
 Gateway turns, and `--live` opts the CLI into the same preview on standard

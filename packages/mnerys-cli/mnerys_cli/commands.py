@@ -302,14 +302,19 @@ def _watch_saved_turn(client: GatewayClient, turn_id: str, *, seconds: int, live
 
 
 def cmd_turns(args: argparse.Namespace) -> int:
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.turn_id):
-        raise UsageError("Invalid turn ID")
-    if (args.action == "cancel") != (args.session is not None) or (
+    if args.action == "list":
+        if args.turn_id is not None:
+            raise UsageError("Use --session to list turns in an exact conversation")
+    elif not isinstance(args.turn_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.turn_id):
+        raise UsageError("Use an exact turn ID")
+    if (args.action in {"cancel", "list"}) != (args.session is not None) or (
         args.session and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.session)
     ):
-        raise UsageError("Cancellation requires the exact conversation ID with --session")
-    if args.action != "replay" and (args.after is not None or args.limit is not None):
-        raise UsageError("--after and --limit only apply to replay")
+        raise UsageError("List and cancel require the exact conversation ID with --session")
+    if (args.action != "replay" and args.after is not None) or (
+        args.action not in {"list", "replay"} and args.limit is not None
+    ):
+        raise UsageError("--after applies only to replay; --limit applies to list or replay")
     wait = getattr(args, "wait", None)
     live = getattr(args, "live", False)
     if live and (args.action != "watch" or args.json):
@@ -318,15 +323,23 @@ def cmd_turns(args: argparse.Namespace) -> int:
         raise UsageError("--wait only applies to watching a saved turn")
     if wait is not None and not 1 <= wait <= 300:
         raise UsageError("Use a watch duration from 1 to 300 seconds")
-    after, limit = (args.after if args.after is not None else 0), (args.limit if args.limit is not None else 100)
-    if not 0 <= after <= 10_000_000 or not 1 <= limit <= 500:
-        raise UsageError("Use a valid replay cursor and a limit between 1 and 500")
+    after = args.after if args.after is not None else 0
+    if args.action == "list":
+        limit = args.limit if args.limit is not None else 25
+        if not 1 <= limit <= 100:
+            raise UsageError("Use a list limit between 1 and 100")
+    else:
+        limit = args.limit if args.limit is not None else 100
+        if not 0 <= after <= 10_000_000 or not 1 <= limit <= 500:
+            raise UsageError("Use a valid replay cursor and a limit between 1 and 500")
     if args.action == "link":
         endpoint = resolve_endpoint_url(load_profiles(), args.profile)
         result = {"url": _turn_web_link(endpoint, args.turn_id)}
     else:
         with _client_for(args) as client:
-            if args.action == "watch":
+            if args.action == "list":
+                result = client.session_turns(args.session, limit=limit)
+            elif args.action == "watch":
                 if not args.json:
                     print("Watching this saved turn (Ctrl-C stops watching only).", file=sys.stderr)
                 result = _watch_saved_turn(client, args.turn_id, seconds=wait or 120, live=live)
@@ -347,6 +360,9 @@ def cmd_turns(args: argparse.Namespace) -> int:
         print(json.dumps(result, ensure_ascii=True, indent=2))
     elif args.action == "link":
         print(result["url"])
+    elif args.action == "list":
+        for item in result["turns"]:
+            print(_terminal_text(f"{item['turn_id']}  {item['status']}  {item['created_at'] or ''}".rstrip()))
     elif args.action == "watch":
         print(_terminal_text(f"Status: {result['status']}"))
         if result["text"]:

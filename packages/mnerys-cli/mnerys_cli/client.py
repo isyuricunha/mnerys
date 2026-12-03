@@ -151,6 +151,38 @@ class GatewayClient:
             raise MnerysCliError("Gateway did not confirm the attachment") from None
         return identifier
 
+    def session_turns(self, session_id: str, *, limit: int) -> dict:
+        response = self._request(
+            "GET", "/api/v1/sessions/" + quote(session_id, safe="") + "/turns",
+            params={"limit": limit},
+        )
+        try:
+            data = response.json()
+            if response.status_code != 200 or not isinstance(data, dict) or data.get("session_id") != session_id:
+                raise ValueError
+            rows = data.get("turns")
+            if not isinstance(rows, list) or len(rows) > limit:
+                raise ValueError
+            states = {"running", "completed", "failed", "cancelled", "interrupted",
+                      "awaiting_approval", "approval_decided"}
+            seen = set()
+            items = []
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise ValueError
+                identifier, status, created_at = row.get("turn_id"), row.get("status"), row.get("created_at")
+                if (
+                    not isinstance(identifier, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", identifier)
+                    or identifier in seen or not isinstance(status, str) or status not in states
+                    or (created_at is not None and (not isinstance(created_at, str) or len(created_at) > 40))
+                ):
+                    raise ValueError
+                seen.add(identifier)
+                items.append({"turn_id": identifier, "status": status, "created_at": created_at})
+        except ValueError:
+            raise MnerysCliError("Gateway did not confirm the saved turn list") from None
+        return {"session_id": session_id, "turns": items}
+
     def saved_turn_view(self, turn_id: str, *, timeout: float = 5, after_text: int | None = None) -> dict:
         response = self._request(
             "GET", "/api/v1/turns/" + quote(turn_id, safe="") + "/saved-view", timeout=timeout,

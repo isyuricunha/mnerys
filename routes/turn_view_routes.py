@@ -42,9 +42,7 @@ def read_saved_turn(
     return result
 
 
-@router.get("/turns/{turn_id}", response_class=HTMLResponse)
-def turn_view(request: Request, turn_id: str) -> HTMLResponse:
-    """Read the exact saved result; never start, resume, or approve work."""
+def _browser_owner(request: Request) -> str:
     auth = getattr(request.app.state, "auth_manager", None)
     lookup = getattr(auth, "get_username_for_token", None)
     owner = None
@@ -52,6 +50,21 @@ def turn_view(request: Request, turn_id: str) -> HTMLResponse:
         owner = lookup(request.cookies.get(SESSION_COOKIE))
     if not owner:
         raise HTTPException(401, "Sign in to view this turn")
+    return owner
+
+
+def _private_headers() -> dict[str, str]:
+    return {
+        "Cache-Control": "private, no-store",
+        "Referrer-Policy": "no-referrer",
+        "X-Robots-Tag": "noindex, nofollow",
+    }
+
+
+@router.get("/turns/{turn_id}", response_class=HTMLResponse)
+def turn_view(request: Request, turn_id: str) -> HTMLResponse:
+    """Read the exact saved result; never start, resume, or approve work."""
+    owner = _browser_owner(request)
     view = read_saved_turn(request, turn_id, owner)
     status = _STATUS.get(view["status"], "Unavailable")
     text = view["text"]
@@ -63,6 +76,7 @@ def turn_view(request: Request, turn_id: str) -> HTMLResponse:
     css = escape(with_asgi_root_path(request.scope, "/static/css/turn-view.css"), quote=True)
     script = escape(with_asgi_root_path(request.scope, "/static/js/turnView.js"), quote=True)
     watch_url = escape(with_asgi_root_path(request.scope, f"/api/v1/turns/{turn_id}/saved-view"), quote=True)
+    recent = escape(with_asgi_root_path(request.scope, f"/turns/{turn_id}/conversation"), quote=True)
     can_watch = view["status"] == "running"
     return HTMLResponse(
         f"""<!doctype html>
@@ -77,6 +91,7 @@ def turn_view(request: Request, turn_id: str) -> HTMLResponse:
 <p><strong id="saved-turn-status" aria-live="polite">{status}</strong> · <span>Read only</span></p>
 <p class="turn-id"><span>Turn ID:</span> <code>{turn_id}</code></p>
 <p class="turn-id"><span>Follow from CLI:</span> <code>mnerys turns watch {turn_id} --live</code></p>
+<p><a href="{recent}">Recent turns in this conversation</a></p>
 {result}
 <section id="saved-turn-preview" aria-labelledby="preview" hidden>
 <h2 id="preview">Live preview (incomplete)</h2><pre dir="auto"></pre></section>
@@ -85,9 +100,57 @@ def turn_view(request: Request, turn_id: str) -> HTMLResponse:
 <p id="saved-turn-watch-detail" class="hint" role="status"></p>
 <p class="hint">Reload to check the saved status. Viewing this page does not run the model.</p>
 </main>{f'<script src="{script}" defer></script>' if can_watch else ''}</body></html>""",
-        headers={
-            "Cache-Control": "private, no-store",
-            "Referrer-Policy": "no-referrer",
-            "X-Robots-Tag": "noindex, nofollow",
-        },
+        headers=_private_headers(),
+    )
+
+
+@router.get("/turns/{turn_id}/conversation", response_class=HTMLResponse)
+def turn_conversation(request: Request, turn_id: str) -> HTMLResponse:
+    """Show only recent exact IDs and statuses, never conversation text."""
+    owner = _browser_owner(request)
+    if not _TURN_ID.fullmatch(turn_id):
+        raise HTTPException(404, "Turn not found")
+    records = getattr(request.app.state, "gateway_turn_records", None)
+    if records is None:
+        raise HTTPException(503, "Saved turns are unavailable")
+    reference = records.read_owned_turn_session_reference(turn_id=turn_id, owner=owner)
+    if reference is None:
+        raise HTTPException(404, "Turn not found")
+    session_id, incarnation = reference
+    if not isinstance(incarnation, str) or not incarnation:
+        raise HTTPException(404, "Conversation not found")
+    turns = records.list_current_session_turns(
+        session_id=session_id, owner=owner, incarnation_id=incarnation, limit=25,
+    )
+    if turns is None:
+        raise HTTPException(404, "Conversation not found")
+
+    cli = (
+        f'<p class="turn-id"><code>mnerys turns list --session {escape(session_id)}</code></p>'
+        if _TURN_ID.fullmatch(session_id) else ''
+    )
+    rows = []
+    for item in turns:
+        ident = item["turn_id"]
+        if not _TURN_ID.fullmatch(ident):
+            continue
+        url = escape(with_asgi_root_path(request.scope, f"/turns/{ident}"), quote=True)
+        rows.append(
+            f'<li class="turn-id"><a href="{url}"><code>{escape(ident)}</code></a>'
+            f' · {escape(_STATUS.get(item["status"], "Unavailable"))}</li>'
+        )
+    result = "<ol>" + "".join(rows) + "</ol>" if rows else "<p>No saved turns available.</p>"
+    back = escape(with_asgi_root_path(request.scope, f"/turns/{turn_id}"), quote=True)
+    css = escape(with_asgi_root_path(request.scope, "/static/css/turn-view.css"), quote=True)
+    return HTMLResponse(
+        f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>Recent turns · Mnerys</title>
+<link rel="stylesheet" href="{css}"></head><body><main>
+<a href="{back}">Back to saved turn</a>
+<h1>Recent turns</h1>
+<p>Saved status only. Viewing this list does not run a model.</p>
+{cli}{result}</main></body></html>""",
+        headers=_private_headers(),
     )

@@ -162,6 +162,16 @@ _SCENARIO = textwrap.dedent("""
         assert "mnerys turns watch saved-turn --live" in saved_view.text
         assert "<em>literal reply</em>" not in saved_view.text
         assert saved_view.headers["Cache-Control"] == "private, no-store"
+        recent = http.get("/api/v1/sessions/settings-fixture/turns")
+        assert recent.status_code == 200 and recent.headers["Cache-Control"] == "private, no-store"
+        assert [item["turn_id"] for item in recent.json()["turns"]] == ["saved-turn"]
+        web_recent = http.get("/turns/saved-turn/conversation")
+        assert web_recent.status_code == 200 and web_recent.headers["Cache-Control"] == "private, no-store"
+        assert "mnerys turns list --session settings-fixture" in web_recent.text
+        assert 'href="/turns/saved-turn"' in web_recent.text
+        assert 'href="/turns/retired-turn"' not in web_recent.text and "literal reply" not in web_recent.text
+        assert http.get("/turns/retired-turn/conversation").status_code == 404
+        assert http.get("/api/v1/sessions/settings-fixture/turns?limit=101").status_code == 422
         watched = http.get("/api/v1/turns/saved-turn/saved-view")
         assert watched.status_code == 200 and watched.headers["Cache-Control"] == "private, no-store"
         assert watched.json() == {"turn_id": "saved-turn", "status": "completed", "text": "<em>literal reply</em>"}

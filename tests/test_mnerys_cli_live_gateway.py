@@ -641,7 +641,7 @@ socket.getaddrinfo = checked_resolve
             assert json.loads(cli("turns", "watch", shared_id, "--wait", "8", "--json")) == expected_saved
             assert "Local native reply." in origin.read().decode()
         assert len(provider_calls) == 1
-        return expected_saved
+        return expected_saved, session.json()["id"]
 
     account = {"username": "native-owner-fixture", "password": "Fixture-Password-17!"}
     browser_headers = {"Origin": endpoint, "Sec-Fetch-Site": "same-origin"}
@@ -661,7 +661,7 @@ socket.getaddrinfo = checked_resolve
             progress = json.loads(cli("onboarding", "resume", "--json"))
             assert progress["status"] == "in_progress" and browser.get(checklist).json() == progress
 
-            expected_saved = check_web_origin(
+            expected_saved, strict_session_id = check_web_origin(
                 browser, provider_base, provider_calls, first_chunk, continue_answer,
                 origin_fields={"mode": "chat", "gateway_profile": "text_v1", "active_doc_state": "none"},
             )
@@ -673,7 +673,7 @@ socket.getaddrinfo = checked_resolve
             assert loaded == browser.get(checklist).json() == progress
             shared_id = expected_saved["turn_id"]
             assert json.loads(cli("turns", "watch", shared_id, "--json")) == expected_saved
-            ordinary_saved = check_web_origin(
+            ordinary_saved, ordinary_session_id = check_web_origin(
                 browser, provider_base, provider_calls, first_chunk, continue_answer,
                 origin_fields={"mode": "agent"},
             )
@@ -700,6 +700,9 @@ socket.getaddrinfo = checked_resolve
             assert json.loads(cli("onboarding", "--json")) == browser.get(checklist).json() == progress
             assert json.loads(cli("turns", "watch", shared_id, "--json")) == expected_saved
             assert json.loads(cli("turns", "watch", ordinary_saved["turn_id"], "--json")) == ordinary_saved
+            for known, conversation in ((expected_saved, strict_session_id), (ordinary_saved, ordinary_session_id)):
+                restored_index = json.loads(cli("turns", "list", "--session", conversation, "--json"))
+                assert [row["turn_id"] for row in restored_index["turns"]] == [known["turn_id"]]
 
 
 def test_installed_cli_sends_only_selected_image_after_model_preflight(live_env, tmp_path):
@@ -735,6 +738,15 @@ def test_live_watch_is_read_only_and_reports_final_saved_response(live_env):
         headers={"Cookie": "odysseus_session=other-cookie"},
     )
     assert forbidden.status_code == 404 and "literal" not in forbidden.text
+    discovered = json.loads(_cli(live_env, "turns", "list", "--session", "session-1", "--limit", "1", "--json").stdout)
+    assert discovered["session_id"] == "session-1"
+    assert len(discovered["turns"]) == 1
+    row = discovered["turns"][0]
+    assert row["turn_id"] == turn and row["status"] == "completed"
+    assert set(row) == {"turn_id", "status", "created_at"} and row["created_at"].endswith("Z")
+    foreign = httpx.get(live_env["endpoint"] + "/api/v1/sessions/session-1/turns",
+                        headers={"Cookie": "odysseus_session=other-cookie"})
+    assert foreign.status_code == 404 and turn not in foreign.text
 
 
 @pytest.mark.parametrize("script", ["turnWatchBrowser.test.mjs", "imageCatalogBrowser.test.mjs", "savedTurnLinkBrowser.test.mjs"])

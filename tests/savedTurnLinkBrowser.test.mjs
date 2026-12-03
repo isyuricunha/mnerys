@@ -52,6 +52,12 @@ test('mobile browser link opens the owned saved turn and its exact CLI command',
     await opened.getByText('mnerys turns watch ' + run + ' --live', {exact: true}).waitFor();
     assert.equal(opened.url(), base + '/turns/' + run);
     assert.equal(page.url(), base + '/saved-link-fixture');
+    await opened.getByRole('link', {name: 'Recent turns in this conversation'}).click();
+    await opened.getByRole('heading', {name: 'Recent turns', exact:true}).waitFor();
+    await opened.getByRole('link', {name: run, exact:true}).waitFor();
+    await opened.getByText('mnerys turns list --session session-1', {exact:true}).waitFor();
+    assert.equal(opened.url(), base + '/turns/' + run + '/conversation');
+    assert.equal(await opened.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   } finally {
     await browser.close();
   }
