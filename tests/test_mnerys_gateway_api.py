@@ -9,6 +9,7 @@ import re
 from types import SimpleNamespace
 
 import httpx
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -221,10 +222,36 @@ def test_turns_require_an_authenticated_owner(monkeypatch):
     assert wrong_scope.status_code == 401
 
 
-def test_sessions_and_discovery_are_metadata_only(monkeypatch):
-    client, _session, _admission = _make_app(monkeypatch)
+@pytest.fixture
+def durable_session_listing(monkeypatch, tmp_path):
+    """Give the real listing a disposable store, separate from its manager cache."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from core import database
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'durable-list.sqlite'}")
+    try:
+        database.Session.__table__.create(engine)
+        factory = sessionmaker(bind=engine)
+        monkeypatch.setattr(database, "SessionLocal", factory)
+        session = _fake_session()
+        with factory.begin() as db:
+            db.add(database.Session(
+                id=session.id, owner=session.owner, name=session.name, model=session.model,
+                endpoint_url=session.endpoint_url, incarnation_id=session.incarnation_id,
+            ))
+        yield
+    finally:
+        engine.dispose()
+
+
+def test_sessions_and_discovery_are_metadata_only(monkeypatch, durable_session_listing):
+    client, session, _admission = _make_app(monkeypatch)
     listing = client.get("/api/v1/sessions", headers=_headers())
-    assert [item["id"] for item in listing.json()["sessions"]] == ["session-1"]
+    assert listing.status_code == 200
+    assert listing.json() == {"sessions": [
+        {"id": session.id, "name": session.name, "model": session.model, "mode": "chat"},
+    ]}
     models = client.get("/api/v1/models", headers=_headers())
     assert models.json()["models"][0]["id"] == "fixture-model"
     tools = client.get("/api/v1/tools", headers=_headers())
@@ -397,7 +424,7 @@ def test_direct_loop_bypass_is_not_possible():
     assert "SessionLocal" not in source
 
 
-def test_remote_client_runs_the_same_turn_contract(monkeypatch, tmp_path):
+def test_remote_client_runs_the_same_turn_contract(monkeypatch, tmp_path, durable_session_listing):
     """One authoritative state and policy, exercised over pure HTTP."""
     from tests.remote_gateway.client import (
         RemoteGatewayClient, RemoteGatewayError,
