@@ -288,7 +288,21 @@ def test_cli_session_history_pages_and_keeps_internal_metadata_out(monkeypatch, 
     page = json.loads(capsys.readouterr().out)
     assert page["history"] == [{"role": "user", "content": "Plain chat text"}]
     assert "cwd" not in page["session"] and page["has_more_after"] is True
+    assert "archived" not in page["session"]  # A legacy omission is not a confirmed active state.
     assert requests[-1].method == "GET" and dict(requests[-1].url.params) == {"limit": "10", "offset": "4"}
+
+
+def test_cli_session_history_requires_boolean_archive_status_when_present():
+    def respond(request):
+        return _ok_json({
+            "session": {"id": "session-1", "name": "Saved chat", "archived": "false"},
+            "history": [], "offset": 0, "limit": 50, "total": 0,
+            "has_more_before": False, "has_more_after": False,
+        })
+
+    with GatewayClient("https://fixture.invalid", None, transport=_transport(respond)) as client:
+        with pytest.raises(MnerysCliError, match="invalid conversation history"):
+            client.session_history("session-1")
 
 
 @pytest.mark.parametrize("attach", [False, True])

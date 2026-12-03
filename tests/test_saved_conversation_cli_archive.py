@@ -69,6 +69,10 @@ def test_installed_cli_archive_and_restore_use_the_same_web_state(live_env, tmp_
         assert [row["id"] for row in from_web.json()["sessions"]] == [sid]
         assert [row["id"] for row in json.loads(cli("sessions", "list", "--json"))["sessions"]] == [other]
         assert [row["id"] for row in json.loads(cli("sessions", "archived", "--json"))["sessions"]] == [sid]
+        archived_page = json.loads(cli("sessions", "show", sid, "--json"))
+        assert archived_page["session"]["archived"] is True
+        assert archived_page["history"] == [{"role": "user", "content": retained}]
+        assert "[Archived, read-only]" in cli("sessions", "show", sid)
         with httpx.Client(base_url=endpoint, headers=headers, trust_env=False, timeout=5) as terminal:
             stale = terminal.post(f"/api/v1/sessions/{sid}/archive", json={
                 "archived": False, "expected_revision": setting["revision"],
@@ -80,6 +84,10 @@ def test_installed_cli_archive_and_restore_use_the_same_web_state(live_env, tmp_
         assert restored == {"id": sid, "archived": False, "revision": archived["revision"] + 1}
         assert web.get("/api/sessions/archived").json()["sessions"] == []
         assert json.loads(cli("sessions", "archived", "--json"))["sessions"] == []
+        restored_page = json.loads(cli("sessions", "show", sid, "--json"))
+        assert restored_page["session"]["archived"] is False
+        assert restored_page["history"] == archived_page["history"]
+        assert "[Archived, read-only]" not in cli("sessions", "show", sid)
         history = web.get(f"/api/v1/sessions/{sid}").json()["history"]
         assert [(turn["role"], turn["content"]) for turn in history] == [("user", retained)]
 

@@ -350,14 +350,19 @@ class GatewayClient:
             session, history = payload.get("session"), payload.get("history")
             if not isinstance(session, dict) or session.get("id") != session_id or not isinstance(history, list):
                 raise ValueError
+            if "archived" in session and type(session["archived"]) is not bool:
+                raise ValueError
             if not all(type(payload.get(key)) is int and payload[key] >= 0 for key in ("offset", "limit", "total")):
                 raise ValueError
             if not all(type(payload.get(key)) is bool for key in ("has_more_before", "has_more_after")):
                 raise ValueError
         except ValueError:
             raise MnerysCliError("Gateway returned an invalid conversation history") from None
+        summary = {key: session.get(key) for key in ("id", "name", "model", "mode")}
+        if "archived" in session:
+            summary["archived"] = session["archived"]
         return {
-            "session": {key: session.get(key) for key in ("id", "name", "model", "mode")},
+            "session": summary,
             "history": [{"role": row["role"], "content": row["content"]} for row in history
                         if isinstance(row, dict) and isinstance(row.get("role"), str)
                         and isinstance(row.get("content"), str)],

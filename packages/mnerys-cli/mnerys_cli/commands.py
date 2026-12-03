@@ -303,7 +303,8 @@ def cmd_sessions(args: argparse.Namespace) -> int:
             print(_terminal_text(f"{key}: {value if value is not None else 'not set'}"))
     elif args.view == "show":
         entry = result["session"]
-        print(_terminal_text(str(entry.get("name") or entry.get("id"))))
+        title = _terminal_text(str(entry.get("name") or entry.get("id")))
+        print(title + (" [Archived, read-only]" if entry.get("archived") is True else ""))
         for row in result["history"]:
             role = _terminal_text(row["role"])
             content = _terminal_text(row["content"], multiline=True)

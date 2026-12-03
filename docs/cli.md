@@ -243,9 +243,11 @@ It doesn't include the CLI credential or send a message. If the linked
 conversation isn't available, Web stops instead of opening another chat.
 A link to an eligible archived conversation opens its saved history read-only
 without restoring it or selecting a different conversation.
-`show` reads a page of message text without calling a model. Use
-`--json` for the page metadata and avoid forwarding output that contains
-private conversation text.
+`show` reads a page of message text without calling a model or
+changing the conversation. It labels a confirmed archived conversation
+read-only. With `--json`, read the status in `session.archived`; an older
+Gateway can omit it, which means the status is unknown. Avoid forwarding
+output that contains private conversation text.
 
 Inspect or edit session metadata without fetching any conversation text:
 
