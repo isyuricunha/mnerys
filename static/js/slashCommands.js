@@ -702,14 +702,14 @@ async function connectDetectedSetupEndpoint(detected) {
     if (count > 0) {
       setupSpinner.destroy();
       spinnerDiv.remove();
-      await typewriterReply(`Found ${count} model${count > 1 ? 's' : ''} on ${providerLabel}. Starting a chat...`);
+      await typewriterReply(`${count} model${count > 1 ? 's' : ''} available on ${providerLabel}. Generation has not been tested.`);
       if (modelsModule) await modelsModule.refreshModels(true);
       const firstModel = data.models[0];
       const chatUrl = setupChatUrlForEndpoint(detected);
       if (sessionModule) {
         await sessionModule.createDirectChat(chatUrl, firstModel, data.id);
       }
-      await typewriterReply("You're all set. Type /tour for a walkthrough, or /setup endpoint to add another endpoint or key.");
+      await typewriterReply("Send a message to try the selected model. Type /tour for a walkthrough.");
       _clearSetupGuideMessages();
       return;
     }

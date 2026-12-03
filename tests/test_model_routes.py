@@ -2272,3 +2272,20 @@ def test_private_setup_without_owner_fails_before_resolving_provider(monkeypatch
         create(_PinnedFakeRequest(), base_url="https://setup.invalid/v1",
                **_create_form_kwargs(shared="false"))
     assert exc.value.status_code == 403
+
+
+def test_explicit_setup_never_turns_failed_fresh_probe_into_cached_success(monkeypatch):
+    existing = _make_endpoint(
+        base_url="https://setup.invalid/v1",
+        api_key=None, cached_models='["old-model"]',
+    )
+    db = _PinnedFakeDb([existing])
+    _patch_create_deps(monkeypatch, db)
+    monkeypatch.setattr(model_routes, "_probe_endpoint", lambda *a, **kw: [])
+    create = _get_route("/api/model-endpoints", "POST")
+    with pytest.raises(HTTPException) as exc:
+        create(_PinnedFakeRequest(), base_url="https://setup.invalid/v1",
+               **_create_form_kwargs(require_models="true", api_key="failed-key-fixture"))
+    assert exc.value.status_code == 400
+    assert existing.api_key is None
+    assert existing.cached_models == '["old-model"]'

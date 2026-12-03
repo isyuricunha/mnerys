@@ -949,7 +949,10 @@ router. This verifies Gateway access, not provider inference or the
 shared Web/CLI onboarding exit gate. The Web `/setup` flow creates
 an owner-only provider endpoint and never adds the credential to an
 existing shared endpoint or makes a private model the server default.
-Private setup requires a signed-in administrator.
+Private setup requires a signed-in administrator. Explicit verification
+does not accept a stale catalog or modify the existing credential after
+a failed current model-list probe. The UI distinguishes listing models
+from generating a reply.
 
 - Introduce incremental Web/CLI onboarding for user/agent identity,
   language, provider/model, credential mode, memory backend, tool

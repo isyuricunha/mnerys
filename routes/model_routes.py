@@ -2238,6 +2238,20 @@ def setup_model_routes(model_discovery):
             if existing is None and _incoming_api_key and _empty_key_existing is not None:
                 existing = _empty_key_existing
             if existing:
+                # Ordinary duplicate registration still does not probe.
+                # Explicit setup must distinguish a live catalog from cached
+                # results before mutating the existing endpoint.
+                existing_kind_for_probe = (
+                    requested_kind if requested_kind != "auto" else _effective_endpoint_kind(existing, base_url)
+                )
+                probed_models = None
+                if require_model_list:
+                    probed_models = _probe_endpoint(
+                        base_url, _incoming_api_key or existing.api_key or None,
+                        timeout=_explicit_model_list_timeout(base_url, existing_kind_for_probe, refresh_timeout),
+                    )
+                    if not probed_models and (not is_featherless or not is_shared):
+                        raise HTTPException(400, "No models were verified for this endpoint and credential")
                 changed = False
                 # Persist any incoming pinned IDs onto the existing row. An
                 # empty/omitted form field must not wipe previously pinned IDs.
@@ -2249,7 +2263,6 @@ def setup_model_routes(model_discovery):
                     )
                     existing.pinned_models = json.dumps(_merged_pinned) if _merged_pinned else None
                     changed = True
-                existing_kind_for_probe = requested_kind if requested_kind != "auto" else _effective_endpoint_kind(existing, base_url)
                 if requested_kind != "auto" and _endpoint_kind(existing) == "auto":
                     existing.endpoint_kind = requested_kind
                     changed = True
@@ -2269,22 +2282,9 @@ def setup_model_routes(model_discovery):
                 if api_key.strip() and not existing.api_key:
                     existing.api_key = api_key.strip()
                     changed = True
-                # Keep duplicate endpoint registration cheap. This path is hit
-                # by Cookbook/browser auto-register flows and can run while the
-                # user is sending a chat message. Probing a stale LAN endpoint
-                # here used to hold the request open for tens of seconds and
-                # contend with session creation, making "send" feel blocked.
-                # Explicit "require models" calls still probe; normal refresh
-                # belongs to /model-endpoints/{id}/models or /probe.
-                if require_model_list:
-                    probed_models = _probe_endpoint(
-                        base_url,
-                        (api_key.strip() or existing.api_key or None),
-                        timeout=_explicit_model_list_timeout(base_url, existing_kind_for_probe, refresh_timeout),
-                    )
-                    if probed_models:
-                        existing.cached_models = json.dumps(probed_models)
-                        changed = True
+                if probed_models:
+                    existing.cached_models = json.dumps(probed_models)
+                    changed = True
                 if changed:
                     _db_dedup.commit()
                     _invalidate_models_cache()
@@ -2319,7 +2319,7 @@ def setup_model_routes(model_discovery):
         ping = {"reachable": False, "error": None}
         if (should_probe or requested_kind in ("api", "proxy")) and not model_ids:
             ping = _ping_endpoint(base_url, api_key.strip() or None, timeout=min(explicit_timeout, 10.0))
-        if require_model_list and not model_ids and not is_featherless:
+        if require_model_list and not model_ids and (not is_featherless or not is_shared):
             raise HTTPException(400, _model_endpoint_error_message(base_url, ping))
 
         ep_id = str(uuid.uuid4())[:8]
