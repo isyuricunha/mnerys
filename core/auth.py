@@ -259,6 +259,13 @@ class AuthManager:
                 return False
             return self.create_user(username, password, is_admin=True)
 
+    def _retired_usernames_locked(self) -> set[str]:
+        """Read the ownership-key registry while holding the auth config lock."""
+        names = self._config.get("retired_usernames", [])
+        if not isinstance(names, list) or any(not isinstance(name, str) or not name.strip() for name in names):
+            raise ValueError("Invalid retired username registry")
+        return {name.strip().lower() for name in names}
+
     def create_user(self, username: str, password: str, is_admin: bool = False) -> bool:
         """Create a new user account."""
         username = username.strip().lower()
@@ -268,7 +275,7 @@ class AuthManager:
             logger.warning("Refused to create reserved username '%s'", username)
             return False
         with self._config_lock:
-            if username in self.users:
+            if username in self.users or username in self._retired_usernames_locked():
                 return False
             if "users" not in self._config:
                 self._config["users"] = {}
@@ -298,6 +305,7 @@ class AuthManager:
                 return False
             if not self.users.get(requesting_user, {}).get("is_admin"):
                 return False
+            retired = self._retired_usernames_locked() | {username}
             # Revoke API bearer tokens before removing the auth row. The bearer
             # path authenticates from ApiToken rows and does not require the
             # owner to still exist, so a successful delete must not leave active
@@ -314,8 +322,19 @@ class AuthManager:
             except Exception:
                 logger.warning(f"Failed to revoke API tokens for deleted user '{username}'")
                 return False
-            del self._config["users"][username]
-            self._save()
+            # Username-owned application rows are not erased by deleting a
+            # login. Commit removal and name retirement in one auth-file write.
+            previous = self._config
+            users = dict(self.users)
+            del users[username]
+            self._config = {**previous, "users": users, "retired_usernames": sorted(retired)}
+            try:
+                self._save()
+            except Exception:
+                # The old auth snapshot is still the authority. Revoked API
+                # tokens deliberately remain revoked if the file commit failed.
+                self._config = previous
+                raise
         # Purge all sessions belonging to this user. validate_token doesn't
         # cross-check `self.users`, so without this step a deleted user's
         # cookie keeps authenticating.
@@ -344,7 +363,7 @@ class AuthManager:
         with self._config_lock:
             if old_username not in self.users:
                 return False
-            if new_username in self.users:
+            if new_username in self.users or new_username in self._retired_usernames_locked():
                 return False
             if not self.users.get(requesting_user, {}).get("is_admin"):
                 return False

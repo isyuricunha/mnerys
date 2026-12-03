@@ -43,6 +43,7 @@ _SCENARIO = textwrap.dedent("""
     settings = "/api/v1/sessions/coordinated-conversation/settings"
     saved = "/api/v1/turns/coordinated-turn/saved-view"
     reply = {"turn_id": "coordinated-turn", "status": "completed", "text": "Restored Web answer."}
+    retired = {"username": "synthetic-retired-account", "password": "Retired-Fixture-29!"}
 
     with TestClient(app, base_url="http://fixture") as browser:
         assert browser.get(checklist, follow_redirects=False).status_code in (302, 303, 307, 401, 403)
@@ -51,6 +52,9 @@ _SCENARIO = textwrap.dedent("""
         login = browser.post("/api/auth/login", headers=headers, json=credentials)
         assert login.status_code == 200 and login.json()["ok"]
         if phase == "seed":
+            assert browser.post("/api/auth/users", headers=headers, json=retired).status_code == 200
+            assert browser.request("DELETE", "/api/auth/users", headers=headers,
+                                   json={"username": retired["username"]}).status_code == 200
             assert browser.patch(checklist, headers=headers, json={"action": "resume", "revision": 0}).status_code == 200
             assert browser.patch(checklist, headers=headers, json={
                 "action": "review", "step": "identity", "revision": 1,
@@ -74,6 +78,7 @@ _SCENARIO = textwrap.dedent("""
             with os.fdopen(os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as token_file:
                 token_file.write(issued.json()["token"])
 
+        assert browser.post("/api/auth/users", headers=headers, json=retired).status_code == 409
         progress = browser.get(checklist).json()
         assert progress["revision"] == 2 and progress["reviewed"] == ["identity"]
         assert browser.get(settings).json()["name"] == "Original title"
