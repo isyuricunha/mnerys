@@ -8,6 +8,7 @@ from threading import Thread
 
 import pytest
 
+from tests.helpers.accounts import new_fixture_password
 from tests.test_mcp_native_live import _native_app
 from tests.test_mnerys_cli_live_gateway import REPO, live_env
 
@@ -84,8 +85,8 @@ def test_onboarding_browser_and_installed_cli_discover_only_configured_routes(li
     node = shutil.which("node")
     if node is None or not (REPO / "node_modules/playwright").is_dir():
         pytest.skip("Chromium harness is not installed")
-    owner = {"username": "onboarding-model-owner", "password": "Catalog-Fixture-Only-64!"}
-    other = {"username": "onboarding-model-other", "password": "Catalog-Other-Only-64!"}
+    owner = {"username": "onboarding-model-owner", "password": new_fixture_password()}
+    other = {"username": "onboarding-model-other", "password": new_fixture_password()}
     seen = []
 
     class FixtureProvider(BaseHTTPRequestHandler):

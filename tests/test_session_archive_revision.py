@@ -4,12 +4,13 @@ import json
 
 import httpx
 
+from tests.helpers.accounts import new_fixture_password
 from tests.test_mcp_native_live import _native_app
 from tests.test_mnerys_cli_live_gateway import live_env
 
 
 def test_native_web_archive_roundtrip_rejects_a_stale_cli_review(live_env, tmp_path):
-    account = {"username": "archive-revision-fixture", "password": "Revision-Fixture-Only-27!"}
+    account = {"username": "archive-revision-fixture", "password": new_fixture_password()}
     with _native_app(live_env["entry"], tmp_path) as (web, cli, endpoint):
         assert web.post("/api/auth/setup", json=account).status_code == 200
         assert web.post("/api/auth/login", json=account).status_code == 200

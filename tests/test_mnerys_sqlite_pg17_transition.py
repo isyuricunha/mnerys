@@ -12,6 +12,7 @@ import textwrap
 import pytest
 from sqlalchemy import create_engine, text
 
+from tests.helpers.accounts import new_fixture_password
 from tests.test_mnerys_pg17_native_recovery import _child_env, _run_child
 from tests.test_mnerys_pg17_restore_drill import _isolated_url, _verify_target
 
@@ -44,7 +45,7 @@ _SCENARIO = textwrap.dedent("""
         with engine.connect() as connection:
             assert connection.scalar(text("SELECT current_database()")) == database
 
-    owner = {"username": "fixture-cutover-owner", "password": "Cutover-Owner-Fixture-31!"}
+    owner = {"username": "fixture-cutover-owner", "password": os.environ["MNERYS_TEST_ACCOUNT_PASSWORD"]}
     web = {"Origin": "http://fixture", "Sec-Fetch-Site": "same-origin"}
     session_id = "native-cutover-fixture"
     settings = f"/api/v1/sessions/{session_id}/settings"
@@ -125,9 +126,11 @@ def test_native_sqlite_to_postgresql_preserves_session_auth_and_progress(tmp_pat
     original_env = _child_env(tmp_path, data, f"sqlite:///{source}")
     target_env = _child_env(tmp_path, data, dsn)
 
+    fixture_auth = {"MNERYS_TEST_ACCOUNT_PASSWORD": new_fixture_password()}
+
     def boot(phase, database, env):
         # Child output can contain fixture authentication traces, so report only status.
-        _run_child(["-c", _SCENARIO, phase, database, str(token)], env, tmp_path, label=phase)
+        _run_child(["-c", _SCENARIO, phase, database, str(token)], env | fixture_auth, tmp_path, label=phase)
 
     def migrate(*options):
         run = subprocess.run(

@@ -9,13 +9,14 @@ from sqlalchemy.orm import sessionmaker
 from core import database
 from src.gateway_session_store import SessionStoreError, set_session_archived
 
+from tests.helpers.accounts import new_fixture_password
 from tests.test_mcp_native_live import _native_app
 from tests.test_mnerys_cli_live_gateway import live_env
 from tests.test_mnerys_gateway_text_sqlite_integration import isolated_legacy_session_database
 
 
 def test_installed_cli_archive_and_restore_use_the_same_web_state(live_env, tmp_path):
-    account = {"username": "fixture-terminal-archive", "password": "Terminal-Archive-Only-21!"}
+    account = {"username": "fixture-terminal-archive", "password": new_fixture_password()}
     with _native_app(live_env["entry"], tmp_path) as (web, cli, endpoint):
         assert web.post("/api/auth/setup", json=account).status_code == 200
         assert web.post("/api/auth/login", json=account).status_code == 200
@@ -45,7 +46,7 @@ def test_installed_cli_archive_and_restore_use_the_same_web_state(live_env, tmp_
             restored = terminal.post(f"/api/session/{other}/unarchive")
             assert restored.status_code == 200 and restored.json()["status"] == "unarchived"
 
-        unrelated = {"username": "fixture-unrelated-reader", "password": "Unrelated-Reader-Only-24!"}
+        unrelated = {"username": "fixture-unrelated-reader", "password": new_fixture_password()}
         assert web.post("/api/auth/users", json=unrelated).status_code == 200
         with httpx.Client(
             base_url=endpoint, headers={"Origin": endpoint, "Sec-Fetch-Site": "same-origin"},

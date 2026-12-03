@@ -8,6 +8,7 @@ import subprocess
 import httpx
 import pytest
 
+from tests.helpers.accounts import new_fixture_password
 from tests.test_mcp_native_live import _native_app
 from tests.test_mnerys_cli_live_gateway import REPO, live_env
 
@@ -47,7 +48,7 @@ def test_installed_cli_link_opens_archived_history_in_web(live_env, tmp_path):
     node = shutil.which("node")
     if not node or not (REPO / "node_modules/playwright").is_dir():
         pytest.skip("Chromium harness is not installed")
-    account = {"username": "fixture-archive-link", "password": "Archive-Link-Only-41!"}
+    account = {"username": "fixture-archive-link", "password": new_fixture_password()}
     with _native_app(live_env["entry"], tmp_path) as (web, cli, endpoint):
         assert web.post("/api/auth/setup", json=account).status_code == 200
         assert web.post("/api/auth/login", json=account).status_code == 200
@@ -78,7 +79,7 @@ def test_installed_cli_link_opens_archived_history_in_web(live_env, tmp_path):
         assert resolved.json() == {"id": archived, "archived": True}
         assert resolved.headers["cache-control"] == "private, no-store"
         assert web.get(f"/api/v1/sessions/{ids[1]}/archive-link").status_code == 404
-        unrelated = {"username": "fixture-link-reader", "password": "Link-Reader-Only-41!"}
+        unrelated = {"username": "fixture-link-reader", "password": new_fixture_password()}
         assert web.post("/api/auth/users", json=unrelated).status_code == 200
         with httpx.Client(
             base_url=endpoint, headers={"Origin": endpoint, "Sec-Fetch-Site": "same-origin"},

@@ -10,6 +10,7 @@ import pytest
 
 from mnerys_cli.client import GatewayClient
 from mnerys_cli.errors import MnerysCliError
+from tests.helpers.accounts import new_fixture_password
 from tests.smoke.stub_provider import MODEL_PRIMARY, REPLY_MARKER, StubProvider
 from tests.test_mcp_native_live import _native_app
 from tests.test_mnerys_cli_live_gateway import REPO, live_env
@@ -106,8 +107,8 @@ def test_native_provider_observations_follow_the_authenticated_account(live_env,
     node = shutil.which("node")
     if browser_view and (node is None or not (REPO / "node_modules/playwright").is_dir()):
         pytest.skip("Chromium harness is not installed")
-    alice = {"username": "health-fixture-owner", "password": "Health-Fixture-Only-39!"}
-    bob = {"username": "health-fixture-other", "password": "Health-Other-Only-39!"}
+    alice = {"username": "health-fixture-owner", "password": new_fixture_password()}
+    bob = {"username": "health-fixture-other", "password": new_fixture_password()}
     with StubProvider() as provider, _native_app(live_env["entry"], tmp_path) as (web, cli, endpoint):
         assert web.post("/api/auth/setup", json=alice).status_code == 200
         assert web.post("/api/auth/login", json=alice).status_code == 200

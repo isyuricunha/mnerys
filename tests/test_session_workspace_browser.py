@@ -8,6 +8,7 @@ import subprocess
 
 import pytest
 
+from tests.helpers.accounts import new_fixture_password
 from tests.test_mcp_native_live import _native_app
 from tests.test_mnerys_cli_live_gateway import REPO, _profile_env, live_env
 
@@ -17,7 +18,7 @@ def test_workspace_control_is_per_saved_conversation(live_env, tmp_path, mobile)
     node = shutil.which("node")
     if not node or not (REPO / "node_modules/playwright").is_dir():
         pytest.skip("Chromium harness is not installed")
-    account = {"username": "fixture-workspace-picker", "password": "Workspace-Picker-Only-91!"}
+    account = {"username": "fixture-workspace-picker", "password": new_fixture_password()}
     paths = {field: tmp_path / folder for field, folder in (
         ("firstPath", "gardening"), ("secondPath", "library"), ("replacement", "lavender"),
     )}

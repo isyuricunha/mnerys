@@ -13,6 +13,7 @@ from sqlalchemy.orm import sessionmaker
 
 from core.database import ScheduledTask, TaskRun
 from src import task_run_leases
+from tests.helpers.accounts import new_fixture_password
 from tests.test_mcp_native_live import _native_app
 from tests.test_mnerys_cli_live_gateway import REPO, live_env
 
@@ -99,8 +100,8 @@ def test_installed_cli_opens_exact_read_only_workflow_run_history(live_env, tmp_
     node = shutil.which("node")
     if browser_view and (node is None or not (REPO / "node_modules/playwright").is_dir()):
         pytest.skip("Chromium harness is not installed")
-    account = {"username": "fixture-workflow-owner", "password": "Workflow-Fixture-Only-71!"}
-    other = {"username": "fixture-workflow-reader", "password": "Workflow-Reader-Only-71!"}
+    account = {"username": "fixture-workflow-owner", "password": new_fixture_password()}
+    other = {"username": "fixture-workflow-reader", "password": new_fixture_password()}
     with _native_app(live_env["entry"], tmp_path) as (web, cli, endpoint):
         assert web.post("/api/auth/setup", json=account).status_code == 200
         assert web.post("/api/auth/login", json=account).status_code == 200

@@ -11,6 +11,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from core.database import NotificationLog
+from tests.helpers.accounts import new_fixture_password
 from tests.test_mcp_native_live import _native_app
 from tests.test_mnerys_cli_live_gateway import REPO, live_env
 
@@ -59,8 +60,8 @@ def test_native_web_and_installed_cli_share_stable_history(live_env, tmp_path, b
     node = shutil.which("node")
     if browser_view and (node is None or not (REPO / "node_modules/playwright").is_dir()):
         pytest.skip("Chromium harness is not installed")
-    alice = {"username": "receipt-fixture-owner", "password": "Receipt-Fixture-Only-42!"}
-    bob = {"username": "receipt-fixture-reader", "password": "Receipt-Boundary-Only-42!"}
+    alice = {"username": "receipt-fixture-owner", "password": new_fixture_password()}
+    bob = {"username": "receipt-fixture-reader", "password": new_fixture_password()}
     with _native_app(live_env["entry"], tmp_path) as (web, cli, endpoint):
         assert web.post("/api/auth/setup", json=alice).status_code == 200
         assert web.post("/api/auth/login", json=alice).status_code == 200

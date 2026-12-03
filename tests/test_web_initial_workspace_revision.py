@@ -8,6 +8,7 @@ from sqlalchemy.orm import sessionmaker
 from core import database
 from src.gateway_session_store import SessionStoreError, update_owner_session
 
+from tests.helpers.accounts import new_fixture_password
 from tests.smoke.stub_provider import MODEL_PRIMARY, REPLY_MARKER, StubProvider
 from tests.test_mcp_native_live import _native_app
 from tests.test_mnerys_cli_live_gateway import live_env
@@ -15,7 +16,7 @@ from tests.test_mnerys_gateway_text_sqlite_integration import isolated_legacy_se
 
 
 def test_initial_web_workspace_bind_updates_cli_revision_only_once(live_env, tmp_path):
-    account = {"username": "workspace-fixture", "password": "Workspace-Fixture-Only-39!"}
+    account = {"username": "workspace-fixture", "password": new_fixture_password()}
     working = tmp_path / "gardening"
     working.mkdir()
     temporary = tmp_path / "seasonal"

@@ -8,6 +8,7 @@ import textwrap
 import pytest
 from sqlalchemy import create_engine
 
+from tests.helpers.accounts import new_fixture_password
 from tests.test_mnerys_pg17_restore_drill import _isolated_url, _native_cli, _verify_target
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +30,7 @@ _SCENARIO = textwrap.dedent("""
     from sqlalchemy import text
     from app import app
     from core.database import ChatMessage, Session, SessionLocal, engine
+    from tests.helpers.accounts import new_fixture_password
 
     phase, database_name, token_path = sys.argv[1:]
     token_path = Path(token_path)
@@ -36,14 +38,14 @@ _SCENARIO = textwrap.dedent("""
     with engine.connect() as connection:
         assert connection.scalar(text("SELECT current_database()")) == database_name
 
-    credentials = {"username": "native-recovery-fixture", "password": "Recovery-Fixture-29!"}
+    credentials = {"username": "native-recovery-fixture", "password": os.environ["MNERYS_TEST_ACCOUNT_PASSWORD"]}
     owner = credentials["username"]
     headers = {"Origin": "http://fixture", "Sec-Fetch-Site": "same-origin"}
     checklist = "/api/v1/onboarding"
     settings = "/api/v1/sessions/coordinated-conversation/settings"
     saved = "/api/v1/turns/coordinated-turn/saved-view"
     reply = {"turn_id": "coordinated-turn", "status": "completed", "text": "Restored Web answer."}
-    retired = {"username": "synthetic-retired-account", "password": "Retired-Fixture-29!"}
+    retired = {"username": "synthetic-retired-account", "password": new_fixture_password()}
 
     with TestClient(app, base_url="http://fixture") as browser:
         assert browser.get(checklist, follow_redirects=False).status_code in (302, 303, 307, 401, 403)
@@ -149,8 +151,9 @@ def test_pg17_native_app_recovers_auth_checklist_and_saved_turn_from_two_stores(
     source_env, target_env = (_child_env(tmp_path, data, dsn) for data, dsn in (
         (source_data, source_dsn), (target_data, target_dsn),
     ))
+    fixture_auth = {"MNERYS_TEST_ACCOUNT_PASSWORD": new_fixture_password()}
     try:
-        _run_child(["-c", _SCENARIO, "seed", source.database, str(token_path)], source_env,
+        _run_child(["-c", _SCENARIO, "seed", source.database, str(token_path)], source_env | fixture_auth,
                    tmp_path, label="Source app")
         # The source application exited before either capture. pg_dump's
         # consistent snapshot alone cannot synchronize with local files.
@@ -168,9 +171,9 @@ def test_pg17_native_app_recovers_auth_checklist_and_saved_turn_from_two_stores(
         _run_child([str(_BACKUP), "restore", str(file_archive), "--yes", "--writer-stopped"],
                    {k: v for k, v in target_env.items() if k != "DATABASE_URL"}, tmp_path,
                    label="Data-directory restore", diagnostic=True)
-        _run_child(["-c", _SCENARIO, "mutate-restored", target.database, str(token_path)], target_env,
+        _run_child(["-c", _SCENARIO, "mutate-restored", target.database, str(token_path)], target_env | fixture_auth,
                    tmp_path, label="Restored app")
-        _run_child(["-c", _SCENARIO, "read-source", source.database, str(token_path)], source_env,
+        _run_child(["-c", _SCENARIO, "read-source", source.database, str(token_path)], source_env | fixture_auth,
                    tmp_path, label="Original app")
     finally:
         token_path.unlink(missing_ok=True)

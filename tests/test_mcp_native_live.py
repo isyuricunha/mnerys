@@ -19,6 +19,7 @@ from starlette.applications import Starlette
 from starlette.routing import Mount
 import uvicorn
 
+from tests.helpers.accounts import new_fixture_password
 from tests.test_mnerys_cli_live_gateway import REPO, _free_port, _profile_env, live_env
 
 
@@ -180,7 +181,7 @@ socket.socket.connect_ex = restrict(socket.socket.connect_ex)
 
 
 def test_native_admin_mcp_hot_reload_preserves_web_and_installed_cli_session(live_env, tmp_path):
-    admin = {"username": "fixture-mcp-owner", "password": "Mcp-Fixture-Admin-74!"}
+    admin = {"username": "fixture-mcp-owner", "password": new_fixture_password()}
     origin = "/api/mcp/servers"
     with _catalog_fixture() as fixture, _native_app(live_env["entry"], tmp_path) as live:
         fixture_url, connections, notify, release_refresh = fixture

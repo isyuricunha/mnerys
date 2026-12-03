@@ -9,6 +9,7 @@ from mnerys_cli.async_client import AsyncGatewayClient
 from mnerys_cli.client import GatewayClient
 from mnerys_cli.errors import MnerysCliError
 
+from tests.helpers.accounts import new_fixture_password
 from tests.test_mcp_native_live import _native_app
 from tests.test_mnerys_cli_live_gateway import live_env
 
@@ -57,7 +58,7 @@ async def test_advertised_catalog_is_confirmed_not_assumed(catalog, payload, una
 
 
 def test_installed_discovery_matches_the_native_signed_in_gateway_without_private_profiles(live_env, tmp_path):
-    account = {"username": "inventory-owner", "password": "Inventory-Fixture-Only-87!"}
+    account = {"username": "inventory-owner", "password": new_fixture_password()}
     with _native_app(live_env["entry"], tmp_path) as (web, cli, endpoint):
         assert web.post("/api/auth/setup", json=account).status_code == 200
         assert web.post("/api/auth/login", json=account).status_code == 200

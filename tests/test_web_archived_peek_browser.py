@@ -7,6 +7,7 @@ import subprocess
 
 import pytest
 
+from tests.helpers.accounts import new_fixture_password
 from tests.test_mcp_native_live import _native_app
 from tests.test_mnerys_cli_live_gateway import REPO, live_env
 
@@ -96,7 +97,7 @@ def test_archived_web_peek_is_read_only_and_respects_navigation(live_env, tmp_pa
     node = shutil.which("node")
     if not node or not (REPO / "node_modules/playwright").is_dir():
         pytest.skip("Chromium harness is not installed")
-    account = {"username": "fixture-archive-peek", "password": "Archive-Peek-Only-29!"}
+    account = {"username": "fixture-archive-peek", "password": new_fixture_password()}
     with _native_app(live_env["entry"], tmp_path) as (web, _cli, endpoint):
         assert web.post("/api/auth/setup", json=account).status_code == 200
         assert web.post("/api/auth/login", json=account).status_code == 200

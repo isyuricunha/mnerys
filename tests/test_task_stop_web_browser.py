@@ -10,6 +10,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from core.database import ScheduledTask, TaskRun
+from tests.helpers.accounts import new_fixture_password
 from tests.test_mcp_native_live import _native_app
 from tests.test_mnerys_cli_live_gateway import REPO, live_env
 
@@ -91,7 +92,7 @@ def test_web_distinguishes_mismatched_pending_and_confirmed_stops(live_env, tmp_
     if node is None or not (REPO / "node_modules/playwright").is_dir():
         pytest.skip("Chromium harness is not installed")
 
-    account = {"username": "stop-fixture-owner", "password": "Stop-Fixture-Only-73!"}
+    account = {"username": "stop-fixture-owner", "password": new_fixture_password()}
     run_id = "4a35fc0b-86d5-47d8-95b9-2885155f3a49"
     with _native_app(live_env["entry"], tmp_path) as (http, _cli, endpoint):
         assert http.post("/api/auth/setup", json=account).status_code == 200

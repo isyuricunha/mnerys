@@ -10,6 +10,7 @@ import pytest
 
 from mnerys_cli.config import profile_paths
 
+from tests.helpers.accounts import new_fixture_password
 from tests.test_mcp_native_live import _native_app
 from tests.test_mnerys_cli_live_gateway import _profile_env, live_env
 
@@ -125,7 +126,7 @@ def test_installed_doctor_reports_only_verified_gateway_status(live_env, tmp_pat
 
 
 def test_installed_doctor_matches_native_web_build_metadata(live_env, tmp_path):
-    account = {"username": "fixture-build-owner", "password": "Build-Fixture-Only-71!"}
+    account = {"username": "fixture-build-owner", "password": new_fixture_password()}
     with _native_app(live_env["entry"], tmp_path) as (web, cli, endpoint):
         assert web.post("/api/auth/setup", json=account).status_code == 200
         assert web.post("/api/auth/login", json=account).status_code == 200

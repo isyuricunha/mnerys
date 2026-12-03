@@ -12,6 +12,7 @@ import subprocess
 
 import pytest
 
+from tests.helpers.accounts import new_fixture_password
 from tests.test_mcp_native_live import _native_app
 from tests.test_mnerys_cli_live_gateway import live_env
 
@@ -128,7 +129,7 @@ def test_smoke_refuses_to_follow_a_redirect_to_a_different_path():
 
 def test_smoke_verifies_the_source_of_an_authenticated_native_application(live_env, tmp_path):
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, timeout=5).strip()
-    account = {"username": "fixture-preview-owner", "password": "Preview-Fixture-Only-71!"}
+    account = {"username": "fixture-preview-owner", "password": new_fixture_password()}
     with _native_app(live_env["entry"], tmp_path) as (web, _cli, endpoint):
         assert web.post("/api/auth/setup", json=account).status_code == 200
         assert smoke.check_preview(endpoint, expect_source=commit) == {

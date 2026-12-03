@@ -8,6 +8,7 @@ import sys
 
 import pytest
 
+from tests.helpers.accounts import new_fixture_password
 from tests.smoke.stub_provider import MODEL_PRIMARY, REPLY_MARKER, StubProvider
 from tests.test_mcp_native_live import _native_app
 from tests.test_mnerys_cli_live_gateway import REPO, _profile_env, live_env
@@ -34,7 +35,7 @@ def test_native_tagged_server_upgrade_and_stopped_snapshot_rollback(live_env, tm
     upgraded_data = tmp_path / "candidate-data"
     restored_data = tmp_path / "rollback-data"
     archive = tmp_path / "before-upgrade.tar.gz"
-    account = {"username": "rehearsal-only", "password": "Only-For-Rollback-Rehearsal-73!"}
+    account = {"username": "rehearsal-only", "password": new_fixture_password()}
     old_name = "Original from the tagged server"
     new_name = "Candidate-only edit"
     message = "Say hello from the isolated pre-upgrade fixture."

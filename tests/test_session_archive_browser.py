@@ -8,6 +8,7 @@ import subprocess
 
 import pytest
 
+from tests.helpers.accounts import new_fixture_password
 from tests.test_mcp_native_live import _native_app
 from tests.test_mnerys_cli_live_gateway import REPO, live_env
 
@@ -17,7 +18,7 @@ def test_web_library_restores_only_confirmed_sessions_visible_to_cli(live_env, t
     node = shutil.which("node")
     if not node or not (REPO / "node_modules/playwright").is_dir():
         pytest.skip("Chromium harness is not installed")
-    account = {"username": "fixture-archive-owner", "password": "Archive-Owner-Fixture-58!"}
+    account = {"username": "fixture-archive-owner", "password": new_fixture_password()}
     with _native_app(live_env["entry"], tmp_path) as (web, cli, endpoint):
         assert web.post("/api/auth/setup", json=account).status_code == 200
         assert web.post("/api/auth/login", json=account).status_code == 200
