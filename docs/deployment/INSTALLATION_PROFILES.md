@@ -1,0 +1,113 @@
+# Install Mnerys
+
+Choose the client if someone already runs a Gateway for you. Run the native
+server or Docker Compose only if you want to host your own Web app, Gateway,
+and data. Mnerys is still in early development; test upgrades on a copy before
+using them with data you need to keep.
+
+| Profile | What you install | What remains elsewhere |
+| --- | --- | --- |
+| Remote CLI or TUI | Per-user `mnerys` command, Python 3.11+, and optional Textual | Web app, conversations, models and tools stay on the Gateway. |
+| Native server | Source checkout, server dependencies and Uvicorn | SQLite needs no separate service. PostgreSQL 17 and other integrations are optional. |
+| Docker Compose | Source checkout, Docker and the Compose plugin | Container data remains in the configured host directories and volumes. |
+
+## Remote CLI or TUI
+
+From a Mnerys source checkout with Git metadata and [uv](https://docs.astral.sh/uv/concepts/tools/):
+
+```bash
+uv tool install --python 3.11 ./packages/mnerys-cli
+mnerys --version
+mnerys connect --endpoint https://gateway.example.com --verify
+mnerys doctor
+```
+
+Replace the example origin with the address of a Gateway you trust. Use the
+connection flow to enter the token issued by that Gateway. Do not include a
+token on the command line or send it to a different origin. A normal chat token
+does not grant administrative access.
+
+For Textual, install the source extra instead, then run `mnerys tui`:
+
+```bash
+uv tool install --python 3.11 './packages/mnerys-cli[tui]'
+mnerys tui
+```
+
+The same client can install from a matching wheel when the desired
+[GitHub Release](https://github.com/isyuricunha/mnerys/releases) actually has
+that asset. This project does not publish the package on PyPI. See the
+[CLI guide](../cli.md) for wheel installation, upgrading and reinstalling a
+previous client without erasing its Gateway profile. A successful `connect
+--verify` confirms authenticated Gateway access; it does not send a model
+prompt or verify inference.
+
+## Native server
+
+These commands are for a new local checkout on a POSIX host with Git,
+Python 3.11, and uv. To keep a test instance separate from a real database,
+use a private writable data directory that does not already contain a
+Mnerys install.
+
+```bash
+python3.11 -m venv .venv
+uv pip install --python .venv/bin/python -r requirements.txt
+AUTH_ENABLED=true LOCALHOST_BYPASS=false ODYSSEUS_DATA_DIR="$PWD/data" \
+  .venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 7021
+```
+
+Open <http://127.0.0.1:7021> and complete first-run setup. Create credentials
+locally before making the app reachable from anywhere else. No provider
+credential is needed to verify that the Web server and authentication work.
+Provider inference, optional tool dependencies and outbound integrations
+need their own setup and verification.
+
+The remote client does not contain the server. To use `mnerys serve` from a
+separate client installation, set `MNERYS_APP_DIR` to the server checkout and
+`MNERYS_APP_PYTHON` to its Python executable. The [native deployment
+guide](NATIVE_PREVIEW.md) covers supervised service operation. For the optional
+database backend, follow [PostgreSQL 17 setup and migration](POSTGRESQL17.md).
+Switching a database URL alone does not copy data.
+
+## Docker Compose
+
+Use a fresh checkout and review [.env.example](../../.env.example),
+[Compose](../../docker-compose.yml) and its optional services before starting.
+The file retains the upstream service name `odysseus` and the
+`ODYSSEUS_IMAGE` variable. Select the Mnerys checkout explicitly for a local
+build rather than relying on the inherited image default.
+
+Create the local environment file on the first install:
+
+```bash
+if [ ! -e .env ]; then (umask 077; cp .env.example .env); fi
+```
+
+Set `ODYSSEUS_ADMIN_USER` and a strong `ODYSSEUS_ADMIN_PASSWORD` in that
+private file before first start. Never commit or share it. Then build and
+start the local checkout:
+
+```bash
+ODYSSEUS_IMAGE=mnerys:local docker compose up -d --build
+```
+
+The default local Web address is <http://127.0.0.1:7011>. Sign in with the
+admin credentials configured for that install. Keep
+`APP_BIND=127.0.0.1`, authentication enabled and the localhost bypass off for
+local setup. Do not publish database or integration ports. For authorized
+remote access, use HTTPS or a trusted private network and verify it
+independently. Keep the data directory, volumes, and encryption key material
+when replacing a container. For a trusted prebuilt image, verify the exact
+release artifact and architecture before configuring it.
+
+## Verification and recovery
+
+Local Linux AMD64 tests exercised a fresh client environment and native app,
+including Web authentication, the same Gateway credential on a backend
+transition, and conversation recovery. These tests do not certify a clean
+operating-system install on every platform, Docker/ARM execution, live
+providers, or a production cutover. Verify the profile you actually use.
+
+Keep a validated backup before server upgrades. App-source rollback does not
+undo database writes or migrations; test restoration separately and do not
+delete the original until the new installation is verified.

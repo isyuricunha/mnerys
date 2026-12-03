@@ -20,9 +20,9 @@ A regular `pip install .` inside the package directory works as well. The
 only runtime dependency is `httpx`; a remote-only install does not install
 the server, the database stack or the agent runtime.
 
-Every Mnerys release also publishes a version-matched wheel and sdist as
-GitHub Release assets, so the CLI installs without Git or a repository
-checkout:
+When the desired GitHub Release includes a version-matched wheel, the
+CLI can install without Git or a repository checkout. It is not published
+on PyPI:
 
 ```bash
 uv tool install https://github.com/isyuricunha/mnerys/releases/download/vX.Y.Z/mnerys_cli-X.Y.Z-py3-none-any.whl
@@ -45,6 +45,8 @@ uv tool uninstall mnerys-cli
 
 Uninstalling the CLI never touches server data or the configuration of an
 installed Mnerys server.
+
+For the native server or Docker Compose, see the [installation profiles](deployment/INSTALLATION_PROFILES.md).
 
 ## Commands
 
@@ -95,8 +97,9 @@ reports the unified release version.
 The TUI extra is optional and keeps remote-only installs light:
 
 ```bash
-uv tool install --force --with textual <mnerys_cli wheel URL>
-# or, on a source install: pip install 'mnerys-cli[tui]'
+uv tool install './packages/mnerys-cli[tui]'
+# From a locally downloaded matching wheel, using the same Textual requirement:
+uv tool install './mnerys_cli-X.Y.Z-py3-none-any.whl[tui]'
 ```
 
 A base installation without the extra answers `mnerys tui` with the

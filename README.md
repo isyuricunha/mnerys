@@ -53,7 +53,7 @@ See the [Nery Mizuki mascot guide](docs/mascot/README.md), the [complete Nery ar
   </p>
 </details>
 
-> **Early development (0.x):** Mnerys is evolving its imported Odysseus foundation. The initial development release is not a promise of stable public APIs or production-ready packaging. The Agent Core, Gateway, CLI and TUI remain planned.
+> **Early development (0.x):** Mnerys is evolving its imported Odysseus foundation. The initial development release is not a promise of stable public APIs or production-ready packaging. The native app, Gateway, CLI and optional TUI are available; compatibility and cross-client feature coverage still vary.
 
 ## Capabilities
 
@@ -70,34 +70,13 @@ These are capabilities inherited from the initial codebase. They are being revie
 
 ## Quick Start
 
-### Native development preview (without Docker)
+Choose an [installation profile](docs/deployment/INSTALLATION_PROFILES.md):
 
-The maintainer's private Mnerys preview runs directly from versioned source using **Python, Uvicorn and systemd**, with a stable Tailscale-only gateway. Its **primary database now runs on PostgreSQL 17**, while SQLite remains the default for new installations. The deployment policy is **validation and rollback**, allowing a brief controlled restart; PostgreSQL-backed preview updates require verified PostgreSQL 17 backups and schema-aware recovery. See the [native preview deployment guide](docs/deployment/NATIVE_PREVIEW.md). Private addresses and ports are intentionally not published. The legacy web service was retired after the native preview was validated; its data is preserved.
+- **Remote CLI or TUI:** install just the per-user client and connect to an existing Mnerys Gateway.
+- **Native server:** run Mnerys from source with Python and Uvicorn. SQLite is the default; [PostgreSQL 17](docs/deployment/POSTGRESQL17.md) is optional.
+- **Docker Compose:** run the development stack with an explicit Mnerys build instead of the inherited image default.
 
-### Docker Compose (alternative development setup)
-
-**Requirements:** Git and Docker with the Compose plugin. The repository is public, but early-development installations still require reviewing the security and deployment settings.
-
-```bash
-git clone https://github.com/isyuricunha/mnerys.git
-cd mnerys
-cp .env.example .env
-ODYSSEUS_IMAGE=mnerys:local docker compose up -d --build
-```
-
-Open **http://localhost:7011** after the containers have started. The initial admin credentials are printed in the application's logs:
-
-```bash
-docker compose logs odysseus
-```
-
-**Why the legacy names?** The first import still uses the upstream Compose service name `odysseus` and the `ODYSSEUS_IMAGE` variable. Using `mnerys:local` above forces a local build under a Mnerys image tag rather than presenting the upstream project's published image as an official Mnerys release. These implementation details will be renamed during the application rebranding.
-
-The initial Compose stack also includes ChromaDB, SearXNG, and ntfy. Review `docker-compose.yml` and `.env.example` before deployment; external-service options and a more modular setup are part of the planned architecture work.
-
-**Security:** The default Compose web port binds to localhost. Keep `AUTH_ENABLED=true` for any network-accessible deployment. Keep `LOCALHOST_BYPASS=false` outside local development. Do not publish internal service ports; use an HTTPS reverse proxy or trusted VPN for remote access. The application currently supports powerful local tools, so only grant permissions you understand.
-
-The existing [setup guide](website/setup.md) describes more installation options, but it still contains upstream-era instructions and names while migration is in progress.
+The [installation guide](docs/deployment/INSTALLATION_PROFILES.md) includes commands, requirements, and what has been verified. See the [native deployment guide](docs/deployment/NATIVE_PREVIEW.md) for supervised operation and rollback.
 
 ## Project Status
 
@@ -110,7 +89,7 @@ The immediate priorities are:
 3. Review the agent runtime, memory, integrations, configuration, and permissions.
 4. Evolve the codebase into an independent, maintainable, modular platform.
 
-The [official Mnerys roadmap](docs/ROADMAP.md) defines the planned shared Python Agent Core, authoritative Gateway, globally installable `mnerys` CLI, TUI and Web integration. These are **planned milestones**, not shipped features. Release automation and the proposed first development version are documented in the [release guide](docs/deployment/RELEASE_AUTOMATION.md); publication must be independently verified.
+The [official Mnerys roadmap](docs/ROADMAP.md) separates implemented and tested capabilities from open acceptance criteria for the shared Python Agent Core, Gateway, CLI, TUI and Web app. See the [release guide](docs/deployment/RELEASE_AUTOMATION.md) for versioning and verify the assets on the specific release you plan to install.
 
 There is no requirement to retain compatibility with future Odysseus releases, and there is no automatic upstream synchronization. The current code is a starting point, not a constraint on Mnerys's direction.
 

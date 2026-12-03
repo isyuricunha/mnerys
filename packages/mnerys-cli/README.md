@@ -12,10 +12,10 @@ Python 3.11 or later is required.
 ```bash
 uv tool install /path/to/packages/mnerys-cli
 # or, from a built wheel:
-uv tool install --from mnerys-cli mnerys
+uv tool install ./mnerys_cli-X.Y.Z-py3-none-any.whl
 ```
 
-Installation is per-user; no `sudo` or symlink hacks are required.
+Replace the wheel filename with a matching asset from the desired GitHub Release. This package is not published on PyPI. Installation is per-user; no `sudo` or symlink hacks are required.
 
 ## Commands
 
