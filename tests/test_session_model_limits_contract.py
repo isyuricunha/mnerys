@@ -232,7 +232,7 @@ def test_web_and_cli_limits_use_same_gateway_projection(monkeypatch):
     events=[]
     def reply(request):
         events.append((request.method, request.url.path))
-        return httpx.Response(200,json={"model":"x","context_length":512000,"max_output_tokens":16000})
+        return httpx.Response(200,json={"session_id":"s1","model":"x","context_length":512000,"max_output_tokens":16000})
     transport=httpx.MockTransport(reply)
     with GatewayClient("https://gateway.example.com","test",transport=transport) as client:
         assert client.model_limits("s1")["context_length"]==512000
@@ -241,3 +241,60 @@ def test_web_and_cli_limits_use_same_gateway_projection(monkeypatch):
             return await client.model_limits("s1")
     assert asyncio.run(read())["max_output_tokens"]==16000
     assert events==[("GET","/api/v1/sessions/s1/limits")]*2
+
+
+def test_web_context_refuses_mixed_route_during_metadata_probe(tmp_path, monkeypatch):
+    from fastapi import HTTPException, Response
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from core import database
+    from routes.history import history_routes
+    from src.gateway_admission import Principal
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'context-route.db'}")
+    database.Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(database, "SessionLocal", factory)
+    live = fake_session()
+    live.incarnation_id = "epoch"
+    live.history = []
+    live.get_context_messages = lambda: []
+    owner = "alice"
+    with factory.begin() as db:
+        db.add(database.Session(id="s1", owner=owner, incarnation_id=live.incarnation_id,
+                                name="Fixture", model=live.model, endpoint_id="a",
+                                endpoint_url=live.endpoint_url, revision=2))
+    monkeypatch.setattr(history_routes, "_verify_session_owner",
+                        lambda *args: SimpleNamespace(principal=Principal(owner, "browser")))
+    monkeypatch.setattr(history_routes, "effective_user", lambda _: owner)
+    checked_models = []
+
+    def probe(route, actual_owner):
+        model = route.model
+        assert actual_owner == owner
+        checked_models.append(model)
+        if len(checked_models) == 1:
+            with factory.begin() as db:
+                row = db.get(database.Session, "s1")
+                row.model, row.endpoint_id, row.revision = "other-model", "b", 3
+            live.model, live.endpoint_id = "other-model", "b"
+        return {
+            "context_length": 2048 if len(checked_models) == 1 else 4096,
+            "context_source": "provider", "max_output_tokens": None, "max_output_source": "unknown",
+            "effective_output_tokens": None, "max_tokens_override": None,
+        }
+
+    monkeypatch.setattr(limits, "limits_for_session", probe)
+    router = history_routes.setup_history_routes(SimpleNamespace(get_session=lambda _: live))
+    endpoint = next(route.endpoint for route in router.routes if route.path == "/api/session/{session_id}/context")
+    try:
+        with pytest.raises(HTTPException) as stale:
+            asyncio.run(endpoint(SimpleNamespace(), "s1", Response()))
+        assert stale.value.status_code == 409
+        exact = asyncio.run(endpoint(SimpleNamespace(), "s1", Response()))
+        assert exact["session_id"] == "s1" and exact["model"] == "other-model"
+        assert exact["endpoint_id"] == "b" and exact["revision"] == 3 and exact["context_length"] == 4096
+        assert "endpoint_url" not in exact
+    finally:
+        engine.dispose()

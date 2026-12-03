@@ -78,8 +78,10 @@ labelled by source (provider, models.dev, built-in estimate, override or
 unknown); omitted provider metadata is never shown as unlimited. Model
 switches take effect at the Gateway rather than in the CLI's local files.
 The result identifies the saved model route and revision used for the
-lookup. The TUI omits a limits result if it does not match the route and
-revision currently shown, even when the model name is identical.
+lookup. CLI and TUI reject results for a different conversation. The TUI
+omits a result if it does not match the route and revision currently shown,
+even when the model name is identical. Web does not display a context
+calculation if another client changed the saved route during the probe.
 
 ## Interactive TUI
 

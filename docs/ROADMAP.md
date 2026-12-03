@@ -747,8 +747,12 @@ Gateway session contract; `mnerys limits --session ID` provides CLI parity.
 Stored output allowances are bounded to the selected model's known output
 maximum at generation time; unknown maximums retain a clearly unverified
 manual range. Focused tests cover per-model changes, ownership, sources,
-limits and no regressions in model-context/generation budgeting.
-Live provider acceptance and full CI remain open gates.
+limits and no regressions in model-context/generation budgeting. Web
+rejects a calculation if the saved route changes during the metadata
+read. CLI and TUI reject another session's limits and project only the
+public fields; the installed CLI and signed-in Web were compared on the
+same synthetic Gateway route. Live provider acceptance and full CI
+remain open gates.
 
 - Support validated provider adapters and account configurations:
   authorized Codex/ChatGPT subscription OAuth when terms allow,

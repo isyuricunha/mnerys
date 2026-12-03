@@ -1058,9 +1058,12 @@ import { invalidateSettings } from './appConfig.js';
     pill.hidden = false;
     pill.classList.add('loading');
     try {
-      const res = await fetch(`/api/session/${encodeURIComponent(sid)}/context`, { credentials: 'same-origin' });
-      if (!res.ok) throw new Error(await res.text());
+      const res = await fetch(`/api/session/${encodeURIComponent(sid)}/context`, {
+        credentials: 'same-origin', cache: 'no-store',
+      });
+      if (!res.ok) throw new Error('Context unavailable (' + res.status + ')');
       const data = await res.json();
+      if (data?.session_id !== sid) throw new Error('Context conversation not confirmed');
       if (seq !== _contextHeaderSeq) return;
       const latestSm = _liveSessionModule();
       if (!latestSm.getCurrentSessionId || latestSm.getCurrentSessionId() !== sid) return;

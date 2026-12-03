@@ -194,3 +194,27 @@ async def test_transport_failures_become_cli_errors():
 async def test_invalid_endpoint_is_rejected_before_any_request():
     with pytest.raises(MnerysCliError):
         AsyncGatewayClient("ftp://gateway.test", "tok")
+
+
+async def test_async_model_limits_rejects_mismatched_or_untyped_route():
+    data = {
+        "session_id": "s1", "model": "fixture", "endpoint_id": "a", "revision": 5,
+        "context_length": 4096, "context_source": "models_dev",
+        "max_output_tokens": 1024, "max_output_source": "provider",
+        "private_detail": "do not project",
+    }
+
+    def handler(request):
+        assert request.url.path == "/api/v1/sessions/s1/limits"
+        return _ok(data)
+
+    async with _client(handler) as client:
+        result = await client.model_limits("s1")
+        assert result["context_length"] == 4096 and result["revision"] == 5
+        assert "private_detail" not in result
+        data["revision"] = False
+        with pytest.raises(MnerysCliError, match="exact conversation"):
+            await client.model_limits("s1")
+        data.update(revision=5, session_id="s2")
+        with pytest.raises(MnerysCliError, match="exact conversation"):
+            await client.model_limits("s1")

@@ -404,11 +404,41 @@ class GatewayClient:
         except ValueError:
             raise MnerysCliError(unconfirmed) from None
 
+    @staticmethod
+    def _model_limits_path(session_id: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", session_id):
+            raise MnerysCliError("Invalid conversation ID")
+        return f"/api/v1/sessions/{session_id}/limits"
+
+    @staticmethod
+    def _require_model_limits(response: httpx.Response, session_id: str) -> dict:
+        try:
+            body = response.json()
+            if response.status_code != 200 or not isinstance(body, dict) or body.get("session_id") != session_id:
+                raise ValueError
+            if any(key in body and not isinstance(body[key], (str, type(None))) for key in ("model", "endpoint_id")):
+                raise ValueError
+            revision = body.get("revision")
+            if revision is not None and (type(revision) is not int or revision < 0):
+                raise ValueError
+        except ValueError:
+            raise MnerysCliError("Gateway did not confirm limits for the exact conversation") from None
+
+        result = {key: body[key] for key in ("session_id", "model", "endpoint_id", "revision") if key in body}
+        for key in ("context_length", "max_output_tokens", "max_tokens_override", "effective_output_tokens"):
+            number = body.get(key)
+            result[key] = number if type(number) is int and number > 0 else None
+        for value_key, source_key in (("context_length", "context_source"), ("max_output_tokens", "max_output_source")):
+            source = body.get(source_key)
+            result[source_key] = source if result[value_key] is not None and source in (
+                "provider", "models_dev", "built_in", "override",
+            ) else "unknown"
+        return result
+
     def model_limits(self, session_id: str) -> dict:
         """Provider/model limits for one admitted Gateway session."""
-        return self._request(
-            "GET", f"/api/v1/sessions/{session_id}/limits",
-        ).json()
+        response = self._request("GET", self._model_limits_path(session_id))
+        return self._require_model_limits(response, session_id)
 
     def session_approvals(self, session_id: str) -> list[dict]:
         path = "/api/v1/sessions/" + quote(session_id, safe="") + "/approvals"

@@ -102,7 +102,7 @@ def read_session_settings(session_id: str, *, owner: str) -> dict:
         return _public_session_metadata(_read_session_metadata(db, session_id, owner))
 
 
-def read_session_limits_route(session_id: str, *, owner: str, incarnation_id: str | None):
+def read_session_limits_route(session_id: str, *, owner: str | None, incarnation_id: str | None):
     """Private, immutable projection of the exact route to pass to the probe."""
     try:
         with _db() as db:

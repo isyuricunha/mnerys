@@ -617,3 +617,40 @@ def test_reviewed_reminder_cancel_does_not_retry_without_revision_on_legacy_gate
         with pytest.raises(MnerysCliError, match="405"):
             client.cancel_reminder(identifier, expected_revision=3)
     assert calls == ["PATCH"]
+
+
+def test_model_limits_output_accepts_exact_session_and_only_public_fields():
+    sample = {
+        "session_id": "s-exact", "model": "vendor/sample", "endpoint_id": "route-a", "revision": 7,
+        "context_length": 8192, "context_source": "provider",
+        "max_output_tokens": True, "max_output_source": "provider",
+        "max_tokens_override": None, "effective_output_tokens": None,
+        "endpoint_url": "https://private.invalid/v1",
+        "other_metadata": "must-not-print",
+    }
+
+    def handler(request):
+        assert request.url.path == "/api/v1/sessions/s-exact/limits"
+        return _ok_json(sample)
+
+    with GatewayClient("https://gateway.test", "fixture", transport=_transport(handler)) as client:
+        got = client.model_limits("s-exact")
+        assert got == {
+            "session_id": "s-exact", "model": "vendor/sample", "endpoint_id": "route-a", "revision": 7,
+            "context_length": 8192, "context_source": "provider",
+            "max_output_tokens": None, "max_output_source": "unknown",
+            "max_tokens_override": None, "effective_output_tokens": None,
+        }
+        sample["session_id"] = "s-stale"
+        with pytest.raises(MnerysCliError, match="exact conversation"):
+            client.model_limits("s-exact")
+
+
+def test_model_limits_supports_older_exact_session_response_without_route_metadata():
+    def handler(_request):
+        return _ok_json({"session_id": "old-session", "model": "fixture", "context_length": None})
+
+    with GatewayClient("https://gateway.test", "fixture", transport=_transport(handler)) as client:
+        result = client.model_limits("old-session")
+        assert result["model"] == "fixture" and result["context_source"] == "unknown"
+        assert "endpoint_id" not in result and "revision" not in result

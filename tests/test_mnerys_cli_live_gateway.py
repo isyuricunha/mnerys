@@ -717,6 +717,14 @@ socket.getaddrinfo = checked_resolve
             assert web_export.json()["name"] == cli_created["name"] == "Created in installed CLI"
             assert web_export.json()["model"] == cli_created["model"] == "native-text-fixture"
             assert web_export.json()["messages"] == []
+            web_context = browser.get(f"/api/session/{cli_session_id}/context")
+            assert web_context.status_code == 200, (web_context.status_code, web_context.text)
+            cli_context = json.loads(cli("limits", "--session", cli_session_id, "--json"))
+            fields = ("session_id", "model", "endpoint_id", "revision", "context_length",
+                      "context_source", "max_output_tokens", "max_output_source")
+            assert {key: web_context.json()[key] for key in fields} == {key: cli_context[key] for key in fields}
+            assert cli_context["endpoint_id"] == model_route["endpoint_id"]
+            assert "endpoint_url" not in web_context.json() and "endpoint_url" not in cli_context
             link = json.loads(cli("sessions", "link", cli_session_id, "--json"))["url"]
             assert link == f"{endpoint}/#conversation={cli_session_id}"
             if (node := shutil.which("node")) and (REPO / "node_modules/playwright").is_dir():
