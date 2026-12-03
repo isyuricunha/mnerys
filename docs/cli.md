@@ -69,6 +69,12 @@ mnerys serve [--host 127.0.0.1] [--port 7021]
 mnerys tui [--profile NAME]
 ```
 
+`agents list` shows advertised Gateway agent IDs and modes; it does not
+list the signed-in Web composer's private profiles. `tools list` shows
+advertised tool names, not a grant to execute them. A missing or malformed
+catalog is an error, distinct from the Gateway explicitly reporting an
+empty inventory.
+
 ## Search saved messages
 
 `mnerys sessions search "search phrase"` and the Web search palette use the

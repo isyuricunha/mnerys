@@ -185,7 +185,8 @@ def _discover(args: argparse.Namespace, kind: str) -> int:
             name = item.get("id") or item.get("name") or ""
             host = f"  ({item['host']})" if kind == "models" and item.get("host") else ""
             reference = f"  [endpoint: {item['endpoint_id']}]" if kind == "models" and item.get("endpoint_id") else ""
-            print(_terminal_text(str(name) + host + reference))
+            modes = ", ".join(item.get("modes", ())) if kind == "agents" else ""
+            print(_terminal_text(str(name) + host + reference + (f"  [modes: {modes}]" if modes else "")))
     return 0
 
 

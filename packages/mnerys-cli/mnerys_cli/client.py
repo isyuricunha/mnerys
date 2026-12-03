@@ -857,13 +857,40 @@ class GatewayClient:
     def models(self) -> list[dict]:
         return self._require_model_catalog(self._request("GET", "/api/v1/models"))
 
+    @staticmethod
+    def _require_advertised_inventory(response: httpx.Response, category: str) -> list:
+        def is_label(value):
+            return isinstance(value, str) and bool(value.strip()) and value.isprintable()
+
+        try:
+            payload = response.json()
+            values = payload.get(category) if isinstance(payload, dict) else None
+            if response.status_code != 200 or not isinstance(values, list):
+                raise ValueError
+            if category == "tools":
+                if not all(is_label(value) for value in values):
+                    raise ValueError
+                return values
+            result = []
+            for value in values:
+                if not isinstance(value, dict) or not is_label(value.get("id")):
+                    raise ValueError
+                summary = {"id": value["id"]}
+                if "modes" in value:
+                    modes = value["modes"]
+                    if not isinstance(modes, list) or not all(is_label(mode) for mode in modes):
+                        raise ValueError
+                    summary["modes"] = modes
+                result.append(summary)
+            return result
+        except ValueError:
+            raise MnerysCliError(f"Gateway did not confirm advertised {category}") from None
+
     def agents(self) -> list[dict]:
-        response = self._request("GET", "/api/v1/agents")
-        return (response.json() or {}).get("agents", [])
+        return self._require_advertised_inventory(self._request("GET", "/api/v1/agents"), "agents")
 
     def tools(self) -> list[str]:
-        response = self._request("GET", "/api/v1/tools")
-        return (response.json() or {}).get("tools", [])
+        return self._require_advertised_inventory(self._request("GET", "/api/v1/tools"), "tools")
 
     # ------------------------------------------------------------------
 

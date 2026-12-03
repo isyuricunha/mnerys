@@ -246,11 +246,11 @@ class AsyncGatewayClient:
 
     async def agents(self) -> list[dict]:
         response = await self._request("GET", "/api/v1/agents")
-        return (response.json() or {}).get("agents", [])
+        return GatewayClient._require_advertised_inventory(response, "agents")
 
     async def tools(self) -> list[str]:
         response = await self._request("GET", "/api/v1/tools")
-        return (response.json() or {}).get("tools", [])
+        return GatewayClient._require_advertised_inventory(response, "tools")
 
     # ------------------------------------------------------------------
 

@@ -120,7 +120,7 @@ def build_parser() -> argparse.ArgumentParser:
     turns.add_argument("--json", action="store_true", help="structured output")
 
     agents = _common_parser(
-        subparsers, "agents", "list authorized agents",
+        subparsers, "agents", "list advertised Gateway agents",
     )
     agents.add_argument("action", nargs="?", choices=("list",),
                         help=argparse.SUPPRESS)
