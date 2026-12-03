@@ -301,8 +301,10 @@ def test_tui_boots_from_the_installed_wheel(built_distributions, tmp_path):
     """The installed wheel's TUI runs headless, independent of the repo."""
     wheel, _sdist = built_distributions
     bin_dir = _fresh_venv(tmp_path)
-    pip = bin_dir / ("pip" + (".exe" if os.name == "nt" else ""))
-    _run([str(pip), "install", str(wheel), "textual>=8.2.8,<9"], tmp_path)
+    exe = bin_dir / ("python.exe" if os.name == "nt" else "python")
+    uv = shutil.which("uv")
+    assert uv is not None  # The wheel build already requires uv.
+    _run([uv, "pip", "install", "--python", str(exe), f"mnerys-cli[tui] @ {wheel.as_uri()}"], tmp_path)
     probe = tmp_path / "tui_probe.py"
     probe.write_text(
         """\
@@ -351,9 +353,8 @@ asyncio.run(main())
 """,
         encoding="utf-8",
     )
-    exe = "python" + (".exe" if os.name == "nt" else "")
     result = _run(
-        [str(bin_dir / exe), str(probe)], tmp_path,
+        [str(exe), str(probe)], tmp_path,
         env={"MNERYS_ENDPOINT": "", "MNERYS_TOKEN": ""},
     )
     assert result.returncode == 0, f"stderr: {result.stderr[-2000:]!r}"
