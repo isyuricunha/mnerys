@@ -138,7 +138,7 @@ provisioned OS. This is a local check, not a deployment step.
 3. Check for database-sensitive source changes and **refuse migration-risk revisions** without a separately reviewed migration and recovery plan.
 4. Take a **private, restricted snapshot** of persistent files and remaining SQLite databases (via the SQLite online backup API). For a PostgreSQL-backed preview, also create and verify a PostgreSQL 17 custom-format archive with the private backup helper **before** promotion. Keep previous releases.
 5. Update the native `systemd` service and private source revision, then perform a **short, controlled restart**.
-6. Verify the live revision, health, login, protected readiness route, and actual database/data-directory readiness via a trusted local check.
+6. Verify health, login, protected readiness and the expected Git source ID from the target's own `/api/version` response, without trusting redirects or other version fields. A trusted local check verifies database and data-directory readiness separately.
 7. If the candidate fails and database schemas are unchanged, automatically restore the previous application code and service configuration, restart, and validate recovery. **Never automatically overwrite the live data** from a snapshot. If the schema unexpectedly changes, stop the app for manual recovery instead of running incompatible old code.
 8. Keep the Tailscale gateway, its **private fixed high port**, and independent dependencies unchanged.
 

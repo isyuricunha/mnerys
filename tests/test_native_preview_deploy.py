@@ -336,3 +336,63 @@ def test_postgres_backend_change_not_silently_ignored():
     ) == "postgresql"
     with pytest.raises(deployment.DeployError, match="Unsupported"):
         deployment.selected_database_backend("DATABASE_URL=mysql://example.com/test\n")
+
+
+@pytest.mark.parametrize("variant", ["exact", "legacy-release-dir", "stale", "redirect", "invalid-json-shape"])
+def test_live_release_check_requires_the_target_source_commit(variant):
+    import json
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+
+    current = "a" * 40
+    old = "b" * 40
+    seen = []
+
+    class FixtureHandler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("Cache-Control")))
+            if self.path == "/api/health":
+                code, body = 200, b'{"status":"healthy"}'
+            elif self.path == "/login":
+                code, body = 200, b"Mnerys fixture"
+            elif self.path == "/api/ready":
+                code, body = 401, b"Authentication required"
+            elif self.path == "/api/version" and variant == "redirect":
+                self.send_response(302)
+                self.send_header("Location", "/version-alias")
+                self.end_headers()
+                return
+            elif self.path in ("/api/version", "/version-alias"):
+                record = (
+                    [{"source_commit": current}] if variant == "invalid-json-shape" else {
+                        "version": "0.19.0",
+                        "build": current,
+                        "source_commit": old if variant == "stale" else current,
+                    }
+                )
+                code, body = 200, json.dumps(record).encode()
+            else:
+                code, body = 404, b"Not found"
+            self.send_response(code)
+            self.end_headers()
+            self.wfile.write(body)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler) as app:
+        thread = Thread(target=app.serve_forever, daemon=True)
+        thread.start()
+        try:
+            endpoint = f"http://127.0.0.1:{app.server_port}"
+            if variant in ("exact", "legacy-release-dir"):
+                deployment.checks(endpoint, current[:12] if variant == "legacy-release-dir" else current)
+                assert all(cache == "no-cache" for _, cache in seen)
+            else:
+                with pytest.raises(deployment.DeployError, match="not the expected release"):
+                    deployment.checks(endpoint, current)
+                assert "/version-alias" not in [path for path, _ in seen]
+        finally:
+            app.shutdown()
+            thread.join(timeout=3)
+        assert not thread.is_alive()
