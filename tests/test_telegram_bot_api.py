@@ -1,0 +1,137 @@
+"""Native Bot API request/receipt checks without live credentials or traffic."""
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from src.telegram_bot_api import (
+    TelegramBotApi, TelegramDeliveryRejected, TelegramDeliveryUnknown, TelegramMessageReceipt, TelegramRateLimited,
+)
+
+
+TOKEN = "42:fake-token-for-tests"
+CHAT = 829
+
+
+def _body(payload, *, status=200):
+    return status, json.dumps(payload).encode()
+
+
+def _message(chat=CHAT, message=7, thread=None):
+    return _body({"ok": True, "result": {
+        "chat": {"id": chat}, "message_id": message, **({"message_thread_id": thread} if thread is not None else {}),
+    }})
+
+
+def test_send_and_edit_verify_exact_receipts_plain_text_and_scoped_reply():
+    calls = []
+
+    def post(path, payload):
+        calls.append((path, json.loads(payload)))
+        if path.endswith("/getMe"):
+            return _body({"ok": True, "result": {"id": 42, "is_bot": True}})
+        return _message(thread=2)
+
+    api = TelegramBotApi(TOKEN, transport=post)
+    api.verify_identity()
+    receipt = api.send_text(CHAT, "<b>literal</b>", thread_id=2, reply_to=88)
+    assert receipt == TelegramMessageReceipt(42, CHAT, 7, 2)
+    assert api.edit_text(receipt, "Final text") == receipt
+    assert calls[0] == (f"/bot{TOKEN}/getMe", {})
+    assert calls[1] == (f"/bot{TOKEN}/sendMessage", {
+        "chat_id": CHAT, "text": "<b>literal</b>", "message_thread_id": 2,
+        "link_preview_options": {"is_disabled": True}, "reply_parameters": {"message_id": 88},
+    })
+    assert calls[2] == (f"/bot{TOKEN}/editMessageText", {
+        "chat_id": CHAT, "message_id": 7, "text": "Final text",
+        "link_preview_options": {"is_disabled": True},
+    })
+
+
+def test_only_confirmed_rate_limit_is_retryable_and_no_requests_automatically_repeat():
+    calls = []
+
+    def response(path, body):
+        calls.append(path)
+        return _body({"ok": False, "error_code": 429, "description": "private details",
+                      "parameters": {"retry_after": 17}}, status=429)
+
+    api = TelegramBotApi(TOKEN, transport=response)
+    with pytest.raises(TelegramRateLimited) as error:
+        api.send_text(CHAT, "Unshared text")
+    assert error.value.retry_after == 17 and len(calls) == 1
+    assert "private details" not in str(error.value)
+
+
+@pytest.mark.parametrize("response", [
+    _message(chat=1), _message(thread=2), _message(message=False),
+    (200, b"wrong response"), (200, b"X" * (256 * 1024 + 1)),
+    (307, b"redirect"), (503, b"proxy error"),
+])
+def test_uncertain_response_is_not_confirmation(response):
+    api = TelegramBotApi(TOKEN, transport=lambda *_: response)
+    with pytest.raises(TelegramDeliveryUnknown):
+        api.send_text(CHAT, "Result")
+
+
+def test_raw_error_and_token_are_never_echoed():
+    def fail(path, _):
+        raise OSError(path)
+
+    with pytest.raises(TelegramDeliveryUnknown) as error:
+        TelegramBotApi(TOKEN, transport=fail).send_text(CHAT, "Sensitive message")
+    assert TOKEN not in str(error.value)
+    assert "Sensitive message" not in str(error.value)
+    assert error.value.__suppress_context__
+
+
+def test_envelope_denial_and_cross_bot_edit_dont_counts_as_success():
+    api = TelegramBotApi(TOKEN, transport=lambda *_: _body({"ok": False, "error_code": 403}, status=403))
+    with pytest.raises(TelegramDeliveryRejected):
+        api.send_text(CHAT, "Denied")
+    with pytest.raises(ValueError, match="receipt"):
+        api.edit_text(TelegramMessageReceipt(18, CHAT, 7), "Wrong sender")
+
+
+def test_bounds_are_checked_before_transport():
+    def unexpected(*_):
+        pytest.fail("invalid user input reached the Telegram network adapter")
+
+    api = TelegramBotApi(TOKEN, transport=unexpected)
+    for text in ("", "🌜" * 2049, chr(0xD800)):
+        with pytest.raises(ValueError):
+            api.send_text(CHAT, text)
+    with pytest.raises(ValueError):
+        api.send_text(True, "Message")
+    with pytest.raises(ValueError):
+        TelegramBotApi("42:fake/rewritten-path", transport=unexpected)
+
+
+def test_native_https_client_uses_fixed_origin_no_redirects_and_closes(monkeypatch):
+    trace = []
+
+    class Reply:
+        status = 200
+
+        def getheader(self, _header, default):
+            return default
+
+        def read1(self, limit):
+            trace.append(("read", limit))
+            return self.data.pop(0)
+
+        data = [_message()[1], b""]
+
+    def open_connection(host, *, timeout):
+        trace.append(("host", host, timeout))
+        return SimpleNamespace(
+            request=lambda method, path, body, headers: trace.append(("request", method, path, headers)),
+            getresponse=Reply,
+            close=lambda: trace.append(("close",)),
+        )
+
+    monkeypatch.setattr("src.telegram_bot_api.HTTPSConnection", open_connection)
+    assert TelegramBotApi(TOKEN).send_text(CHAT, "Synthetic").message_id == 7
+    assert trace[0] == ("host", "api.telegram.org", 8)
+    assert trace[1][1:3] == ("POST", f"/bot{TOKEN}/sendMessage")
+    assert trace[-1] == ("close",)

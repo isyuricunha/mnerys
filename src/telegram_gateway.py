@@ -20,10 +20,8 @@ _MAX_AGE = 24 * 60 * 60
 _CLOCK_SKEW = 30
 
 
-def start_linked_telegram_text(
-    services: Any, update: TelegramInbound, *, bot_id: int, bindings: TelegramBindingLookup,
-    load_session: Callable[[str], Any], now: int,
-) -> dict:
+def current_private_text_binding(update: TelegramInbound, *, bot_id: int, bindings: TelegramBindingLookup, now: int):
+    """Recheck an exact authenticated link before starting or delivering work."""
     require_telegram_inbound(update)
     if update.bot_id != bot_id or update.kind != "text":
         raise AdmissionDenied(403, "Telegram update is not eligible for text delivery")
@@ -37,6 +35,24 @@ def start_linked_telegram_text(
         or not current.link_id or type(current.linked_at) is not int or update.message_date <= current.linked_at
     ):
         raise AdmissionDenied(403, "Telegram update does not match a current private link")
+    return current
+
+
+def telegram_turn_key(update: TelegramInbound) -> tuple[str, str]:
+    delivery_id = f"telegram-{update.bot_id}-{update.update_id}"
+    # Keep the durable identity stable across relinks while refusing to read
+    # the prior generation of a link, even if the host clock moves backwards.
+    return (
+        f"{delivery_id}-{update.binding.link_id}",
+        uuid.uuid5(uuid.NAMESPACE_URL, "mnerys:telegram:" + delivery_id).hex,
+    )
+
+
+def start_linked_telegram_text(
+    services: Any, update: TelegramInbound, *, bot_id: int, bindings: TelegramBindingLookup,
+    load_session: Callable[[str], Any], now: int,
+) -> dict:
+    current = current_private_text_binding(update, bot_id=bot_id, bindings=bindings, now=now)
     try:
         session = load_session(current.session_id)
     except KeyError:
@@ -53,8 +69,7 @@ def start_linked_telegram_text(
     )
     # Stable across retries and owner changes so an already handled update
     # can't run as a new owner's prompt. A foreign duplicate reveals nothing.
-    key = f"telegram-{bot_id}-{update.update_id}"
-    turn_id = uuid.uuid5(uuid.NAMESPACE_URL, "mnerys:telegram:" + key).hex
+    key, turn_id = telegram_turn_key(update)
     return start_admitted_text_turn(
         services, admission, session, update.content, mode="chat",
         idempotency_key=key, replay_turn_id=turn_id,

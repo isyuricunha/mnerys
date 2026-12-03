@@ -452,6 +452,21 @@ class SqlTurnRecords:
                 return None
             return self._turn_dict(row)
 
+    def read_completed_text(self, *, turn_id: str, owner: str) -> str | None:
+        """Return only the latest committed assistant text, never trace/events."""
+        with self.session_factory() as db:
+            turn = db.get(self.turn_model, turn_id)
+            if turn is None or turn.owner != owner or turn.status != "completed":
+                return None
+            row = db.query(self.event_model).filter(
+                self.event_model.turn_id == turn_id, self.event_model.kind == "message.final",
+            ).order_by(self.event_model.sequence.desc()).first()
+            if row is None:
+                return None
+            payload = json.loads(row.payload)
+            text = payload.get("text") if isinstance(payload, dict) else None
+            return text if isinstance(text, str) and text.strip() else None
+
     def iter_events(
         self,
         *,

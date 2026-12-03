@@ -1,5 +1,6 @@
 """The accepted private Telegram message uses the same durable Gateway as CLI."""
 import asyncio
+import json
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -15,11 +16,13 @@ from src.agent_profiles import AgentProfileStore
 from src.gateway_admission import AdmissionDenied, Principal
 from src.gateway_turn_records import SqlTurnRecords
 from src.gateway_turns import GatewayTurns
+from src.telegram_bot_api import TelegramBotApi
 from src.telegram_enrollment import SqlTelegramEnrollment
 from src.telegram_gateway import start_linked_telegram_text
 from src.telegram_ingress import (
     TelegramBinding, TelegramIngressDenied, accept_telegram_update, read_telegram_pairing_claim,
 )
+from src.telegram_reply_delivery import SqlTelegramReplyDelivery, TelegramReplyResult, deliver_completed_telegram_reply
 from src.turn_service import TurnService
 from test_mnerys_gateway_text_sqlite_integration import isolated_legacy_session_database
 
@@ -114,6 +117,19 @@ async def test_telegram_and_cli_share_saved_history_and_duplicate_does_not_inter
         assert agent_runs.is_active(session.id)
         allow_completion.set()
         assert await wait_for_terminal(first["turn_id"]) == "completed"
+        posted = []
+
+        def fake_telegram_post(path, body):
+            assert path.endswith("/sendMessage")
+            posted.append(json.loads(body))
+            return 200, json.dumps({"ok": True, "result": {"chat": {"id": ACTOR}, "message_id": 8}}).encode()
+
+        reply = deliver_completed_telegram_reply(
+            accepted, api=TelegramBotApi(f"{BOT}:synthetic", transport=fake_telegram_post),
+            bindings=links, records=records, receipts=SqlTelegramReplyDelivery(factory), now=WHEN + 1,
+        )
+        assert reply == TelegramReplyResult("sent", 1)
+        assert [item["text"] for item in posted] == ["Shared Telegram answer"]
         # A new store/manager connection can fetch the stable receipt without
         # replaying the prompt. The exact same Gateway supplies CLI history.
         assert deliver(accepted, SqlTelegramEnrollment(factory, BOT))["status"] == "completed"

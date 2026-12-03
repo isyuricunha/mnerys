@@ -386,6 +386,19 @@ class TelegramSessionLink(Base):
     link_id = Column(String(32), nullable=False)
 
 
+class TelegramReplyDelivery(Base):
+    """Durable one-attempt receipt for a Telegram reply part, never the text."""
+    __tablename__ = "telegram_reply_deliveries"
+
+    bot_id = Column(BigInteger, primary_key=True)
+    turn_id = Column(String(32), primary_key=True)
+    part = Column(Integer, primary_key=True)
+    link_id = Column(String(32), nullable=False)
+    chat_id = Column(BigInteger, nullable=False)
+    sent_message_id = Column(BigInteger, nullable=True)
+    status = Column(String(16), nullable=False)
+
+
 class GatewayTurn(Base):
     """M2.3 durable, owner-scoped turn record (explicit migration required).
 

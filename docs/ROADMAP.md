@@ -896,10 +896,15 @@ Private text dispatch uses the same persisted Gateway composer as CLI.
 A Telegram update reserves one durable turn; retries return its state
 without rerunning it or interrupting an active local turn. Saved text was
 continued over the CLI API in an isolated SQLite fixture. No callback
-authority or private profile documents are granted. Group links, webhook
-setup, browser onboarding, external replies, and live acceptance remain
-open. The active-turn guard is in-process; a multi-worker deployment
-needs a shared session writer fence before enabling this connector.
+authority or private profile documents are granted. The native Bot API
+adapter sends only committed final text, and stores durable message
+receipts per part. A lost acknowledgement stays unknown instead of
+triggering a blind resend. Round-trip delivery, duplicates and restart
+were verified with a synthetic Bot API transport and real SQLite, not a
+live bot. Progress edits, approvals, group links, webhook registration,
+browser onboarding and live acceptance remain open. The active-turn
+guard is in-process; a multi-worker deployment needs a shared session
+writer fence before enabling this connector.
 
 - Use the **same** Agent Core, session contracts, personas, models,
   permissions and tool results as Web/CLI/TUI. Telegram bot onboarding
