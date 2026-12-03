@@ -222,6 +222,28 @@ class GatewayClient:
             **{key: payload[key] for key in ("offset", "limit", "total", "has_more_before", "has_more_after")},
         }
 
+    def session_export(self, session_id: str) -> dict:
+        path = "/api/v1/sessions/" + quote(session_id, safe="") + "/export"
+        response = self._request("GET", path)
+        try:
+            if response.status_code != 200 or len(response.content) > 16 * 1024 * 1024:
+                raise ValueError
+            doc = response.json()
+            keys = ("name", "model", "exported")
+            if not isinstance(doc, dict) or not all(isinstance(doc.get(key), str) for key in keys):
+                raise ValueError
+            messages = doc.get("messages")
+            if not isinstance(messages, list) or any(
+                not isinstance(m, dict) or m.get("role") not in ("user", "assistant")
+                or not isinstance(m.get("content"), str) for m in messages
+            ):
+                raise ValueError
+        except (ValueError, RecursionError):
+            raise MnerysCliError("Gateway did not confirm a saved transcript export") from None
+        return {**{key: doc[key] for key in keys}, "messages": [
+            {key: message[key] for key in ("role", "content")} for message in messages
+        ]}
+
     def session_settings(self, session_id: str) -> dict:
         path = "/api/v1/sessions/" + quote(session_id, safe="") + "/settings"
         return self._require_session_settings(self._request("GET", path), session_id)

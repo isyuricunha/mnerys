@@ -186,7 +186,7 @@ def _terminal_text(value: str, *, multiline: bool = False) -> str:
 
 def cmd_sessions(args: argparse.Namespace) -> int:
     if (args.view != "list") != (args.session_id is not None):
-        raise UsageError("Show, settings and edit require one conversation ID")
+        raise UsageError("Show, settings, edit and export require one conversation ID")
     if args.session_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.session_id):
         raise UsageError("Invalid conversation ID")
     if args.view != "show" and (args.limit is not None or args.offset is not None):
@@ -205,7 +205,9 @@ def cmd_sessions(args: argparse.Namespace) -> int:
         raise UsageError("Provide at least one setting to edit and a valid revision if specified")
     _require_profile(args)
     with _client_for(args) as client:
-        if args.view == "settings":
+        if args.view == "export":
+            result = client.session_export(args.session_id)
+        elif args.view == "settings":
             result = client.session_settings(args.session_id)
         elif args.view == "edit":
             revision = args.expected_revision
@@ -224,7 +226,7 @@ def cmd_sessions(args: argparse.Namespace) -> int:
                 {key: row.get(key) for key in ("id", "name", "model", "mode")}
                 for row in sessions if isinstance(row, dict) and isinstance(row.get("id"), str)
             ]}
-    if args.json:
+    if args.json or args.view == "export":
         print(json.dumps(result, ensure_ascii=True, indent=2))
         return 0
     if args.view in {"settings", "edit"}:

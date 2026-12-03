@@ -445,6 +445,20 @@ async def session_detail(
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
+@router.get("/sessions/{session_id}/export")
+def export_gateway_session(session_id: str, request: Request, response: Response) -> dict:
+    from src.gateway_session_export import read_session_export
+    from src.gateway_session_store import SessionStoreError
+
+    owner = _require_owner(request)
+    try:
+        doc = read_session_export(session_id, owner=owner)
+    except SessionStoreError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+    response.headers["Cache-Control"] = "private, no-store"
+    return doc
+
+
 @router.get("/sessions/{session_id}/settings")
 async def conversation_settings(session_id: str, request: Request, response: Response) -> dict:
     from src.gateway_session_store import SessionStoreError, read_session_settings

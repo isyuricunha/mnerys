@@ -24,7 +24,7 @@ _SCENARIO = textwrap.dedent("""
     socket.create_connection = refuse_network
 
     from app import app
-    from core.database import ModelEndpoint, Session, SessionLocal
+    from core.database import ChatMessage, ModelEndpoint, Session, SessionLocal
 
     phase = sys.argv[1]
     http = TestClient(app, base_url="http://local-test")
@@ -103,6 +103,41 @@ _SCENARIO = textwrap.dedent("""
         assert selected_gateway.status_code == 200, selected_gateway.text
         assert selected_gateway.json()["endpoint_id"] == "settings-registry"
         assert selected_gateway.json()["revision"] == 3
+        with SessionLocal.begin() as db:
+            db.add(Session(id="export-fixture", owner=creds["username"], name="Export fixture",
+                           endpoint_url="http://127.0.0.1:9/v1", model="fixture",
+                           incarnation_id="export-epoch", revision=0))
+            db.flush()
+            for ordinal, role, text, metadata in (
+                (1, "user", "Visible prompt.", None),
+                (2, "system", "Private system context.", None),
+                (3, "assistant", "Hidden draft.", '{"hidden":true}'),
+                (4, "assistant", "Saved reply <em>literal</em>.", '{"internal_fixture":"do not include"}'),
+                (5, "user", '[{"type":"text","text":"Photo caption."},{"type":"image_url","image_url":{"url":"fixture-bytes"}}]', None),
+                (6, "tool", "Hidden execution detail.", None),
+                (7, "assistant", "Unmarked corrupt metadata.", '{"hidden":'),
+            ):
+                db.add(ChatMessage(id=f"export-fixture-{ordinal}", session_id="export-fixture",
+                                   role=role, content=text, meta_data=metadata,
+                                   timestamp=datetime(2080, 1, 1, 0, 0, ordinal)))
+        cli_export = http.get("/api/v1/sessions/export-fixture/export")
+        web_export = http.get("/api/session/export-fixture/export", params={"fmt":"json"})
+        assert cli_export.status_code == web_export.status_code == 200
+        assert cli_export.headers["Cache-Control"] == web_export.headers["Cache-Control"] == "private, no-store"
+        expected = [
+            {"role":"user","content":"Visible prompt."},
+            {"role":"assistant","content":"Saved reply <em>literal</em>."},
+            {"role":"user","content":"Photo caption."},
+        ]
+        assert cli_export.json()["messages"] == web_export.json()["messages"] == expected
+        assert set(web_export.json()) == {"name", "model", "exported", "messages"}
+        for kind in ("html", "txt", "md"):
+            exported = http.get("/api/session/export-fixture/export", params={"fmt":kind})
+            assert exported.status_code == 200 and "Visible prompt." in exported.text
+            assert "Hidden draft." not in exported.text and "fixture-bytes" not in exported.text
+            assert "attachment;" in exported.headers["Content-Disposition"]
+            if kind == "html":
+                assert "&lt;em&gt;literal&lt;/em&gt;" in exported.text
         records = app.state.gateway_turn_records
         for token, epoch in (("saved-turn", "settings-epoch"), ("retired-turn", "old-epoch")):
             records.open_turn(owner=creds["username"], session_id="settings-fixture",
@@ -155,6 +190,8 @@ _SCENARIO = textwrap.dedent("""
         assert (settings["name"], settings["revision"], settings["model"]) == ("From browser", 3, "vendor/second")
         saved_view = http.get("/turns/saved-turn")
         assert saved_view.status_code == 200 and "literal reply" in saved_view.text
+        exported = http.get("/api/v1/sessions/export-fixture/export")
+        assert exported.status_code == 200 and len(exported.json()["messages"]) == 3
         saved = http.get(reminders)
         assert saved.status_code == 200, saved.status_code
         records = saved.json()["reminders"]

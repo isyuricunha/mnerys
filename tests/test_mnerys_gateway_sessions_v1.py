@@ -623,3 +623,26 @@ def test_model_only_edit_does_not_change_current_registered_endpoint(v1_app, cli
     second = client.patch(uri, json={"model": "fixture/fast", "endpoint_id": "ep-other"})
     assert second.status_code == 200 and second.json()["endpoint_id"] == "ep-other"
     assert checked == ["ep-original", "ep-original", "ep-other"]
+
+
+
+def test_export_does_not_disclose_foreign_or_oversized_conversations(v1_app, client, monkeypatch):
+    from src import gateway_session_export
+
+    _auth(client)
+    manager = v1_app.state.session_manager
+    manager.create_session(session_id="foreign-export", name="Private", model="fixture",
+                           endpoint_url="http://127.0.0.1:9/v1", owner=OTHER)
+    denied = client.get("/api/v1/sessions/foreign-export/export")
+    missing = client.get("/api/v1/sessions/nonexistent-export/export")
+    assert denied.status_code == missing.status_code == 404
+    assert denied.json() == missing.json() == {"detail": "Conversation not found"}
+    manager.create_session(session_id="owned-export", name="Allowed", model="fixture",
+                           endpoint_url="http://127.0.0.1:9/v1", owner=OWNER)
+    empty = client.get("/api/v1/sessions/owned-export/export")
+    assert empty.status_code == 200 and empty.json()["messages"] == []
+    with core_database.SessionLocal.begin() as db:
+        db.add(DbChatMessage(id="export-buffer", session_id="owned-export", role="user", content="a" * 200))
+    monkeypatch.setattr(gateway_session_export, "_MAX_EXPORT_BYTES", 120)
+    too_big = client.get("/api/v1/sessions/owned-export/export")
+    assert too_big.status_code == 413 and "aaa" not in too_big.text

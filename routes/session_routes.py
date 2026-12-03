@@ -1184,94 +1184,62 @@ def setup_session_routes(
 
     @router.get("/session/{sid}/export")
     def export_session(request: Request, sid: str, fmt: str = "md", filename: str = ""):
-        """Export conversation history as a downloadable file.
+        """Download a saved transcript without internal context or attachment bytes."""
+        admission = _verify_session_owner(request, sid)
+        from src.gateway_session_export import read_session_export
+        from src.gateway_session_store import SessionStoreError
 
-        Supported formats: md (markdown), txt (plain text), json, html
-        """
-        _verify_session_owner(request, sid)
         try:
-            session = session_manager.get_session(sid)
-        except KeyError:
-            raise HTTPException(404, f"Session {sid} not found")
+            doc = read_session_export(
+                sid, owner=admission.principal.owner_id,
+                local_single_user=admission.principal.credential_kind == "single_user",
+            )
+        except SessionStoreError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from exc
 
-        safe_name = re.sub(r'[^\w\-_]', '_', session.name)
+        safe_name = _sanitize_export_filename(doc["name"]) or "chat"
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
         filename = _sanitize_export_filename(filename)
 
+        def download(content: str, media_type: str, ext: str):
+            out_name = filename or f"conversation_{safe_name}_{timestamp}.{ext}"
+            return Response(content=content, media_type=media_type, headers={
+                "Content-Disposition": f"attachment; filename={out_name}",
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            })
+
         if fmt == "json":
-            import json as _json
-            data = {
-                "name": session.name,
-                "model": session.model,
-                "exported": datetime.now().isoformat(),
-                "messages": [{"role": m.role, "content": m.content} for m in session.history],
-            }
-            out_name = filename or f"conversation_{safe_name}_{timestamp}.json"
-            return Response(
-                content=_json.dumps(data, indent=2, ensure_ascii=False),
-                media_type="application/json",
-                headers={"Content-Disposition": f"attachment; filename={out_name}"},
-            )
+            return download(json.dumps(doc, indent=2, ensure_ascii=False), "application/json", "json")
 
         if fmt == "txt":
-            lines = []
-            for m in session.history:
-                lines.append(f"[{m.role.upper()}]")
-                lines.append(_content_to_text(m.content))
-                lines.append("")
-            out_name = filename or f"conversation_{safe_name}_{timestamp}.txt"
-            return Response(
-                content="\n".join(lines),
-                media_type="text/plain",
-                headers={"Content-Disposition": f"attachment; filename={out_name}"},
-            )
+            return download("\n".join(f"[{m['role'].upper()}]\n{m['content']}\n" for m in doc["messages"]),
+                            "text/plain", "txt")
 
         if fmt == "html":
-            safe_title = html.escape(session.name or "")
+            safe_title = html.escape(doc["name"])
             html_parts = [
-                "<!DOCTYPE html><html><head>",
+                "<!DOCTYPE html><html lang='en'><head>",
                 f"<meta charset='utf-8'><title>{safe_title}</title>",
                 "<style>body{font-family:monospace;max-width:800px;margin:2rem auto;padding:0 1rem;background:#111;color:#ddd}",
                 ".msg{margin:1rem 0;padding:0.8rem;border-radius:6px;border:1px solid #333}",
                 ".user{background:#1a1a2e}.ai{background:#1a2e1a}",
                 ".role{font-weight:bold;margin-bottom:0.4rem;opacity:0.7;text-transform:uppercase;font-size:0.85em}",
-                "pre{background:#000;padding:0.5rem;border-radius:4px;overflow-x:auto}</style></head><body>",
+                "pre{white-space:pre-wrap;overflow-wrap:anywhere}</style></head><body>",
                 f"<h1>{safe_title}</h1>",
             ]
-            for m in session.history:
-                cls = "user" if m.role == "user" else "ai"
-                content = _content_to_text(m.content).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-                content = content.replace("\n", "<br>")
-                html_parts.append(f'<div class="msg {cls}"><div class="role">{m.role}</div>{content}</div>')
+            for message in doc["messages"]:
+                cls = "user" if message["role"] == "user" else "ai"
+                role = html.escape(message["role"])
+                content = html.escape(message["content"])
+                html_parts.append(f'<div class="msg {cls}"><div class="role">{role}</div><pre>{content}</pre></div>')
             html_parts.append("</body></html>")
-            out_name = filename or f"conversation_{safe_name}_{timestamp}.html"
-            return Response(
-                content="\n".join(html_parts),
-                media_type="text/html",
-                headers={"Content-Disposition": f"attachment; filename={out_name}"},
-            )
+            return download("\n".join(html_parts), "text/html", "html")
 
-        # Default: markdown
-        markdown_lines = []
-        markdown_lines.append(f"# Conversation: {session.name}")
-        markdown_lines.append(f"*Exported on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}*")
-        markdown_lines.append(f"*Model: {session.model}*")
-        markdown_lines.append("\n---\n")
-        for message in session.history:
-            role = message.role.upper()
-            content = _content_to_text(message.content)
-            markdown_lines.append(f"### {role}")
-            markdown_lines.append(f"{content}\n")
-            markdown_lines.append("---\n")
-        if len(markdown_lines) > 3:
-            markdown_lines.pop()
-        out_name = filename or f"conversation_{safe_name}_{timestamp}.md"
-        return Response(
-            content="\n".join(markdown_lines),
-            media_type="text/markdown",
-            headers={"Content-Disposition": f"attachment; filename={out_name}"},
-        )
-    
+        header = f"# Conversation: {doc['name']}\n*Exported on: {doc['exported']}*\n*Model: {doc['model']}*"
+        messages = [f"### {m['role'].upper()}\n{m['content']}" for m in doc["messages"]]
+        return download("\n\n---\n\n".join([header, *messages]), "text/markdown", "md")
+
     @router.post("/sessions/save")
     def sessions_save_now(request: Request):
         user = effective_user(request)

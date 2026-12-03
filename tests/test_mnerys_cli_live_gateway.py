@@ -343,6 +343,11 @@ def test_live_installed_cli_lists_and_reads_existing_saved_conversation(live_env
     assert page["limit"] == 5
     assert page["history"] == [{"role": "user", "content": "Saved conversation text."}]
     assert "owner" not in page["session"]
+    export = json.loads(_cli(live_env, "sessions", "export", "session-1").stdout)
+    assert export["messages"] == page["history"]
+    assert set(export) == {"name", "model", "exported", "messages"}
+    refused = _cli(live_env, "sessions", "export", "session-1", token="wrong-token", check=False)
+    assert refused.returncode == 4 and not refused.stdout
 
 
 

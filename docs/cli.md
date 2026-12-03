@@ -194,6 +194,15 @@ reply; local filenames are not sent. Web sees the saved message and
 an owner-scoped attachment reference. Images and other non-text
 formats are not supported by this CLI path.
 
+## Export a conversation
+
+`mnerys sessions export CONVERSATION_ID > transcript.json` writes a saved
+JSON transcript to standard output. The Web JSON download uses the same
+saved messages, with its own export timestamp. Both exclude hidden
+messages, tool traces, raw attachments and internal context. It is a
+text transcript, not a complete account backup. A conversation above the
+export limit is refused rather than silently truncated.
+
 ## Reopen a turn
 
 The chat command prints its turn ID to stderr. After a disconnect, use

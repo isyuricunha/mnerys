@@ -114,7 +114,7 @@ def _mapped_counts(engine):
                 for table in Base.metadata.sorted_tables}
 
 
-def test_pg17_custom_archive_restores_exact_gateway_results_without_repeating_receipts():
+def test_pg17_custom_archive_restores_exact_gateway_results_without_repeating_receipts(monkeypatch):
     source_dsn, target_dsn = (os.environ.get(f"MNERYS_M7_PG_{target}_URL") for target in ("SOURCE", "TARGET"))
     if not source_dsn and not target_dsn:
         pytest.skip("Dedicated PostgreSQL 17 restore fixture not supplied")
@@ -150,6 +150,14 @@ def test_pg17_custom_archive_restores_exact_gateway_results_without_repeating_re
             assert db.query(TaskRun).filter_by(task_id=pending).count() == 0
         with pytest.raises(IntegrityError), restored.begin() as db:
             db.add(ChatMessage(id="missing-parent", session_id="absent", role="user", content="Rejected."))
+
+        from core import database
+        from src.gateway_session_export import read_session_export
+
+        with monkeypatch.context() as patch:
+            patch.setattr(database, "SessionLocal", restored)
+            saved_export = read_session_export("conversation", owner="alice")
+        assert saved_export["messages"] == [{"role": "user", "content": "Saved input."}]
 
         records = _turns(restored)
         assert records.read_current_session_turn_view(turn_id="saved-turn", owner="alice") == {
