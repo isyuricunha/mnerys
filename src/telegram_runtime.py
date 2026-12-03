@@ -16,6 +16,7 @@ from core.database import (
 
 from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryError, TelegramDeliveryRejected, TelegramRateLimited
 from src.telegram_enrollment import SqlTelegramEnrollment
+from src.telegram_gateway import is_current_telegram_owner
 from src.telegram_poll import run_telegram_poll_cycle
 from src.telegram_poll_cursor import SqlTelegramPollCursor
 from src.telegram_progress import notify_telegram_progress
@@ -33,7 +34,9 @@ class TelegramRuntime:
             raise ValueError("Telegram requires durable Gateway turns")
         self._services, self._api, self._load_session = services, api, load_session
         self._sessions = sessions
-        self.enrollment = SqlTelegramEnrollment(sessions, api.bot_id)
+        self.enrollment = SqlTelegramEnrollment(
+            sessions, api.bot_id, owner_active=lambda owner: is_current_telegram_owner(services, owner),
+        )
         self._cursor = SqlTelegramPollCursor(sessions, api.bot_id)
         self._receipts = SqlTelegramReplyDelivery(sessions)
         self._targets = SqlTelegramReplyTargets(sessions)

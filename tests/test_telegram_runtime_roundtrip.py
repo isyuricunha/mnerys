@@ -2,6 +2,7 @@
 import asyncio
 import json
 from threading import Lock
+from types import SimpleNamespace
 
 from fastapi import FastAPI
 import httpx
@@ -37,6 +38,7 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
     app = FastAPI()
     app.include_router(gateway_api.router)
     app.state.session_manager = manager
+    app.state.auth_manager = SimpleNamespace(users={"alice": {}}, get_privileges=lambda owner: {})
     app.state.gateway_turn_records = SqlTurnRecords(factory, GatewayTurn, GatewayTurnEvent, GatewayApproval)
     app.state.gateway_turns = GatewayTurns(actual_gateway)
     app.state.turn_service = actual_gateway

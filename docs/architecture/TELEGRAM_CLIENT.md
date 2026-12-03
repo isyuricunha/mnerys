@@ -36,7 +36,9 @@ The owner-only HTTP operations are under `/api/v1/telegram`:
 generation identifier, and revocation must specify the reviewed
 generation; it never takes over someone else's route.
 
-Linked messages become turns in the selected conversation. Only final
+Linked messages become turns in the selected conversation. The same
+model allowlist and message limit as Web apply, and a retired Mnerys
+account can no longer start a turn or receive a pending reply. Only final
 assistant text goes back to Telegram. An active turn can show Telegram's
 ephemeral typing indicator without sending draft text. Private profile configuration,
 automatic tool approval and intermediate tool/approval outputs are not

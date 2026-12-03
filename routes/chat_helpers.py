@@ -411,6 +411,11 @@ def _enforce_chat_privileges(request, sess) -> None:
     if not auth_manager:
         return
 
+    enforce_owner_chat_limits(auth_manager, user, sess)
+
+
+def enforce_owner_chat_limits(auth_manager, user: str, sess) -> dict:
+    """Apply the Web model/quota limits to a server-verified owner."""
     privs = auth_manager.get_privileges(user) or {}
 
     # Explicit "block everything" sentinel takes precedence over the
@@ -426,7 +431,7 @@ def _enforce_chat_privileges(request, sess) -> None:
 
     cap = int(privs.get("max_messages_per_day") or 0)
     if cap <= 0:
-        return
+        return privs
 
     from datetime import datetime as _dt, timedelta as _td
     from core.database import Session as _DbSess, ChatMessage as _Cm
@@ -444,6 +449,7 @@ def _enforce_chat_privileges(request, sess) -> None:
         db.close()
     if count >= cap:
         raise HTTPException(429, f"Daily message limit reached ({cap}). Try again in 24 hours.")
+    return privs
 
 
 def needs_auto_name(name: str) -> bool:

@@ -85,6 +85,7 @@ async def test_telegram_and_cli_share_saved_history_and_duplicate_does_not_inter
     app.include_router(gateway_api.router)
     state = app.state
     state.session_manager = manager
+    state.auth_manager = SimpleNamespace(users={"alice": {}}, get_privileges=lambda owner: {})
     state.gateway_turn_records = records
     state.gateway_turns = GatewayTurns(turn_runtime)
     state.turn_service = turn_runtime
@@ -149,6 +150,20 @@ async def test_telegram_and_cli_share_saved_history_and_duplicate_does_not_inter
         assert [row[1] for row in rows] == [
             "A Telegram request", "Shared Telegram answer", "CLI continues", "CLI follow-up answer",
         ]
+        next_update = _accept(_raw("Must not run", update_id=24), links)
+        state.auth_manager.get_privileges = lambda owner: {"allowed_models": ["another-model"]}
+        with pytest.raises(AdmissionDenied) as model_blocked:
+            deliver(next_update)
+        assert model_blocked.value.status_code == 403
+        monkeypatch.setattr("routes.chat_helpers.SessionLocal", factory)
+        state.auth_manager.get_privileges = lambda owner: {"max_messages_per_day": 2}
+        with pytest.raises(AdmissionDenied) as quota:
+            deliver(next_update)
+        assert quota.value.status_code == 429
+        state.auth_manager.users.clear()
+        with pytest.raises(AdmissionDenied, match="no longer active"):
+            deliver(next_update)
+        assert len(prompts) == 2
     finally:
         allow_completion.set()
         agent_runs.stop(session.id)
@@ -159,8 +174,8 @@ def test_telegram_rejects_plain_objects_wrong_generation_old_dates_and_callbacks
     address = (ACTOR, ACTOR, None)
     links = {address: active}
     accepted = _accept(_raw("A good request"), links)
-    state = SimpleNamespace()
-    session = SimpleNamespace(id="one", owner="alice", incarnation_id="epoch")
+    state = SimpleNamespace(auth_manager=SimpleNamespace(users={"alice": {}}, get_privileges=lambda owner: {}))
+    session = SimpleNamespace(id="one", owner="alice", incarnation_id="epoch", model="fixture")
 
     def deliver(update, *, current=links, loaded=session, bot=BOT, now=WHEN + 1):
         return start_linked_telegram_text(

@@ -5,7 +5,7 @@ enabled here. The Telegram link grants only delegated text admission.
 """
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 import uuid
 
@@ -67,6 +67,23 @@ def telegram_turn_key(update: TelegramInbound) -> tuple[str, str]:
     return telegram_durable_turn_key(update.bot_id, update.update_id, update.binding.link_id)
 
 
+def is_current_telegram_owner(services: Any, owner: str) -> bool:
+    users = getattr(getattr(services, "auth_manager", None), "users", None)
+    return isinstance(users, Mapping) and owner in users
+
+
+def require_telegram_chat_limits(services: Any, owner: str, session: Any) -> dict:
+    from fastapi import HTTPException
+    from routes.chat_helpers import enforce_owner_chat_limits
+
+    if not is_current_telegram_owner(services, owner):
+        raise AdmissionDenied(403, "The linked Mnerys account is no longer active")
+    try:
+        return enforce_owner_chat_limits(services.auth_manager, owner, session)
+    except HTTPException as exc:
+        raise AdmissionDenied(exc.status_code, "The linked account cannot use this model or has reached its limit") from None
+
+
 def start_linked_telegram_text(
     services: Any, update: TelegramInbound, *, bot_id: int, bindings: TelegramBindingLookup,
     load_session: Callable[[str], Any], now: int,
@@ -82,6 +99,7 @@ def start_linked_telegram_text(
         or getattr(session, "incarnation_id", None) != current.incarnation_id
     ):
         raise AdmissionDenied(403, "Telegram linked session is no longer available")
+    require_telegram_chat_limits(services, current.owner_id, session)
     admission = GatewayAdmission().admit(
         Principal(current.owner_id, "telegram", frozenset({"chat"})),
         current.session_id, lambda _: SessionOwnership(owner_id=session.owner),

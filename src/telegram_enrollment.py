@@ -46,12 +46,13 @@ class TelegramPendingConfirmation:
 
 
 class SqlTelegramEnrollment:
-    def __init__(self, session_factory: Callable, bot_id: int, *, clock=None):
+    def __init__(self, session_factory: Callable, bot_id: int, *, clock=None, owner_active=None):
         if type(bot_id) is not int or not 1 <= bot_id <= TELEGRAM_MAX_ID:
             raise ValueError("A verified numeric Telegram bot identity is required")
         self._sessions = session_factory
         self._bot = bot_id
         self._clock = clock if clock is not None else time.time
+        self._owner_active = owner_active
 
     @property
     def bot_id(self) -> int:
@@ -176,6 +177,8 @@ class SqlTelegramEnrollment:
         with self._sessions() as db:
             row = db.get(TelegramSessionLink, (self._bot, sender, chat, topic or 0))
             if row is None or not self._current_link(db, row):
+                return None
+            if self._owner_active is not None and not self._owner_active(row.owner):
                 return None
             return TelegramBinding(row.owner, row.session_id, row.incarnation_id, row.linked_at, row.link_id)
 
