@@ -567,26 +567,35 @@ class TaskScheduler:
         return take
 
     async def start(self):
-        # On startup, mark any leftover "running" task_runs as errored. Without
-        # this, a server crash leaves rows stuck running indefinitely and the
-        # _executing in-memory set forgets them, so the UI shows phantoms.
+        # Reconcile unfinished legacy runs. A queued run never began. When a
+        # one-time run already started, however, effects may have happened
+        # before the crash. Do not silently replay that occurrence.
         try:
-            from core.database import SessionLocal, TaskRun
+            from core.database import SessionLocal, ScheduledTask, TaskRun
             db = SessionLocal()
             try:
                 # Zombies from a prior server crash. Tagged "aborted" (not
                 # "error") so the Activity view + error-rate stats don't
                 # falsely blame the task for what was an infrastructure event.
-                stale = db.query(TaskRun).filter(
-                    TaskRun.status.in_(("running", "queued"))
-                ).all()
+                stale = db.query(TaskRun, ScheduledTask).outerjoin(
+                    ScheduledTask, ScheduledTask.id == TaskRun.task_id,
+                ).filter(TaskRun.status.in_(("running", "queued"))).all()
                 if stale:
                     now = _utcnow()
-                    for r in stale:
-                        old_status = r.status or "running"
-                        r.status = "aborted"
-                        r.error = "Server restarted while task was " + old_status
-                        r.finished_at = now
+                    for run, task in stale:
+                        old_status = run.status
+                        run.status = "aborted"
+                        run.error = "Server restarted while task was " + old_status
+                        run.finished_at = now
+                        if (
+                            old_status == "running" and task is not None
+                            and task.status == "active" and task.schedule == "once"
+                            and (task.trigger_type or "schedule") == "schedule"
+                        ):
+                            task.status = "paused"
+                            task.next_run = None
+                            run.error = ("Server restarted after this one-time task began; "
+                                         "delivery may have occurred. Check before rerunning.")
                     db.commit()
                     logger.info(f"Cleared {len(stale)} stale task_runs from previous run")
             finally:
