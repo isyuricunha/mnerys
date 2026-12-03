@@ -559,6 +559,7 @@ async def update_session(
         "id": session.id,
         "name": getattr(session, "name", None),
         "model": getattr(session, "model", None),
+        "endpoint_id": getattr(session, "endpoint_id", None),
         "mode": getattr(session, "mode", "chat"),
         "cwd": getattr(session, "cwd", None),
         "reasoning_effort": getattr(session, "reasoning_effort", None),

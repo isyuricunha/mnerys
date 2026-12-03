@@ -584,3 +584,42 @@ def test_two_clients_cannot_apply_settings_at_same_revision(v1_app, client):
     successful = next(response.json() for response in responses if response.status_code == 200)
     current = client.get(url).json()["session"]
     assert (current["name"], current["revision"]) == (successful["name"], 1)
+
+
+def test_model_selection_prefers_exact_registered_id_and_refuses_ambiguous_short_name(v1_app, client, monkeypatch):
+    _seed_endpoint(v1_app.state.test_engine, _endpoint_row())
+    _auth(client)
+    from src import llm_core
+    monkeypatch.setattr(llm_core, "list_model_ids",
+                        lambda *_a, **_k: ["vendor-one/shared", "vendor-two/shared", "vendor-two/unique"])
+    created = client.post("/api/v1/sessions", json={"name": "Exact", "model": "vendor-two/shared"})
+    assert created.status_code == 201
+    assert created.json()["model"] == "vendor-two/shared"
+    path = f"/api/v1/sessions/{created.json()['id']}"
+    ambiguous = client.patch(path, json={"model": "shared"})
+    assert ambiguous.status_code == 400
+    assert client.get(path + "/settings").json()["model"] == "vendor-two/shared"
+    unique = client.patch(path, json={"model": "unique"})
+    assert unique.status_code == 200 and unique.json()["model"] == "vendor-two/unique"
+
+
+def test_model_only_edit_does_not_change_current_registered_endpoint(v1_app, client, monkeypatch):
+    engine = v1_app.state.test_engine
+    _seed_endpoint(engine, _endpoint_row(endpoint_id="ep-original"))
+    _seed_endpoint(engine, _endpoint_row(endpoint_id="ep-other"))
+    _auth(client)
+    from src import llm_core
+    checked = []
+
+    def known_models(*_a, endpoint_id=None, **_kw):
+        checked.append(endpoint_id)
+        return ["fixture/chat", "fixture/fast"]
+
+    monkeypatch.setattr(llm_core, "list_model_ids", known_models)
+    session = client.post("/api/v1/sessions", json={"endpoint_id": "ep-original", "model": "fixture/chat"}).json()
+    uri = f"/api/v1/sessions/{session['id']}"
+    first = client.patch(uri, json={"model": "fixture/fast"})
+    assert first.status_code == 200 and first.json()["endpoint_id"] == "ep-original"
+    second = client.patch(uri, json={"model": "fixture/fast", "endpoint_id": "ep-other"})
+    assert second.status_code == 200 and second.json()["endpoint_id"] == "ep-other"
+    assert checked == ["ep-original", "ep-original", "ep-other"]

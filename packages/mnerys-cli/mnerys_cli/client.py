@@ -240,7 +240,7 @@ class GatewayClient:
                 raise ValueError
         except ValueError:
             raise MnerysCliError("Gateway returned invalid conversation settings") from None
-        keys = ("id", "name", "model", "mode", "cwd", "reasoning_effort", "revision", "yolo_enabled")
+        keys = ("id", "name", "model", "endpoint_id", "mode", "cwd", "reasoning_effort", "revision", "yolo_enabled")
         return {key: body[key] for key in keys if key in body}
 
     def create_session(

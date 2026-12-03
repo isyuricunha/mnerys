@@ -91,7 +91,7 @@ def list_owner_sessions(owner: str) -> list[dict]:
 
 def _read_session_metadata(db, session_id: str, owner: str, incarnation: str | None) -> dict:
     parent = db.query(
-        DbSession.id, DbSession.name, DbSession.model, DbSession.mode, DbSession.cwd,
+        DbSession.id, DbSession.name, DbSession.model, DbSession.mode, DbSession.cwd, DbSession.endpoint_id,
         DbSession.yolo_enabled, DbSession.reasoning_effort, DbSession.revision,
     ).filter(
         DbSession.id == session_id, DbSession.owner == owner, DbSession.incarnation_id == incarnation,
@@ -100,7 +100,7 @@ def _read_session_metadata(db, session_id: str, owner: str, incarnation: str | N
         raise SessionStoreError("Session no longer exists", status_code=404)
     return {
         "id": parent.id, "name": parent.name, "model": parent.model,
-        "mode": parent.mode or "chat", "cwd": parent.cwd,
+        "mode": parent.mode or "chat", "cwd": parent.cwd, "endpoint_id": parent.endpoint_id,
         "yolo_enabled": bool(parent.yolo_enabled), "reasoning_effort": parent.reasoning_effort,
         "revision": parent.revision,
     }
@@ -200,21 +200,25 @@ def validated_session_model(endpoint_row: Any, owner: str, model_hint: str | Non
     headers = build_headers(endpoint_row.api_key, endpoint_row.base_url or "") if (
         endpoint_row.api_key
     ) else None
-    available = list_model_ids(
+    inventory = list_model_ids(
         endpoint_url, timeout=3, headers=headers, owner=owner,
         endpoint_id=getattr(endpoint_row, "id", None),
     )
+    available = [model for model in inventory or () if isinstance(model, str) and model.strip()]
     if not available:
         raise SessionStoreError("Cannot reach /v1/models", status_code=400)
     if model_hint:
-        base_hint = model_hint.rsplit("/", 1)[-1]
-        for candidate in available:
-            if candidate == model_hint or candidate.rsplit("/", 1)[-1] == base_hint:
-                return candidate
-        raise SessionStoreError(
-            f"Model not found at server. Available: {', '.join(available[:20])}",
-            status_code=400,
-        )
+        if model_hint in available:
+            return model_hint
+        # Only unqualified names may use a suffix alias, and only when the
+        # registered endpoint resolves that alias to one unambiguous ID.
+        if "/" not in model_hint:
+            aliases = {candidate for candidate in available if candidate.rsplit("/", 1)[-1] == model_hint}
+            if len(aliases) == 1:
+                return next(iter(aliases))
+            if aliases:
+                raise SessionStoreError("Model name is ambiguous; select the exact registered ID")
+        raise SessionStoreError("Model not found at the selected endpoint")
     non_chat = (
         "text-embedding", "embedding", "tts-", "whisper", "text-moderation",
         "moderation-", "dall-e", "rerank",

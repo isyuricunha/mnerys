@@ -401,3 +401,18 @@ def test_cli_replay_preserves_last_cursor_and_rejects_an_incomplete_page(monkeyp
     assert not out.out and "could not confirm" in out.err
     assert all(request.method == "GET" for request in calls)
     assert dict(calls[0].url.params) == {"after_seq": "3", "limit": "9"}
+
+
+def test_models_filter_uses_registered_endpoint_id_not_model_alias(monkeypatch, capsys, tmp_path):
+    from mnerys_cli.cli import main
+
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token: GatewayClient(
+        endpoint, token, transport=_transport(lambda _request: _ok_json({"models": [
+            {"id": "vendor/shared", "endpoint_id": "provider-a"},
+            {"id": "vendor/shared", "endpoint_id": "provider-b"},
+        ]})),
+    ))
+    assert main(["models", "list", "--endpoint-id", "provider-b", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == [{"id": "vendor/shared", "endpoint_id": "provider-b"}]

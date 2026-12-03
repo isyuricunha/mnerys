@@ -162,7 +162,11 @@ mnerys sessions settings SESSION_ID
 mnerys sessions edit SESSION_ID --name 'New title' --reasoning high
 ```
 
-When switching models, use a registered model and endpoint. `--cwd`
+`mnerys models list` shows each model's registered endpoint ID.
+When switching models, use the full model ID shown there; an ambiguous
+short name is rejected. A model-only edit keeps the current registered
+endpoint. To also change the endpoint, pass `--endpoint-id` explicitly.
+`--cwd`
 refers to the Gateway host, not the terminal's computer. On a revisioned
 session, `edit` checks the revision before saving; use
 `--expected-revision` to apply an edit to the exact state you previously

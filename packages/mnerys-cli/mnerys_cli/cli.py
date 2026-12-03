@@ -127,6 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     models.add_argument("action", nargs="?", choices=("list",),
                         help=argparse.SUPPRESS)
+    models.add_argument("--endpoint-id", help="only show models at the exact registered endpoint")
     models.add_argument("--json", action="store_true")
 
     reasoning = _common_parser(

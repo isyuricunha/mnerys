@@ -135,18 +135,22 @@ def _discover(args: argparse.Namespace, kind: str) -> int:
     _require_profile(args)
     with _client_for(args) as client:
         items = getattr(client, f"{kind}")()
+    if kind == "models":
+        endpoint_id = getattr(args, "endpoint_id", None)
+        if endpoint_id is not None:
+            items = [item for item in items if isinstance(item, dict) and item.get("endpoint_id") == endpoint_id]
     if args.json:
-        print(json.dumps(items, ensure_ascii=False, indent=2))
+        print(json.dumps(items, ensure_ascii=True, indent=2))
         return 0
     for item in items:
         if kind == "tools":
-            print(item)
-        else:
+            if isinstance(item, str):
+                print(_terminal_text(item))
+        elif isinstance(item, dict):
             name = item.get("id") or item.get("name") or ""
-            extra = ""
-            if kind == "models" and item.get("host"):
-                extra = f"  ({item['host']})"
-            print(f"{name}{extra}")
+            host = f"  ({item['host']})" if kind == "models" and item.get("host") else ""
+            reference = f"  [endpoint: {item['endpoint_id']}]" if kind == "models" and item.get("endpoint_id") else ""
+            print(_terminal_text(str(name) + host + reference))
     return 0
 
 

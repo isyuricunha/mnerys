@@ -38,8 +38,8 @@ def test_gateway_model_catalog_respects_owner_and_redacts_url_and_credentials(mo
                 response = client.get("/api/v1/models", headers={"x-fixture-owner": owner})
                 assert response.status_code == 200
                 assert response.json() == {"models": [
-                    {"id": f"{owner}-only-model", "host": f"{owner}-only.invalid"},
-                    {"id": "shared-model", "host": "shared.invalid"},
+                    {"id": f"{owner}-only-model", "host": f"{owner}-only.invalid", "endpoint_id": f"{owner}-only"},
+                    {"id": "shared-model", "host": "shared.invalid", "endpoint_id": "shared"},
                 ]}
                 assert "fixture-password" not in response.text
                 assert "fixture-private-key" not in response.text
