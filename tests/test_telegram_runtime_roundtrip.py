@@ -35,16 +35,38 @@ class NativeUploadPorts(LegacySqlitePorts):
     upload_manifest = chat_helpers.LegacyChatContextPorts.upload_manifest
 
 
-@pytest.mark.parametrize("attach_document", [False, True], ids=["text", "document"])
+@pytest.mark.parametrize("attachment_format", [None, "md", "png"], ids=["text", "document", "image"])
 @pytest.mark.asyncio
 async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
-    isolated_legacy_session_database, monkeypatch, tmp_path, attach_document,
+    isolated_legacy_session_database, monkeypatch, tmp_path, attachment_format,
 ):
+    from core import database
+    from test_gateway_cli_image_uploads import picture
+
+    attach_document = attachment_format is not None
+    image_attachment = attachment_format == "png"
+    file_suffix = attachment_format or "md"
+    image_input_enabled = []
+    body = picture("PNG", metadata=True) if image_attachment else DOCUMENT.encode()
+    mime = "image/png" if image_attachment else "text/markdown"
     model_session, manager, engine, _admission, ports, services, persisted = isolated_legacy_session_database
     factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(database, "SessionLocal", factory)
     with factory.begin() as db:
-        db.get(Session, model_session.id).incarnation_id = "telegram-runtime-epoch"
-    model_session.incarnation_id = "telegram-runtime-epoch"
+        row = db.get(Session, model_session.id)
+        row.incarnation_id = model_session.incarnation_id = "telegram-runtime-epoch"
+        if image_attachment:
+            from src import gateway_image_input
+
+            base = "http://127.0.0.1:9/v1"
+            db.add(database.ModelEndpoint(id="telegram-vision-fixture", owner="alice", name="Vision fixture", base_url=base))
+            row.endpoint_id = model_session.endpoint_id = "telegram-vision-fixture"
+            row.endpoint_url = model_session.endpoint_url = base + "/chat/completions"
+            row.model = model_session.model = "fixture-image-model"
+            monkeypatch.setattr(gateway_image_input, "has_cached_image_input", lambda model, url, owner: (
+                bool(image_input_enabled) and model == model_session.model
+                and url == model_session.endpoint_url and owner == "alice"
+            ))
     actual_gateway = TurnService()
     app = FastAPI()
     app.include_router(gateway_api.router)
@@ -75,8 +97,8 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
             wire_updates.append({"update_id": update_id, "message": {
                 "message_id": update_id, "date": int(time.time()) + 1,
                 **({"caption": text, "document": {"file_id": "file_A", "file_unique_id": "stable_A",
-                                                  "file_name": "fixture.md", "mime_type": "text/markdown",
-                                                  "file_size": FILE_SIZE}} if attachment else {"text": text}),
+                                                  "file_name": f"fixture.{file_suffix}", "mime_type": mime,
+                                                  "file_size": len(body)}} if attachment else {"text": text}),
                 "chat": {"id": ACTOR, "type": "private"}, "from": {"id": ACTOR, "is_bot": False},
             }})
 
@@ -93,7 +115,7 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
                 data = [row for row in wire_updates if row["update_id"] >= payload.get("offset", 0)]
             elif method == "getFile":
                 assert payload == {"file_id": "file_A"}
-                data = {"file_unique_id": "stable_A", "file_path": "documents/test.md", "file_size": FILE_SIZE}
+                data = {"file_unique_id": "stable_A", "file_path": f"documents/test.{file_suffix}", "file_size": len(body)}
             else:
                 assert method == "sendMessage" and payload["chat_id"] == ACTOR
                 send_messages.append(payload["text"])
@@ -101,10 +123,10 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
         return 200, json.dumps({"ok": True, "result": data}).encode()
 
     def fake_download(path, limit):
-        assert path.endswith("/documents/test.md")
-        assert limit == FILE_SIZE
+        assert path.endswith(f"/documents/test.{file_suffix}")
+        assert limit == len(body)
         downloads.append(path)
-        return 200, DOCUMENT.encode()
+        return 200, body
 
     async def fake_model(_url, _model, messages, **_options):
         prompts.append(messages)
@@ -149,9 +171,16 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
                 "session_id": model_session.id, "pairing_id": data["pairing_id"], "verification_code": verifier,
             })
             assert linked.status_code == 200
-            incoming(32, "Question from the fixture", attachment=attach_document)
+            offset = 33
+            if image_attachment:
+                incoming(32, "Unsupported route fixture", attachment=True)
+                await until(lambda: ("getUpdates", 33) in seen_requests)
+                assert downloads == prompts == [] and len(send_messages) == 1
+                image_input_enabled.append(True)
+                offset = 34
+            incoming(offset - 1, "Question from the fixture", attachment=attach_document)
             await until(lambda: len(send_messages) == 2)
-            await until(lambda: ("getUpdates", 33) in seen_requests)
+            await until(lambda: ("getUpdates", offset) in seen_requests)
             await until(delivered)
 
         task.cancel()
@@ -159,7 +188,7 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
         sent_before = len(send_messages)
         observed = len(seen_requests)
         connection, task = start()
-        await until(lambda: ("getUpdates", 33) in seen_requests[observed:])
+        await until(lambda: ("getUpdates", offset) in seen_requests[observed:])
         assert len(send_messages) == sent_before == 2
         assert send_messages[-1] == "Synthetic delivery confirmed."
         assert len(prompts) == 1
@@ -169,14 +198,20 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
         if attach_document:
             assert len(downloads) == 1
             attachment = json.loads(rows[0][2])["attachments"][0]
-            assert attachment["name"] == "telegram-attachment.md"
+            assert attachment["name"] == ("image-attachment.png" if image_attachment else "telegram-attachment.md")
             assert uploader.resolve_upload(attachment["id"], owner="alice") is not None
             assert uploader.resolve_upload(attachment["id"], owner="bob") is None
-            assert prompts[0][-1]["content"] == "Question from the fixture"
-            context = prompts[0][-2]
-            assert DOCUMENT.strip() in context["content"]
-            assert context["metadata"]["trusted"] is False
-            assert context["metadata"]["tool_gate_untrusted"] is True
+            if image_attachment:
+                parts = prompts[0][-1]["content"]
+                assert parts[0]["text"] == "Question from the fixture"
+                assert parts[1]["image_url"]["url"].startswith("data:image/png;base64,")
+                assert "base64" not in rows[0][1] and "base64" not in rows[0][2]
+            else:
+                assert prompts[0][-1]["content"] == "Question from the fixture"
+                context = prompts[0][-2]
+                assert DOCUMENT.strip() in context["content"]
+                assert context["metadata"]["trusted"] is False
+                assert context["metadata"]["tool_gate_untrusted"] is True
             assert policies[0].block_all_tool_calls
         else:
             assert downloads == []

@@ -48,7 +48,9 @@ def normalize_imported_image(payload: bytes, extension: str, *, stored: bool = F
     return normalized
 
 
-def store_owned_image(services, *, owner: str, extension: str, payload: bytes) -> str:
+def store_owned_image(
+    services, *, owner: str, extension: str, payload: bytes, origin: str | None = None,
+) -> str:
     if not owner:
         raise AdmissionDenied(403, "An authenticated owner is required")
     handler = getattr(getattr(services, "chat_handler", None), "upload_handler", None)
@@ -60,7 +62,7 @@ def store_owned_image(services, *, owner: str, extension: str, payload: bytes) -
     with BytesIO(normalized) as content:
         file = UploadFile(content, filename=name, headers=Headers({"content-type": mime}))
         try:
-            accepted = handler.save_upload(file, "gateway-image:" + owner, owner=owner)
+            accepted = handler.save_upload(file, origin or "gateway-image:" + owner, owner=owner)
         except HTTPException as exc:
             raise AdmissionDenied(429 if exc.status_code == 429 else 422, "Image import failed upload checks") from None
     attachment_id = accepted.get("id") if isinstance(accepted, dict) else None

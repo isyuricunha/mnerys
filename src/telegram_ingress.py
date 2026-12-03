@@ -50,6 +50,10 @@ _TEXT_DOCUMENT_TYPES = {
 }
 
 
+TELEGRAM_IMAGE_DOCUMENT_BYTES = 2 * 1024 * 1024
+_IMAGE_DOCUMENT_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
+
+
 @dataclass(frozen=True)
 class TelegramTextDocument:
     file_id: str = field(repr=False)
@@ -58,21 +62,35 @@ class TelegramTextDocument:
     suffix: str
 
 
-def _text_document(value) -> TelegramTextDocument | None:
+
+@dataclass(frozen=True)
+class TelegramImageDocument:
+    file_id: str = field(repr=False)
+    unique_id: str = field(repr=False)
+    size: int
+    suffix: str
+
+def _input_document(value) -> TelegramTextDocument | TelegramImageDocument | None:
     if type(value) is not dict:
         return None
     name, mime = value.get("file_name"), value.get("mime_type")
     suffix = "." + name.rsplit(".", 1)[-1].lower() if isinstance(name, str) and "." in name else ""
-    if suffix not in _TEXT_DOCUMENT_TYPES or type(mime) is not str or mime not in _TEXT_DOCUMENT_TYPES[suffix]:
+    if not isinstance(mime, str):
+        return None
+    if suffix in _TEXT_DOCUMENT_TYPES and mime in _TEXT_DOCUMENT_TYPES[suffix]:
+        cls, limit = TelegramTextDocument, TELEGRAM_TEXT_DOCUMENT_BYTES
+    elif suffix in _IMAGE_DOCUMENT_TYPES and mime == _IMAGE_DOCUMENT_TYPES[suffix]:
+        cls, limit = TelegramImageDocument, TELEGRAM_IMAGE_DOCUMENT_BYTES
+    else:
         return None
     file_id, unique_id, size = value.get("file_id"), value.get("file_unique_id"), value.get("file_size")
     if (
         not isinstance(file_id, str) or not _DOCUMENT_ID.fullmatch(file_id)
         or not isinstance(unique_id, str) or not _DOCUMENT_ID.fullmatch(unique_id)
-        or type(size) is not int or not 1 <= size <= TELEGRAM_TEXT_DOCUMENT_BYTES
+        or type(size) is not int or not 1 <= size <= limit
     ):
         return None
-    return TelegramTextDocument(file_id, unique_id, size, suffix)
+    return cls(file_id, unique_id, size, suffix)
 
 
 @dataclass(frozen=True)
@@ -88,7 +106,7 @@ class TelegramInbound:
     content: str = field(repr=False)
     callback_id: str | None = field(repr=False)
     binding: TelegramBinding
-    document: TelegramTextDocument | None = field(default=None, repr=False)
+    document: TelegramTextDocument | TelegramImageDocument | None = field(default=None, repr=False)
     _proof: object = field(default=None, repr=False, compare=False)
 
 
@@ -239,10 +257,13 @@ def _accept_bot_update(update: dict, *, bot_id: int, bindings: TelegramBindingLo
         kind = "text"
         content = message.get("text")
         if content is None and "document" in message:
-            document = _text_document(message["document"])
+            document = _input_document(message["document"])
             if document is not None:
                 kind = "document"
-                content = message.get("caption") or "Please use the attached text as reference."
+                content = message.get("caption") or (
+                    "Describe the attached image." if isinstance(document, TelegramImageDocument)
+                    else "Please use the attached text as reference."
+                )
         if kind == "text" and type(content) is str and _START_CONTROL.match(content):
             return None  # Even obsolete or malformed enrollment controls stay out of chat.
         callback_id = None

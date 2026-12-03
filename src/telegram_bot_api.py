@@ -16,7 +16,7 @@ from typing import Any
 
 from src.telegram_ingress import (
     TELEGRAM_MAX_ID, TELEGRAM_TEXT_DOCUMENT_BYTES, TelegramIngressDenied, TelegramPolledUpdate,
-    TelegramTextDocument, _seal_bot_api_poll_results,
+    TELEGRAM_IMAGE_DOCUMENT_BYTES, TelegramImageDocument, TelegramTextDocument, _seal_bot_api_poll_results,
 )
 
 
@@ -114,7 +114,7 @@ def _request_https(
             buffer.extend(part)
             if len(buffer) > limit:
                 if method == "GET" and reply.status == 200:
-                    raise TelegramDocumentRejected("Telegram returned an oversized text document")
+                    raise TelegramDocumentRejected("Telegram returned an oversized document")
                 raise TelegramDeliveryUnknown("Telegram returned an oversized response")
     except (HTTPException, OSError):
         raise TelegramDeliveryUnknown("Telegram delivery could not be confirmed") from None
@@ -210,15 +210,14 @@ class TelegramBotApi:
             raise TelegramDeliveryUnknown("Telegram returned updates before the requested offset")
         return updates
 
-    def fetch_text_document(self, document: TelegramTextDocument) -> bytes:
+    def _fetch_document(self, document, *, limit: int, extensions: tuple[str, ...]) -> bytes:
         if (
-            not isinstance(document, TelegramTextDocument)
-            or type(document.size) is not int or not 1 <= document.size <= TELEGRAM_TEXT_DOCUMENT_BYTES
-            or document.suffix not in {".txt", ".md"}
+            type(document.size) is not int or not 1 <= document.size <= limit
+            or document.suffix not in extensions
             or not isinstance(document.file_id, str) or re.fullmatch(r"[A-Za-z0-9_-]{1,512}", document.file_id) is None
             or not isinstance(document.unique_id, str) or re.fullmatch(r"[A-Za-z0-9_-]{1,512}", document.unique_id) is None
         ):
-            raise ValueError("Invalid Telegram text document reference")
+            raise ValueError("Invalid Telegram document reference")
         result = self._request("getFile", {"file_id": document.file_id})
         path = result.get("file_path")
         returned_size = result.get("file_size")
@@ -229,16 +228,29 @@ class TelegramBotApi:
             or re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", path) is None
             or any(part in {".", ".."} for part in path.split("/"))
         ):
-            raise TelegramDocumentRejected("Telegram did not confirm this text document")
+            raise TelegramDocumentRejected("Telegram did not confirm this document")
         try:
             status, payload = self._download("/file" + self._path + path, document.size)
         except (HTTPException, OSError):
             raise TelegramDeliveryUnknown("Telegram file download was not confirmed") from None
         if type(status) is int and 400 <= status < 500 and status != 429:
-            raise TelegramDocumentRejected("Telegram declined the text document download")
+            raise TelegramDocumentRejected("Telegram declined the document download")
         if status != 200:
             raise TelegramDeliveryUnknown("Telegram file download was not confirmed")
-        if not isinstance(payload, bytes) or len(payload) != document.size or b"\x00" in payload:
+        if not isinstance(payload, bytes) or len(payload) != document.size:
+            raise TelegramDocumentRejected("Telegram returned an invalid document")
+        return payload
+
+    def fetch_image_document(self, document: TelegramImageDocument) -> bytes:
+        if not isinstance(document, TelegramImageDocument):
+            raise ValueError("Invalid Telegram image document reference")
+        return self._fetch_document(document, limit=TELEGRAM_IMAGE_DOCUMENT_BYTES, extensions=(".png", ".jpg", ".jpeg"))
+
+    def fetch_text_document(self, document: TelegramTextDocument) -> bytes:
+        if not isinstance(document, TelegramTextDocument):
+            raise ValueError("Invalid Telegram text document reference")
+        payload = self._fetch_document(document, limit=TELEGRAM_TEXT_DOCUMENT_BYTES, extensions=(".txt", ".md"))
+        if b"\x00" in payload:
             raise TelegramDocumentRejected("Telegram returned an invalid text document")
         try:
             if not payload.decode("utf-8").strip():
