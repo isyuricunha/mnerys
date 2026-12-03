@@ -386,6 +386,28 @@ class TelegramSessionLink(Base):
     link_id = Column(String(32), nullable=False)
 
 
+class TelegramApprovalCard(Base):
+    """A browser-authorized, one-use binding to a specific Telegram card."""
+    __tablename__ = "telegram_approval_cards"
+
+    id = Column(String(32), primary_key=True)
+    bot_id = Column(BigInteger, nullable=False)
+    chat_id = Column(BigInteger, nullable=False)
+    link_id = Column(String(32), nullable=False)
+    owner = Column(String, nullable=False)
+    session_id = Column(String, nullable=False)
+    incarnation_id = Column(String, nullable=False)
+    approval_id = Column(String, nullable=False)
+    operation_digest = Column(String(64), nullable=False)
+    origin_turn_id = Column(String, nullable=False)
+    allow_digest = Column(String(64), nullable=False, unique=True)
+    deny_digest = Column(String(64), nullable=False, unique=True)
+    message_id = Column(BigInteger, nullable=True)
+    expires_at = Column(BigInteger, nullable=False, index=True)
+    consumed_at = Column(BigInteger, nullable=True)
+    __table_args__ = (Index("ix_telegram_approval_card_approval", "bot_id", "approval_id", unique=True),)
+
+
 class TelegramPollCursor(Base):
     """Last durably resolved incoming update for one verified bot."""
     __tablename__ = "telegram_poll_cursors"

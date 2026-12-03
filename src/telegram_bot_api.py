@@ -7,7 +7,7 @@ A lost send acknowledgement is not a signal to send the message again.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.client import HTTPException, HTTPSConnection
 import json
 import re
@@ -46,12 +46,24 @@ class TelegramRateLimited(TelegramDeliveryRejected):
         super().__init__("Telegram temporarily rate limited the request", status_code=429)
 
 
+_MESSAGE_PROOF = object()
+
+
 @dataclass(frozen=True)
 class TelegramMessageReceipt:
     bot_id: int
     chat_id: int
     message_id: int
     thread_id: int | None = None
+    review_id: str | None = field(default=None, repr=False, compare=False)
+    _proof: object = field(default=None, repr=False, compare=False)
+
+
+def require_telegram_message_receipt(receipt: TelegramMessageReceipt) -> None:
+    if not isinstance(receipt, TelegramMessageReceipt) or receipt._proof != (
+        _MESSAGE_PROOF, receipt.bot_id, receipt.chat_id, receipt.message_id, receipt.thread_id, receipt.review_id,
+    ):
+        raise ValueError("A confirmed Telegram message receipt is required")
 
 
 def _numeric_id(value: Any, *, signed: bool = False) -> int:
@@ -176,6 +188,7 @@ class TelegramBotApi:
 
     def _message_receipt(
         self, result: dict, chat_id: int, thread_id: int | None, expected_message_id: int | None = None,
+        *, review_id: str | None = None,
     ) -> TelegramMessageReceipt:
         chat = result.get("chat")
         try:
@@ -191,7 +204,10 @@ class TelegramBotApi:
             or (expected_message_id is not None and message_id != expected_message_id)
         ):
             raise TelegramDeliveryUnknown("Telegram did not confirm the requested message destination")
-        return TelegramMessageReceipt(self.bot_id, chat_id, message_id, thread_id)
+        return TelegramMessageReceipt(
+            self.bot_id, chat_id, message_id, thread_id, review_id,
+            (_MESSAGE_PROOF, self.bot_id, chat_id, message_id, thread_id, review_id),
+        )
 
     def send_text(
         self, chat_id: int, text: str, *, thread_id: int | None = None, reply_to: int | None = None,
@@ -205,6 +221,37 @@ class TelegramBotApi:
         if reply_to is not None:
             payload["reply_parameters"] = {"message_id": _numeric_id(reply_to)}
         return self._message_receipt(self._request("sendMessage", payload), chat_id, thread_id)
+
+    def send_notes_approval_card(
+        self, chat_id: int, *, allow_code: str, deny_code: str, review_id: str,
+    ) -> TelegramMessageReceipt:
+        _numeric_id(chat_id)
+        if (
+            not isinstance(allow_code, str) or re.fullmatch(r"[A-Za-z0-9_-]{43}", allow_code) is None
+            or not isinstance(deny_code, str) or re.fullmatch(r"[A-Za-z0-9_-]{43}", deny_code) is None
+            or allow_code == deny_code or not isinstance(review_id, str) or re.fullmatch(r"[a-f0-9]{32}", review_id) is None
+        ):
+            raise ValueError("Invalid opaque Telegram approval controls")
+        message = self._request("sendMessage", {
+            "chat_id": chat_id,
+            "text": f"Mnerys Notes review {review_id[:8]}. Approve only the exact action you reviewed in Mnerys.",
+            "reply_markup": {"inline_keyboard": [[
+                {"text": "Allow once", "callback_data": allow_code},
+                {"text": "Deny", "callback_data": deny_code},
+            ]]},
+        })
+        return self._message_receipt(message, chat_id, None, review_id=review_id)
+
+    def answer_callback(self, callback_id: str, status: str) -> None:
+        if (
+            not isinstance(callback_id, str) or re.fullmatch(r"[A-Za-z0-9_-]{1,128}", callback_id) is None
+            or status not in {"Accepted", "Denied", "Unavailable"}
+        ):
+            raise ValueError("Invalid Telegram callback acknowledgement")
+        if self._request("answerCallbackQuery", {
+            "callback_query_id": callback_id, "text": status,
+        }, result_type=bool) is not True:
+            raise TelegramDeliveryUnknown("Telegram did not confirm the callback acknowledgement")
 
     def show_typing(self, chat_id: int) -> None:
         if self._request("sendChatAction", {

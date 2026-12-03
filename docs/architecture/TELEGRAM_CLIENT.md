@@ -52,3 +52,16 @@ The connector's private text round-trip, restart and shared Gateway
 history were verified against disposable SQLite and PostgreSQL 17 with a
 synthetic Bot API transport. A live bot and approvals on Telegram remain
 separate acceptance steps.
+
+## Exact approval controls (not active)
+
+The isolated card store accepts only a browser owner's explicit
+selection of a pending native Notes review for a current private link.
+Telegram would receive a generic card label and opaque controls, never
+the note contents, model text, approval digest or tool input. A confirmed
+Bot API card supplies the exact message identity. Only that private chat's
+authorized sender can resolve the matching control once before expiry.
+The resolved proof permits only one specific action or denial; it is not
+a browser credential. The durable Notes decision fence and a continuation
+through the shared Gateway are still required before this feature is
+exposed. Connecting Telegram text does not enable approvals.
