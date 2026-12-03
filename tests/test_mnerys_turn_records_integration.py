@@ -42,7 +42,7 @@ def records_engine(request, tmp_path):
             raise RuntimeError("Refusing a non-loopback PostgreSQL test connection")
         engine = create_engine(
             dsn, connect_args={
-                "options": "-c statement_timeout=5000 -c lock_timeout=4000",
+                "options": "-c statement_timeout=5000 -c lock_timeout=4000 -c timezone=America/Sao_Paulo",
             },
         )
         with engine.connect() as connection:

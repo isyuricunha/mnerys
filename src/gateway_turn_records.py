@@ -29,8 +29,14 @@ class TurnAlreadyAdmitted(TurnRecordError):
     """This authoritative turn ID already reserved execution."""
 
 
+def _as_utc_naive(value: datetime) -> datetime:
+    # These ledger columns are TIMESTAMP WITHOUT TIME ZONE. Use an explicit
+    # UTC instant rather than letting PostgreSQL apply its session timezone.
+    return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value
+
+
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return _as_utc_naive(datetime.now(timezone.utc))
 
 
 def _safe_payload(payload: dict) -> str:
@@ -253,6 +259,7 @@ class SqlTurnRecords:
 
         if not isinstance(before, datetime) or type(batch) is not int or not 1 <= batch <= 1000:
             raise TurnRecordError("Invalid restart reconciliation bound")
+        before = _as_utc_naive(before)
         count = 0
         with self.session_factory() as db:
             stale = db.query(self.turn_model).filter(
@@ -343,7 +350,7 @@ class SqlTurnRecords:
                 tool_name=tool_name, operation_digest=operation_digest,
                 resource_identity=resource_identity,
                 effective_authority=effective_authority,
-                status="pending", expires_at=expires_at,
+                status="pending", expires_at=_as_utc_naive(expires_at) if expires_at is not None else None,
             ))
             db.commit()
 
