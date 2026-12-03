@@ -74,7 +74,10 @@ Choose an [installation profile](docs/deployment/INSTALLATION_PROFILES.md):
 
 - **Remote CLI or TUI:** install just the per-user client and connect to an existing Mnerys Gateway.
 - **Native server:** run Mnerys from source with Python and Uvicorn. SQLite is the default; [PostgreSQL 17](docs/deployment/POSTGRESQL17.md) is optional.
-- **Docker Compose:** run the development stack with an explicit Mnerys build instead of the inherited image default.
+- **Docker Compose:** run the Mnerys release image or explicitly build the current checkout.
+
+Keep `AUTH_ENABLED=true` for any network-accessible deployment.
+Keep `LOCALHOST_BYPASS=false` outside local development.
 
 The [installation guide](docs/deployment/INSTALLATION_PROFILES.md) includes commands, requirements, and what has been verified. See the [native deployment guide](docs/deployment/NATIVE_PREVIEW.md) for supervised operation and rollback.
 

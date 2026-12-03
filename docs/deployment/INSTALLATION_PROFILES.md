@@ -81,9 +81,11 @@ Switching a database URL alone does not copy data.
 
 Use a fresh checkout and review [.env.example](../../.env.example),
 [Compose](../../docker-compose.yml) and its optional services before starting.
-The file retains the upstream service name `odysseus` and the
-`ODYSSEUS_IMAGE` variable. Select the Mnerys checkout explicitly for a local
-build rather than relying on the inherited image default.
+The main service keeps the name `odysseus` for compatibility. The default
+image for the base and standalone GPU profiles is the rolling Mnerys
+release-family tag `ghcr.io/isyuricunha/mnerys:v0`. It is a published
+release image, not the source checked out on disk. Use the explicit
+local build below when testing this checkout.
 
 Create the local environment file on the first install:
 
@@ -99,14 +101,22 @@ start the local checkout:
 ODYSSEUS_IMAGE=mnerys:local docker compose up -d --build
 ```
 
+Keep `ODYSSEUS_IMAGE=mnerys:local` in that install's private `.env`
+if you want later recreations to keep selecting the local image.
+
 The default local Web address is <http://127.0.0.1:7011>. Sign in with the
 admin credentials configured for that install. Keep
 `APP_BIND=127.0.0.1`, authentication enabled and the localhost bypass off for
 local setup. Do not publish database or integration ports. For authorized
 remote access, use HTTPS or a trusted private network and verify it
 independently. Keep the data directory, volumes, and encryption key material
-when replacing a container. For a trusted prebuilt image, verify the exact
-release artifact and architecture before configuring it.
+when replacing a container. For a prebuilt release, verify the image and
+architecture in the [Mnerys GHCR package](https://github.com/isyuricunha/mnerys/pkgs/container/mnerys).
+Set `ODYSSEUS_IMAGE` to the verified digest in your deployment environment
+and use `docker compose up -d --no-build` to avoid substituting a local
+build. If an existing install explicitly points at another project, it
+keeps that override; verify and back up the existing data before switching.
+A container manifest does not validate runtime support or GPU drivers.
 
 ## Verification and recovery
 
