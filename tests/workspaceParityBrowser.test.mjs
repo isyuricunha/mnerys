@@ -5,12 +5,15 @@ import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 
 const base = process.env.MNERYS_WORKSPACE_TEST_ORIGIN;
+const mobile = process.env.MNERYS_WORKSPACE_TEST_MOBILE === '1';
 test('the Web workspace picker reads and edits only the selected saved conversation', { skip: !base }, async () => {
   const browser = await chromium.launch({
     headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
   });
   try {
-    const context = await browser.newContext({ viewport: { width: 1200, height: 850 } });
+    const context = await browser.newContext(mobile
+      ? { viewport: { width: 393, height: 852 }, isMobile: true, hasTouch: true }
+      : { viewport: { width: 1200, height: 850 } });
     await context.route('**/*', route => new URL(route.request().url()).origin === base
       ? route.continue() : route.abort());
     const authHeaders = { Origin: base, 'Sec-Fetch-Site': 'same-origin' };
@@ -86,7 +89,23 @@ test('the Web workspace picker reads and edits only the selected saved conversat
     await field.press('Enter');
     assert.equal((await browsed).status(), 200);
     receipt = nextEdit();
-    await picker.locator('#workspace-use').click();
+    const use = picker.locator('#workspace-use');
+    if (mobile) {
+      await use.scrollIntoViewIfNeeded();
+      const box = await use.boundingBox();
+      assert.ok(box, 'The mobile picker action has a rendered box');
+      const size = await page.evaluate(() => ({
+        width: window.innerWidth,
+        visibleWidth: window.visualViewport?.width || window.innerWidth,
+        documentWidth: document.documentElement.scrollWidth,
+      }));
+      assert.ok(size.visibleWidth >= 390 && size.visibleWidth <= 395, JSON.stringify(size));
+      assert.ok(size.documentWidth <= size.width && box.x >= 0 && box.x + box.width <= size.width,
+        JSON.stringify({ size, box }));
+      await use.tap();
+    } else {
+      await use.click();
+    }
     const retried = await receipt;
     assert.equal(retried.status(), 200, JSON.stringify({
       response: await retried.text(), revisionSent: retried.request().postData(),

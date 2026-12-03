@@ -3,6 +3,7 @@ import test from 'node:test';
 import { chromium } from 'playwright';
 
 const base = process.env.MNERYS_ARCHIVE_TEST_ORIGIN;
+const mobile = process.env.MNERYS_ARCHIVE_TEST_MOBILE === '1';
 test('restoring archived chats reports rejected items and uses the actual route in both libraries', {
   skip: !base,
 }, async () => {
@@ -10,7 +11,9 @@ test('restoring archived chats reports rejected items and uses the actual route 
     headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
   });
   try {
-    const context = await browser.newContext({ viewport: { width: 1260, height: 860 } });
+    const context = await browser.newContext(mobile
+      ? { viewport: { width: 393, height: 852 }, isMobile: true, hasTouch: true }
+      : { viewport: { width: 1260, height: 860 } });
     await context.route('**/*', route => new URL(route.request().url()).origin === base
       ? route.continue() : route.abort());
     const login = await context.request.post(base + '/api/auth/login', {
@@ -29,14 +32,27 @@ test('restoring archived chats reports rejected items and uses the actual route 
     for (const name of Object.keys(ids)) {
       await page.locator('#doclib-arc-grid').getByText(name, { exact: true }).waitFor();
     }
-    await page.locator('#doclib-arc-select-btn').click();
+    const select = page.locator('#doclib-arc-select-btn');
+    if (mobile) await select.tap(); else await select.click();
     for (const name of ['Confirmed archive fixture', 'Unconfirmed archive fixture']) {
       await page.locator('[data-arckey="chats:' + ids[name] + '"]').locator('input').first().check();
     }
-    await page.locator('#doclib-arc-bulk-restore').click();
+    const restoreAction = page.locator('#doclib-arc-bulk-restore');
+    if (mobile) {
+      await restoreAction.scrollIntoViewIfNeeded();
+      const box = await restoreAction.boundingBox();
+      const width = await page.evaluate(() => window.visualViewport.width);
+      assert.ok(width >= 390 && width <= 395);
+      assert.ok(box && box.x >= 0 && box.x + box.width <= width, JSON.stringify({ width, box }));
+      await restoreAction.tap();
+    } else {
+      await restoreAction.click();
+    }
     await page.locator('#toast').getByText('1 restored; 1 not confirmed', { exact: false }).waitFor();
     await page.locator('#doclib-arc-grid').getByText('Confirmed archive fixture', { exact: true }).waitFor({ state: 'detached' });
     await page.locator('#doclib-arc-grid').getByText('Unconfirmed archive fixture', { exact: true }).waitFor();
+
+    if (mobile) return;
 
     await page.evaluate(() => window.documentModule.closeLibrary());
     await page.locator('#doclib-modal').waitFor({ state: 'detached' });

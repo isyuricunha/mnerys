@@ -12,7 +12,8 @@ from tests.test_mcp_native_live import _native_app
 from tests.test_mnerys_cli_live_gateway import REPO, _profile_env, live_env
 
 
-def test_workspace_control_is_per_saved_conversation(live_env, tmp_path):
+@pytest.mark.parametrize("mobile", (False, True), ids=("desktop", "phone"))
+def test_workspace_control_is_per_saved_conversation(live_env, tmp_path, mobile):
     node = shutil.which("node")
     if not node or not (REPO / "node_modules/playwright").is_dir():
         pytest.skip("Chromium harness is not installed")
@@ -46,6 +47,7 @@ def test_workspace_control_is_per_saved_conversation(live_env, tmp_path):
             cwd=REPO, env={
                 **os.environ, **_profile_env(tmp_path), "MNERYS_WORKSPACE_TEST_ORIGIN": endpoint,
                 "MNERYS_WORKSPACE_TEST_CLI": live_env["entry"],
+                "MNERYS_WORKSPACE_TEST_MOBILE": "1" if mobile else "0",
                 "MNERYS_WORKSPACE_TEST_ACCOUNT": json.dumps(account),
                 "MNERYS_WORKSPACE_TEST_SETTINGS": json.dumps({
                     **sessions, **{k: str(v) for k, v in paths.items()},
