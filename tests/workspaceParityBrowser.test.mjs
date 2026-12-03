@@ -112,6 +112,63 @@ test('the Web workspace picker reads and edits only the selected saved conversat
       reviewed: reviewed.revision, changed: changed.revision,
     }));
     await waitForWorkspace(replacement);
+
+    // The browser may refresh its indicator after an edit in another
+    // client, but the already-open picker reviewed an older revision.
+    await run('/workspace pick');
+    await page.waitForFunction(path => document.getElementById('workspace-cur-path')?.value === path,
+      replacement);
+    const previewed = JSON.parse((await cli(entry, ['sessions', 'settings', first, '--json'])).stdout);
+    const concurrent = JSON.parse((await cli(entry, [
+      'sessions', 'edit', first, '--cwd', firstPath,
+      '--expected-revision', String(previewed.revision), '--json',
+    ])).stdout);
+    assert.equal(concurrent.cwd, firstPath);
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await waitForWorkspace(firstPath);
+    const stale = nextEdit();
+    if (mobile) await use.tap(); else await use.click();
+    const rejected = await stale;
+    assert.equal(rejected.status(), 409, JSON.stringify({
+      posted: rejected.request().postData(), reviewed: previewed.revision, latest: concurrent.revision,
+    }));
+    assert.equal(JSON.parse((await cli(entry, ['sessions', 'settings', first, '--json'])).stdout).cwd,
+      firstPath);
+    await picker.waitFor({ state: 'hidden' });
+    await run('/workspace pick');
+    await page.waitForFunction(path => document.getElementById('workspace-cur-path')?.value === path,
+      firstPath);
+    const browsePath = request => new URL(request.url()).searchParams.get('path');
+    const folderRequest = url => new URL(url).pathname === '/api/workspace/browse';
+    let finishOlder;
+    const holdOlder = new Promise(resolve => { finishOlder = resolve; });
+    await page.route('**/api/workspace/browse?*', async route => {
+      if (browsePath(route.request()) === secondPath) await holdOlder;
+      await route.continue();
+    });
+    try {
+      const olderStarted = page.waitForRequest(req => folderRequest(req.url()) && browsePath(req) === secondPath);
+      await field.fill(secondPath);
+      await field.press('Enter');
+      await olderStarted;
+      assert.equal(await use.isDisabled(), true);
+      await field.fill(replacement);
+      await field.press('Enter');
+      await page.waitForFunction(path => document.getElementById('workspace-cur-path')?.title === path,
+        replacement);
+      const olderResponse = page.waitForResponse(res => folderRequest(res.url()) && browsePath(res) === secondPath);
+      finishOlder();
+      assert.equal(await (await olderResponse).finished(), null);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await field.getAttribute('title'), replacement);
+    } finally {
+      finishOlder();
+      await page.unroute('**/api/workspace/browse?*');
+    }
+    receipt = nextEdit();
+    if (mobile) await use.tap(); else await use.click();
+    assert.equal((await receipt).status(), 200);
+    await waitForWorkspace(replacement);
   } finally {
     await browser.close();
   }

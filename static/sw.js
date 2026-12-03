@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'mnerys-v28-worker-stop-receipt';
+const CACHE_NAME = 'mnerys-v29-workspace-revision';
 const OWNED_CACHE = /^mnerys-v[0-9]+-[a-z0-9-]+$/;
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
@@ -62,7 +62,7 @@ const PRECACHE = [
   '/static/css/documents-gallery-editor.css?v=20261203workflowhistory1',
   '/static/css/email-calendar-notes-tasks.css?v=20261203workflowhistory1',
   '/static/css/cookbook-research-memory-settings.css?v=20261203workflowhistory1',
-  '/static/app.js?v=20261203workflowhistory1',
+  '/static/app.js?v=20261203workspacereview1',
   '/static/js/storage.js',
   '/static/js/appConfig.js',
   '/static/js/ui.js?v=20260916largetoolscroll1',
@@ -88,7 +88,7 @@ const PRECACHE = [
   '/static/js/chatRenderer.js?v=20260914metricssummary1',
   '/static/js/codeRunner.js?v=20260831richtexttools91',
   '/static/js/chatStream.js?v=20260914pdfstrip1',
-  '/static/js/chat.js?v=20261203reminderlife1',
+  '/static/js/chat.js?v=20261203workspacereview1',
   '/static/js/savedTurnLink.mjs',
   '/static/js/telegramLink.js?v=20261203telegram2',
   '/static/js/onboarding.js?v=20261203modelcatalog1',
@@ -108,7 +108,8 @@ const PRECACHE = [
   '/static/js/admin.js?v=20260929csssplit',
   '/static/js/chatgptSubscriptionUsage.js',
   '/static/js/init.js?v=20260829chatstyle12',
-  '/static/js/slashCommands.js?v=20260921chatgptusage1',
+  '/static/js/slashCommands.js?v=20261203workspacereview1',
+  '/static/js/workspace.js?v=20261203workspacereview1',
   '/static/js/research/jobs.js?v=20260910researcherrorpersist1',
   '/static/js/emailInbox.js?v=20260914aireply4',
   '/static/js/emailLibrary/index.js',

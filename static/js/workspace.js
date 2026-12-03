@@ -11,7 +11,7 @@ const API_BASE = window.location.origin;
 // Same folder glyph as the overflow menu item + pill (not an emoji).
 const _FOLDER_SVG = '<svg class="workspace-row-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
 let _modal = null;
-let _curPath = '';
+let _picker = null;
 let _savedWorkspace = null;
 let _workspaceRead = 0;
 let _workspaceWrite = false;
@@ -23,6 +23,17 @@ export function getWorkspace() {
   const id = currentSessionId();
   return id ? (_savedWorkspace?.id === id ? _savedWorkspace.cwd || '' : '')
     : pendingChat()?.cwd || '';
+}
+
+async function readWorkspace(id) {
+  const res = await fetch(`${API_BASE}/api/session/${encodeURIComponent(id)}/workspace`, {
+    credentials: 'same-origin', cache: 'no-store',
+  });
+  if (!res.ok) return null;
+  const state = await res.json();
+  return state?.id === id && (state.cwd === null || typeof state.cwd === 'string')
+    && (state.revision === null || Number.isSafeInteger(state.revision))
+    ? state : null;
 }
 
 export async function refreshWorkspace() {
@@ -38,14 +49,8 @@ export async function refreshWorkspace() {
     syncWorkspaceIndicator('');
   }
   try {
-    const res = await fetch(`${API_BASE}/api/session/${encodeURIComponent(id)}/workspace`, {
-      credentials: 'same-origin', cache: 'no-store',
-    });
-    if (!res.ok) return null;
-    const state = await res.json();
-    if (request !== _workspaceRead || currentSessionId() !== id || state.id !== id) return null;
-    if (!(state.cwd === null || typeof state.cwd === 'string')
-        || !(state.revision === null || Number.isSafeInteger(state.revision))) return null;
+    const state = await readWorkspace(id);
+    if (!state || request !== _workspaceRead || currentSessionId() !== id) return null;
     _savedWorkspace = state;
     syncWorkspaceIndicator(getWorkspace());
     return state;
@@ -94,15 +99,19 @@ export function applyMode(_mode) {
 
 // Keep the originally reviewed revision. A refused edit reloads the state
 // but never implicitly retries against the other client's revision.
-async function saveWorkspace(path, resolvePath) {
+const isCurrentPicker = picker => _picker === picker && currentSessionId() === picker.id
+  && (picker.id !== null || pendingChat() === picker.draft);
+
+async function saveWorkspace(path, resolvePath, picker = null) {
   const id = currentSessionId();
   const draft = id ? null : pendingChat();
   if (!id && !draft) return { ok: false, path: null, reason: 'no-conversation' };
+  if (picker && !isCurrentPicker(picker)) return { ok: false, path: null, reason: 'changed' };
   if (_workspaceWrite) return { ok: false, path: null, reason: 'busy' };
   _workspaceWrite = true;
   try {
     const state = id
-      ? (_savedWorkspace?.id === id ? _savedWorkspace : await refreshWorkspace())
+      ? (picker ? picker.reviewed : (_savedWorkspace?.id === id ? _savedWorkspace : await refreshWorkspace()))
       : null;
     if (id && !state) return { ok: false, path: null, reason: 'unavailable' };
     let canonical = path;
@@ -115,7 +124,8 @@ async function saveWorkspace(path, resolvePath) {
       if (!validated.ok || !validated.path) return { ok: false, path: null, reason: 'invalid' };
       canonical = validated.path;
     }
-    if (currentSessionId() !== id || (!id && pendingChat() !== draft)) {
+    if (currentSessionId() !== id || (!id && pendingChat() !== draft)
+        || (picker && !isCurrentPicker(picker))) {
       return { ok: false, path: null, reason: 'changed' };
     }
     if (draft) {
@@ -174,8 +184,8 @@ async function _load(path) {
   return res.json();
 }
 
-function _render(data) {
-  _curPath = data.path;
+function _render(data, picker) {
+  picker.path = data.selectable === false ? null : data.path;
   const body = _modal.querySelector('#workspace-body');
   const pathEl = _modal.querySelector('#workspace-cur-path');
   if (pathEl) {
@@ -197,7 +207,7 @@ function _render(data) {
   if (!data.dirs.length && !data.parent) rows = '<div class="workspace-empty">No subfolders</div>';
   body.innerHTML = rows || '<div class="workspace-empty">No subfolders</div>';
   body.querySelectorAll('.workspace-row').forEach((row) => {
-    row.addEventListener('click', () => _navigate(decodeURIComponent(row.dataset.path)));
+    row.addEventListener('click', () => _navigate(decodeURIComponent(row.dataset.path), picker));
   });
   // Filesystem roots (and sensitive dirs) can be browsed through but never
   // bound as the workspace; the backend rejects them too.
@@ -208,11 +218,17 @@ function _render(data) {
   }
 }
 
-async function _navigate(path) {
+async function _navigate(path, picker = _picker) {
+  if (!picker?.ready || !isCurrentPicker(picker)) return;
+  const request = ++picker.browse;
+  picker.path = null;
+  const use = _modal.querySelector('#workspace-use');
+  use.disabled = true;
   try {
-    _render(await _load(path));
-  } catch (e) {
-    if (uiModule && uiModule.showError) uiModule.showError('Could not open folder');
+    const data = await _load(path);
+    if (isCurrentPicker(picker) && request === picker.browse) _render(data, picker);
+  } catch {
+    if (isCurrentPicker(picker) && request === picker.browse) uiModule.showError('Could not open folder');
   }
 }
 
@@ -256,10 +272,13 @@ function _getModal() {
     }
   });
   _modal.querySelector('#workspace-use').addEventListener('click', async () => {
-    const result = await saveWorkspace(_curPath, false);
+    const picker = _picker;
+    if (!picker?.path || !isCurrentPicker(picker)) return;
+    const result = await saveWorkspace(picker.path, false, picker);
+    if (!isCurrentPicker(picker)) return;
     uiModule.showToast(result.ok ? `Workspace set: ${_basename(result.path)}`
       : workspaceFailureMessage(result.reason));
-    if (result.ok) closeWorkspaceBrowser();
+    if (result.ok || result.reason === 'conflict') closeWorkspaceBrowser();
   });
   const content = _modal.querySelector('.modal-content');
   const header = _modal.querySelector('.modal-header');
@@ -268,16 +287,35 @@ function _getModal() {
 }
 
 export async function openWorkspaceBrowser() {
+  const id = currentSessionId();
+  const draft = id ? null : pendingChat();
+  if (!id && !draft) {
+    uiModule.showToast(workspaceFailureMessage('no-conversation'));
+    return;
+  }
   const modal = _getModal();
+  // The selection belongs to the revision displayed on opening this picker,
+  // not to a newer passive refresh of the toolbar's workspace indicator.
+  const picker = { id, draft, reviewed: null, browse: 0, path: null, ready: false };
+  _picker = picker;
+  const directory = modal.querySelector('#workspace-cur-path');
+  directory.value = directory.title = '';
+  modal.querySelector('#workspace-body').replaceChildren();
+  modal.querySelector('#workspace-use').disabled = true;
   modal.style.display = 'flex';
   try {
-    _render(await _load(getWorkspace() || ''));
-  } catch (e) {
-    if (uiModule && uiModule.showError) uiModule.showError('Could not browse folders');
+    picker.reviewed = id ? await readWorkspace(id) : null;
+    if (!isCurrentPicker(picker)) return;
+    if (id && !picker.reviewed) throw new Error('Workspace is unavailable');
+    picker.ready = true;
+    await _navigate(id ? picker.reviewed.cwd || '' : draft.cwd || '', picker);
+  } catch {
+    if (isCurrentPicker(picker)) uiModule.showError('Could not browse folders');
   }
 }
 
 export function closeWorkspaceBrowser() {
+  _picker = null;
   if (_modal) _modal.style.display = 'none';
 }
 

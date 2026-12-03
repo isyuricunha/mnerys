@@ -506,8 +506,11 @@ CWD is not the sandbox: binding changes only where relative paths resolve and
 subprocesses run — admission, policy, authority grants, vetting, deny lists,
 resource confinement, read-before-edit and artifact publication are unchanged;
 an exact-operation approval sealed for one workspace cannot execute against
-another. Evidence: `tests/test_session_cwd_contract.py` (23 deterministic
-tests) plus session-persistence and security regressions.
+another. The Web picker saves against the revision it opened with, even
+when a focus refresh already displays a newer CLI edit in the toolbar.
+Late folder results cannot replace a newer selection. Evidence includes the
+CWD contract, session persistence and security tests plus the installed
+CLI and desktop/mobile Chromium workspace checks.
 
 **Increment 2 status (verified): Hermes-style approval decisions.** The
 Gateway approval system now answers every gated action with four consistent
