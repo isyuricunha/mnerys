@@ -247,35 +247,35 @@ async def cancel_turn(turn_id: str, body: CancelBody, request: Request) -> dict:
     if (turn and turn["session_id"] != body.session_id) or (session and session.id != body.session_id):
         raise HTTPException(status_code=404, detail="Turn not found")
     from src import agent_runs
-    if turn and turn["policy_version"] == "web-recovery-v1":
-        _admission, session = _admit(request, body.session_id)
-        if turn["incarnation_id"] != getattr(session, "incarnation_id", None):
-            raise HTTPException(status_code=404, detail="Turn not found")
-        run = agent_runs.get_matching_run(body.session_id, turn_id, mode="sse")
-    if turn and turn["status"] == "cancelled":
-        return {"turn_id": turn_id, "status": "cancelled"}
-    if not run and not turn:
-        raise HTTPException(status_code=404, detail="Turn not found")
-    if turn and turn["status"] != "running":
-        raise HTTPException(status_code=409, detail="Turn is no longer cancellable")
-    outcome_state = getattr(run.outcome, "state", None) if run is not None else None
-    if outcome_state == "completed":
-        raise HTTPException(status_code=409, detail="Turn is no longer cancellable")
-    if outcome_state == "cancelled":
-        return {"turn_id": turn_id, "status": "cancelled"}
-    stopped = False
-    if run is not None:
-        stopped = agent_runs.stop(body.session_id, turn_id)
-        if not stopped and outcome_state in {"pending", "running", None}:
-            if run.outcome is not None:
-                run.outcome.state = "cancelled"
-            run.status = "stopped"
-            stopped = True
-    if not stopped and not turn:
-        raise HTTPException(status_code=409, detail="Turn is no longer cancellable")
+
     if turn:
-        records.finalize_with_event(turn_id=turn_id, owner=owner, status="cancelled",
-                                    kind="turn.cancelled", payload={"effects": "unknown"})
+        _admission, admitted_session = _admit(request, body.session_id)
+        if turn["incarnation_id"] != (getattr(admitted_session, "incarnation_id", None) or ""):
+            raise HTTPException(status_code=404, detail="Turn not found")
+        if turn["policy_version"] == "web-recovery-v1":
+            run = agent_runs.get_matching_run(body.session_id, turn_id, mode="sse")
+        if turn["status"] == "cancelled":
+            return {"turn_id": turn_id, "status": "cancelled"}
+        if turn["status"] != "running":
+            raise HTTPException(status_code=409, detail="Turn is no longer cancellable")
+    elif run is None:
+        raise HTTPException(status_code=404, detail="Turn not found")
+
+    if run is None:
+        raise HTTPException(status_code=409, detail="No active worker confirmed cancellation for this turn")
+    outcome = getattr(run.outcome, "state", None)
+    if outcome in {"completed", "failed", "interrupted"} or (
+        outcome != "cancelled" and not agent_runs.stop(body.session_id, turn_id)
+    ):
+        raise HTTPException(status_code=409, detail="Turn is no longer cancellable")
+
+    if turn and not records.finalize_with_event(
+        turn_id=turn_id, owner=owner, status="cancelled",
+        kind="turn.cancelled", payload={"effects": "unknown"},
+    ):
+        current = records.read_turn(turn_id=turn_id, owner=owner)
+        if current is None or current["status"] != "cancelled":
+            raise HTTPException(status_code=409, detail="The Gateway could not confirm a cancelled turn")
     return {"turn_id": turn_id, "status": "cancelled"}
 
 

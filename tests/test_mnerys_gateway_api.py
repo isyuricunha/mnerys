@@ -580,3 +580,18 @@ def test_private_profile_selection_reaches_only_the_admitted_model_context(monke
         assert messages[-1]["content"] == base["message"]
         assert options["request_authority"].block_all
         assert options["tool_policy"].block_all_tool_calls
+
+
+def test_cancel_does_not_claim_a_stop_without_an_active_worker(monkeypatch, tmp_path):
+    client, session, _ = _make_app(monkeypatch, with_records=True, tmp_path=tmp_path)
+    records = client.app.state.gateway_turn_records
+    turn_id = "unattached-fixture-turn"
+    records.open_turn(
+        turn_id=turn_id, owner="alice", session_id=session.id,
+        incarnation_id=session.incarnation_id, idempotency_key=None,
+    )
+    response = client.post(f"/api/v1/turns/{turn_id}/cancel",
+                           json={"session_id": session.id}, headers=_headers())
+    assert response.status_code == 409
+    assert records.read_turn(turn_id=turn_id, owner="alice")["status"] == "running"
+    assert list(records.iter_events(turn_id=turn_id, owner="alice")) == []
