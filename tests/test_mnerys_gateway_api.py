@@ -595,3 +595,23 @@ def test_cancel_does_not_claim_a_stop_without_an_active_worker(monkeypatch, tmp_
     assert response.status_code == 409
     assert records.read_turn(turn_id=turn_id, owner="alice")["status"] == "running"
     assert list(records.iter_events(turn_id=turn_id, owner="alice")) == []
+
+
+def test_existing_turn_events_can_be_read_in_bounded_pages(monkeypatch, tmp_path):
+    client, session, _ = _make_app(monkeypatch, with_records=True, tmp_path=tmp_path)
+    records = client.app.state.gateway_turn_records
+    turn_id = "cursor-fixture-turn"
+    records.open_turn(turn_id=turn_id, owner="alice", session_id=session.id,
+                      incarnation_id=session.incarnation_id, idempotency_key=None)
+    for sequence in (1, 3, 5):
+        records.append_event(turn_id=turn_id, owner="alice", sequence=sequence,
+                             kind="message.delta", payload={"text": str(sequence)})
+    path = f"/api/v1/turns/{turn_id}/events"
+    first = client.get(path, headers=_headers(), params={"limit": 2})
+    assert first.status_code == 200 and first.headers["cache-control"] == "no-store"
+    assert '"sequence":1' in first.text and '"sequence":3' in first.text
+    assert '"sequence":5' not in first.text and "[DONE]" in first.text
+    second = client.get(path, headers=_headers(), params={"limit": 2, "after_seq": 3})
+    assert '"sequence":5' in second.text and '"sequence":3' not in second.text
+    assert client.get(path, headers=_headers(), params={"limit": 501}).status_code == 422
+    assert records.read_turn(turn_id=turn_id, owner="alice")["status"] == "running"

@@ -1066,6 +1066,7 @@ to make the two clients look the same.
 | Saved conversations | CLI list/history read persisted Gateway data. Signed-in Web name and reasoning edits and noninteractive CLI edits share revision-checked storage; authenticated application and installed CLI tests cover rejection without partial changes. Other model-picker paths and recovery remain separate. |
 | Text attachments | Noninteractive CLI text imports and Web history use the same owner-checked upload and persisted chat flow. Synthetic provider plus real SQLite/PostgreSQL 17 verified ordinary message and attachment remain separate and tools stay blocked. Broader media parity is not verified. |
 | Models, agent profiles, permissions and approvals | CLI can inspect approval history and a pending-action summary. A regular bearer token does not gain decision authority. Continue validating setup, configuration and the interactive review path. |
+| Turn recovery | The noninteractive CLI can check and replay an existing turn by ID without another model call. Cancellation that cannot be confirmed by the matching worker is refused. Cross-client live follow and broader Web recovery are separate. |
 | General workflows and resume | Existing Web scheduler functionality and CLI summaries are not the same lifecycle. The one-time reminder is the proven subset. |
 
 - Align Web, CLI, TUI and Telegram authentication, permissions, agent

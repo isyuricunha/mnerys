@@ -149,12 +149,47 @@ class GatewayClient:
                 continue
         return items
 
+    def replay_turn_page(self, turn_id: str, *, after: int, limit: int) -> dict:
+        path = "/api/v1/turns/" + quote(turn_id, safe="") + "/events"
+        response = self._request("GET", path, params={"after_seq": after, "limit": limit})
+        events, complete = [], False
+        previous = after
+        try:
+            for line in response.text.splitlines():
+                if line.startswith("event: error"):
+                    raise ValueError
+                if not line.startswith("data: "):
+                    continue
+                body = line[6:]
+                if body == "[DONE]":
+                    complete = True  # End of the page, not completion of the turn.
+                    break
+                event = json.loads(body)
+                if (not isinstance(event, dict) or type(event.get("sequence")) is not int
+                        or event["sequence"] <= previous or not isinstance(event.get("kind"), str)
+                        or not isinstance(event.get("payload"), dict) or len(events) >= limit):
+                    raise ValueError
+                events.append(event)
+                previous = event["sequence"]
+            if not complete:
+                raise ValueError
+        except ValueError:
+            raise MnerysCliError("Gateway could not confirm a complete page of turn events") from None
+        return {"turn_id": turn_id, "after": after, "last_sequence": previous, "events": events}
+
     def cancel_turn(self, turn_id: str, session_id: str) -> dict:
         response = self._request(
-            "POST", f"/api/v1/turns/{turn_id}/cancel",
+            "POST", "/api/v1/turns/" + quote(turn_id, safe="") + "/cancel",
             json_body={"session_id": session_id},
         )
-        return response.json()
+        try:
+            data = response.json()
+            if (response.status_code != 200 or not isinstance(data, dict)
+                    or data.get("turn_id") != turn_id or data.get("status") != "cancelled"):
+                raise ValueError
+        except ValueError:
+            raise MnerysCliError("Gateway did not confirm cancellation") from None
+        return data
 
     def sessions(self) -> list[dict]:
         response = self._request("GET", "/api/v1/sessions")

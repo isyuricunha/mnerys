@@ -190,6 +190,22 @@ reply; local filenames are not sent. Web sees the saved message and
 an owner-scoped attachment reference. Images and other non-text
 formats are not supported by this CLI path.
 
+## Reopen a turn
+
+The chat command prints its turn ID to stderr. After a disconnect, use
+that ID to check state or replay events without starting new inference:
+
+```bash
+mnerys turns status TURN_ID
+mnerys turns replay TURN_ID --after 0 --limit 100 --json
+mnerys turns cancel TURN_ID --session SESSION_ID
+```
+
+Use the returned `last_sequence` to read the next page. An empty or
+finished replay page says nothing about whether the turn itself is
+finished; check `status`. Cancellation applies to the exact active
+turn and does not undo effects that might already have happened.
+
 ## Workflow history
 
 ```bash

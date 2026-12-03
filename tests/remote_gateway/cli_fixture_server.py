@@ -7,6 +7,7 @@ detached run manager and the owner-scoped session surfaces without a
 provider. Binds loopback only; total test surface.
 """
 
+import asyncio
 import os
 import uuid
 from datetime import datetime, timezone
@@ -137,7 +138,8 @@ class FakeComposer:
             for delta in deltas:
                 yield await event("message.delta", delta)
                 if stuck:
-                    break
+                    # Keep an actual live worker until the CLI cancels it.
+                    await asyncio.Event().wait()
             if not stuck:
                 outcome.content = deltas[0]["text"]
                 outcome.state = "completed"

@@ -195,9 +195,10 @@ async def create_turn(body: TurnCreateBody, request: Request) -> dict:
 
 
 @router.get("/turns/{turn_id}")
-async def turn_snapshot(turn_id: str, request: Request) -> dict:
+async def turn_snapshot(turn_id: str, request: Request, response: Response) -> dict:
     """Owner-scoped turn state snapshot (never executable authority)."""
     owner = _require_owner(request)
+    response.headers["Cache-Control"] = "no-store"
     records = _records_for(request)
     if records is not None:
         turn = records.read_turn(turn_id=turn_id, owner=owner)
@@ -208,14 +209,19 @@ async def turn_snapshot(turn_id: str, request: Request) -> dict:
                 "status": turn["status"],
                 "terminal": turn["terminal_at"],
             }
-    run, _session = _resolve_run(request, turn_id, owner)
+    run, session = _resolve_run(request, turn_id, owner)
     if run is None:
         raise HTTPException(status_code=404, detail="Turn not found")
-    return {"turn_id": run.run_id, "status": run.status, "terminal": None}
+    outcome = getattr(getattr(run, "outcome", None), "state", None)
+    status = outcome if outcome in {"completed", "cancelled", "failed", "interrupted", "awaiting_approval"} else run.status
+    return {"turn_id": run.run_id, "session_id": session.id, "status": status, "terminal": None}
 
 
 @router.get("/turns/{turn_id}/events")
-async def turn_events(turn_id: str, request: Request, after_seq: int = 0) -> StreamingResponse:
+async def turn_events(
+    turn_id: str, request: Request, after_seq: int = 0,
+    limit: int | None = Query(default=None, ge=1, le=500),
+) -> StreamingResponse:
     """SSE replay of ordered, sanitized typed events (explicit gaps kept)."""
     owner = _require_owner(request)
     if type(after_seq) is not int or after_seq < 0 or after_seq > 10_000_000:
@@ -226,14 +232,15 @@ async def turn_events(turn_id: str, request: Request, after_seq: int = 0) -> Str
         records.read_turn(turn_id=turn_id, owner=owner) is not None
     ):
         return StreamingResponse(
-            _replay_records(records, turn_id, owner, after_seq),
-            media_type="text/event-stream",
+            _replay_records(records, turn_id, owner, after_seq, limit),
+            media_type="text/event-stream", headers={"Cache-Control": "no-store"},
         )
     run, _session = _resolve_run(request, turn_id, owner)
     if run is None:
         raise HTTPException(status_code=404, detail="Turn not found")
     return StreamingResponse(
-        _replay_run_buffer(run, after_seq), media_type="text/event-stream",
+        _replay_run_buffer(run, after_seq, limit), media_type="text/event-stream",
+        headers={"Cache-Control": "no-store"},
     )
 
 
@@ -1311,10 +1318,10 @@ async def discovery_tools(request: Request) -> dict:
 # SSE helpers
 # ---------------------------------------------------------------------------
 
-async def _replay_records(records: Any, turn_id: str, owner: str, after_seq: int):
+async def _replay_records(records: Any, turn_id: str, owner: str, after_seq: int, limit: int | None = None):
     try:
         for item in records.iter_events(
-            turn_id=turn_id, owner=owner, after_sequence=after_seq,
+            turn_id=turn_id, owner=owner, after_sequence=after_seq, limit=limit,
         ):
             yield f'data: {json.dumps(item, separators=(",", ":"))}\n\n'
         yield "data: [DONE]\n\n"
@@ -1322,10 +1329,14 @@ async def _replay_records(records: Any, turn_id: str, owner: str, after_seq: int
         yield 'event: error\ndata: {"status":404}\n\n'
 
 
-async def _replay_run_buffer(run: Any, after_seq: int):
+async def _replay_run_buffer(run: Any, after_seq: int, limit: int | None = None):
+    sent = 0
     for event in getattr(run, "buffer", None) or ():
         if getattr(event, "sequence", 0) <= after_seq:
             continue
+        if limit is not None and sent >= limit:
+            break
+        sent += 1
         yield (
             'data: ' + json.dumps({
                 "sequence": event.sequence,

@@ -107,6 +107,14 @@ def build_parser() -> argparse.ArgumentParser:
     sessions.add_argument("--offset", type=int, help="history page offset")
     sessions.add_argument("--json", action="store_true", help="structured output")
 
+    turns = _common_parser(subparsers, "turns", "check, replay or cancel an existing turn")
+    turns.add_argument("action", choices=("status", "replay", "cancel"))
+    turns.add_argument("turn_id", help="existing Gateway turn ID")
+    turns.add_argument("--session", help="exact conversation ID for cancellation")
+    turns.add_argument("--after", type=int, help="read events after this sequence")
+    turns.add_argument("--limit", type=int, help="maximum event page size, 1–500")
+    turns.add_argument("--json", action="store_true", help="structured output")
+
     agents = _common_parser(
         subparsers, "agents", "list authorized agents",
     )
@@ -238,6 +246,8 @@ def main(argv: list[str] | None = None) -> int:
             return commands.cmd_chat(args)
         if args.command == "sessions":
             return commands.cmd_sessions(args)
+        if args.command == "turns":
+            return commands.cmd_turns(args)
         if args.command == "agents":
             return commands._discover(args, "agents")
         if args.command == "models":

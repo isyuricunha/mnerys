@@ -241,6 +241,47 @@ def cmd_sessions(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_turns(args: argparse.Namespace) -> int:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.turn_id):
+        raise UsageError("Invalid turn ID")
+    if (args.action == "cancel") != (args.session is not None) or (
+        args.session and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.session)
+    ):
+        raise UsageError("Cancellation requires the exact conversation ID with --session")
+    if args.action != "replay" and (args.after is not None or args.limit is not None):
+        raise UsageError("--after and --limit only apply to replay")
+    after, limit = (args.after if args.after is not None else 0), (args.limit if args.limit is not None else 100)
+    if not 0 <= after <= 10_000_000 or not 1 <= limit <= 500:
+        raise UsageError("Use a valid replay cursor and a limit between 1 and 500")
+    _require_profile(args)
+    with _client_for(args) as client:
+        if args.action == "replay":
+            result = client.replay_turn_page(args.turn_id, after=after, limit=limit)
+        else:
+            if args.action == "cancel":
+                reply = client.cancel_turn(args.turn_id, args.session)
+                if not isinstance(reply, dict) or reply.get("turn_id") != args.turn_id or reply.get("status") != "cancelled":
+                    raise MnerysCliError("Gateway did not confirm cancellation")
+                result = {"turn_id": args.turn_id, "status": "cancelled", "effects": "unknown"}
+            else:
+                reply = client.turn_snapshot(args.turn_id)
+                if not isinstance(reply, dict) or reply.get("turn_id") != args.turn_id or not isinstance(reply.get("status"), str):
+                    raise MnerysCliError("Gateway did not confirm the turn status")
+                result = {key: reply[key] for key in ("turn_id", "session_id", "status", "terminal") if key in reply}
+    if args.json:
+        print(json.dumps(result, ensure_ascii=True, indent=2))
+    elif args.action == "replay":
+        for event in result["events"]:
+            text = event["payload"].get("text") if event["kind"] in {"message.delta", "message.final"} else None
+            prefix = f"{event['sequence']}  " + _terminal_text(event["kind"])
+            print(prefix + ("  " + _terminal_text(text, multiline=True) if isinstance(text, str) else ""))
+        print(f"Replay ended at sequence {result['last_sequence']}.")
+    else:
+        for key, value in result.items():
+            print(_terminal_text(f"{key}: {value if value is not None else 'not set'}"))
+    return 0
+
+
 def cmd_approvals(args: argparse.Namespace) -> int:
     if (args.view == "show") != (args.approval_id is not None):
         raise UsageError("Only 'mnerys approvals show' takes an approval ID")
@@ -456,6 +497,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
             **({"attachment_ids": attachment_ids} if attachment_ids else {}),
         )
         turn_id = created["turn_id"]
+        print(_terminal_text(f"Turn: {turn_id}"), file=sys.stderr)
         _stream_turn(client, turn_id, session_id, args)
         return 0
     except KeyboardInterrupt:

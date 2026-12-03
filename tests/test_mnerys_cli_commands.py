@@ -373,3 +373,31 @@ def test_invalid_local_file_prevents_all_network_calls(tmp_path):
     summary.write_bytes(b"a" * 32769)
     with pytest.raises(MnerysCliError, match="32 KiB"):
         commands._read_text_attachments([str(summary)], "chat")
+
+
+def test_cli_replay_preserves_last_cursor_and_rejects_an_incomplete_page(monkeypatch, tmp_path, capsys):
+    from mnerys_cli.cli import main
+
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    calls = []
+    replies = [
+        _sse([{"sequence": 5, "kind": "message.delta", "payload": {"text": "fixture output"}}]),
+        httpx.Response(200, text='event: error\ndata: {"status":404}\n\n'),
+    ]
+
+    def respond(request):
+        calls.append(request)
+        return replies.pop(0)
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token, **kw: GatewayClient(
+        endpoint, token, transport=_transport(respond), **kw,
+    ))
+    args = ["turns", "replay", "existing-turn", "--after", "3", "--limit", "9", "--json"]
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["last_sequence"] == 5
+    assert main(args) == 1
+    out = capsys.readouterr()
+    assert not out.out and "could not confirm" in out.err
+    assert all(request.method == "GET" for request in calls)
+    assert dict(calls[0].url.params) == {"after_seq": "3", "limit": "9"}

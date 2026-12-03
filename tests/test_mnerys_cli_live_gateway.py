@@ -356,3 +356,24 @@ def test_live_installed_cli_settings_edit_is_revision_guarded(live_env):
                    "--reasoning", "bad", check=False)
     assert ignored.returncode == 1
     assert json.loads(_cli(live_env, "sessions", "settings", "session-1", "--json").stdout) == again
+
+
+def test_live_installed_cli_can_reopen_a_finished_turn_without_starting_another(live_env):
+    import json
+    import re
+
+    chat = _cli(live_env, "chat", "Fixture from a prior terminal", "--session", "session-1")
+    token = re.search(r"Turn: ([a-z0-9_-]+)", chat.stderr)
+    assert token, chat.stderr
+    turn = token.group(1)
+    status = json.loads(_cli(live_env, "turns", "status", turn, "--json").stdout)
+    assert status["turn_id"] == turn and status["session_id"] == "session-1"
+    assert status["status"] == "completed"
+    first = json.loads(_cli(live_env, "turns", "replay", turn, "--limit", "1", "--json").stdout)
+    assert len(first["events"]) == 1 and first["last_sequence"] > 0
+    second = json.loads(_cli(live_env, "turns", "replay", turn, "--after",
+                             str(first["last_sequence"]), "--json").stdout)
+    assert all(event["sequence"] > first["last_sequence"] for event in second["events"])
+    refused = _cli(live_env, "turns", "cancel", turn, "--session", "session-1", check=False)
+    assert refused.returncode != 0
+    assert json.loads(_cli(live_env, "turns", "status", turn, "--json").stdout) == status
