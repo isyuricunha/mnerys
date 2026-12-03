@@ -40,6 +40,7 @@ LEGACY_SEARCH_LIMIT_MAX = 100
 class SavedMessageSearchRequest(BaseModel):
     q: str = Field("", max_length=SAVED_SEARCH_QUERY_MAX)
     limit: int = Field(20, strict=True, ge=1, le=SAVED_SEARCH_LIMIT_MAX)
+    archived: bool = Field(False, strict=True)
 
 
 class SessionCreateRequest(BaseModel):

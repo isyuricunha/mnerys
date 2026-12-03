@@ -64,6 +64,26 @@ test('a stale Web search never replaces the current result or its exact session'
       await page.locator('#search-overlay').waitFor({ state: 'hidden' });
       await page.waitForFunction(id => window.sessionModule?.getCurrentSessionId() === id,
         process.env.MNERYS_SEARCH_TEST_SESSION);
+
+      await page.setViewportSize({width: 375, height: 760});
+      await page.evaluate(async () => {
+        (await import('/static/js/search-chat.js')).openSearch();
+      });
+      const search = page.locator('#search-input');
+      await search.fill('lavender');
+      const searchResults = page.locator('#search-results');
+      await searchResults.getByText('Fresh garden', {exact: true}).waitFor();
+      await page.getByRole('checkbox', {name: 'Archived conversations only'}).check();
+      await searchResults.getByText('Archived garden', {exact: true}).waitFor();
+      assert.equal(await searchResults.getByText('Fresh garden', {exact: true}).count(), 0);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      assert.equal(await page.locator('#search-results .search-result-item').getAttribute('data-session'),
+        process.env.MNERYS_SEARCH_TEST_ARCHIVE);
+      await search.press('ArrowDown');
+      await search.press('Enter');
+      await page.locator('#search-overlay').waitFor({ state: 'hidden' });
+      await page.locator('#chat-history').getByText('Lavender was in the previous garden.').waitFor();
+      assert.equal(await page.locator('#message').isDisabled(), true);
     } finally {
       releaseOld();
     }

@@ -45,8 +45,11 @@ export function openSearch() {
   searchGeneration++;
   clearTimeout(debounceTimer);
   overlay.classList.remove('hidden');
+  const scope = el('search-archived');
+  if (scope) scope.checked = false;
   const input = el('search-input');
   if (input) {
+    input.placeholder = 'Search conversations...';
     input.value = '';
     input.focus();
   }
@@ -95,7 +98,7 @@ function formatTimestamp(iso) {
   return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-function renderResults(data, query, {partial = false, unavailable = false} = {}) {
+function renderResults(data, query, {partial = false, unavailable = false, archived = false} = {}) {
   results = data;
   selectedIndex = -1;
   const container = el('search-results');
@@ -124,7 +127,7 @@ function renderResults(data, query, {partial = false, unavailable = false} = {})
     html += `<div class="search-group-header">${escapeHtml(group.name)}</div>`;
     for (const item of group.items) {
       const roleLabel = item.role === 'user' ? 'You' : 'AI';
-      html += `<div class="search-result-item" data-index="${idx}" data-session="${escapeHtml(sessionId)}">
+      html += `<div class="search-result-item" data-index="${idx}" data-session="${escapeHtml(sessionId)}" data-archived="${archived ? 'true' : 'false'}">
         <div class="search-result-role">${roleLabel}</div>
         <div class="search-result-snippet">${highlightMatch(item.content_snippet, query)}</div>
         <div class="search-result-time">${formatTimestamp(item.timestamp)}</div>
@@ -139,13 +142,16 @@ function renderResults(data, query, {partial = false, unavailable = false} = {})
   container.querySelectorAll('.search-result-item').forEach(item => {
     item.addEventListener('click', () => {
       const sid = item.dataset.session;
-      navigateToSession(sid);
+      navigateToSession(sid, item.dataset.archived === 'true');
     });
   });
 }
 
-function navigateToSession(sessionId) {
+function navigateToSession(sessionId, archived) {
   closeSearch();
+  if (archived) {
+    return sessionModule.openArchivedConversation(sessionId);
+  }
   if (sessionModule && sessionModule.selectSession) {
     sessionModule.selectSession(sessionId);
   }
@@ -182,14 +188,17 @@ function handleKeydown(e) {
   } else if (e.key === 'Enter') {
     e.preventDefault();
     if (selectedIndex >= 0 && items[selectedIndex]) {
-      const sid = items[selectedIndex].dataset.session;
-      navigateToSession(sid);
+      const { session: sid, archived } = items[selectedIndex].dataset;
+      navigateToSession(sid, archived === 'true');
     }
   }
 }
 
-function handleInput(e) {
-  const query = e.target.value.trim();
+function scheduleSearch() {
+  const input = el('search-input');
+  const query = input?.value.trim() || '';
+  const archived = el('search-archived')?.checked === true;
+  if (input) input.placeholder = archived ? 'Search archived conversations...' : 'Search conversations...';
   const generation = ++searchGeneration;
   clearTimeout(debounceTimer);
   renderResults([], '');
@@ -200,12 +209,13 @@ function handleInput(e) {
       const res = await fetch(API_BASE + '/api/search', {
         method: 'POST', credentials: 'same-origin', cache: 'no-store',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({q: query, limit: 20}),
+        body: JSON.stringify({q: query, limit: 20, ...(archived ? {archived: true} : {})}),
       });
       if (!res.ok) throw new Error('Search request was not accepted');
       const data = await res.json();
       if (!Array.isArray(data?.results) || typeof data.partial !== 'boolean') throw new Error('Invalid search results');
-      if (current()) renderResults(data.results, query, {partial: data.partial});
+      if (archived !== (data.archived === true)) throw new Error('Search scope was not confirmed');
+      if (current()) renderResults(data.results, query, {partial: data.partial, archived});
     } catch {
       if (current()) renderResults([], query, {unavailable: true});
     }
@@ -218,9 +228,11 @@ export function init(apiBase) {
   const input = el('search-input');
   if (input) {
     input.maxLength = 160;
-    input.addEventListener('input', handleInput);
+    input.addEventListener('input', scheduleSearch);
     input.addEventListener('keydown', handleKeydown);
   }
+
+  el('search-archived')?.addEventListener('change', scheduleSearch);
 
   // Close on overlay click (not popup click)
   const overlay = el('search-overlay');

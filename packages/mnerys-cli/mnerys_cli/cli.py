@@ -106,6 +106,7 @@ def build_parser() -> argparse.ArgumentParser:
     sessions.add_argument("--expected-revision", type=int, help="only edit the last reviewed revision")
     sessions.add_argument("--limit", type=int, help="history page size (1–500) or search limit (1–50)")
     sessions.add_argument("--offset", type=int, help="history page offset")
+    sessions.add_argument("--archived", action="store_true", help="search archived conversations only")
     sessions.add_argument("--json", action="store_true", help="structured output")
 
     turns = _common_parser(subparsers, "turns", "list, check, watch, replay, link or cancel saved turns")

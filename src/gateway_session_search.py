@@ -22,7 +22,7 @@ _SYSTEM_FOLDERS = {"Assistant", "Tasks"}
 
 
 def search_saved_messages(
-    query: str, *, owner: str | None, limit: int = 20, local_single_user: bool = False,
+    query: str, *, owner: str | None, limit: int = 20, local_single_user: bool = False, archived: bool = False,
 ) -> dict:
     """Match literal text in the same displayable transcript used for export.
 
@@ -30,15 +30,16 @@ def search_saved_messages(
     produce a hit or a snippet. A limit is not reported as an exhaustive miss.
     No neighboring messages, raw content or metadata leave this projection.
     """
-    if not owner and not local_single_user:
+    if not owner and (archived or not local_single_user):
         raise SessionStoreError("Gateway search requires an authenticated owner", status_code=401)
     if not isinstance(query, str) or len(query) > SAVED_SEARCH_QUERY_MAX or any(not c.isprintable() for c in query):
         raise SessionStoreError("Use a printable search phrase of at most 160 characters", status_code=422)
     if type(limit) is not int or not 1 <= limit <= LEGACY_SEARCH_LIMIT_MAX:
         raise SessionStoreError("Search limit must be 1–100", status_code=422)
+    scope_receipt = {"archived": True} if archived else {}
     query = query.strip()
     if not query:
-        return {"results": [], "partial": False}
+        return {"results": [], "partial": False, **scope_receipt}
 
     escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     pattern = re.compile(re.escape(query), re.IGNORECASE)
@@ -48,7 +49,7 @@ def search_saved_messages(
         case((size <= _MAX_SOURCE_CHARS, ChatMessage.content), else_=None).label("content"),
         ChatMessage.meta_data, ChatMessage.timestamp, Session.name, Session.folder,
     ).join(Session, ChatMessage.session_id == Session.id).where(
-        Session.archived.is_(False),
+        Session.archived.is_(archived),
         ChatMessage.role.in_(_ROLES),
         func.coalesce(func.length(ChatMessage.meta_data), 0) <= _MAX_META_CHARS,
     )
@@ -72,7 +73,7 @@ def search_saved_messages(
         with database.SessionLocal() as db:
             for examined, row in enumerate(db.execute(sql)):
                 if examined >= _CANDIDATE_LIMIT:
-                    return {"results": hits, "partial": True}
+                    return {"results": hits, "partial": True, **scope_receipt}
                 if (is_hidden_session_name(row.name) or (row.name or "").startswith("[CMP] ")
                         or row.folder in _SYSTEM_FOLDERS or displayable_history_metadata(row.meta_data) is None):
                     continue
@@ -92,7 +93,7 @@ def search_saved_messages(
                 if match is None:
                     continue
                 if len(hits) == limit:
-                    return {"results": hits, "partial": True}
+                    return {"results": hits, "partial": True, **scope_receipt}
                 start, end = max(0, match.start() - 60), min(len(visible), match.end() + 60)
                 snippet = ("…" if start else "") + visible[start:end] + ("…" if end < len(visible) else "")
                 hits.append({
@@ -105,4 +106,4 @@ def search_saved_messages(
                 })
     except SQLAlchemyError as error:
         raise SessionStoreError("Saved conversation search is temporarily unavailable", status_code=503) from error
-    return {"results": hits, "partial": skipped_large}
+    return {"results": hits, "partial": skipped_large, **scope_receipt}

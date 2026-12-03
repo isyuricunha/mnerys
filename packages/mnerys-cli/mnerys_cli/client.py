@@ -287,11 +287,18 @@ class GatewayClient:
             raise MnerysCliError("Gateway did not confirm cancellation") from None
         return data
 
-    def search_sessions(self, query: str, *, limit: int) -> dict:
-        response = self._request("POST", "/api/v1/sessions/search", json_body={"q": query, "limit": limit})
+    def search_sessions(self, query: str, *, limit: int, archived: bool = False) -> dict:
+        body = {"q": query, "limit": limit}
+        if archived:
+            body["archived"] = True
+        response = self._request("POST", "/api/v1/sessions/search", json_body=body)
         try:
             payload = response.json()
             if response.status_code != 200 or not isinstance(payload, dict) or type(payload.get("partial")) is not bool:
+                raise ValueError
+            if archived and payload.get("archived") is not True:
+                raise MnerysCliError("Gateway did not confirm archived conversation search")
+            if not archived and payload.get("archived") is True:
                 raise ValueError
             rows = payload.get("results")
             if not isinstance(rows, list) or len(rows) > limit:
@@ -312,7 +319,7 @@ class GatewayClient:
                 safe.append({key: row[key] for key in (
                     "message_id", "session_id", "session_name", "role", "content_snippet", "timestamp",
                 )})
-            return {"results": safe, "partial": payload["partial"]}
+            return {"results": safe, "partial": payload["partial"], **({"archived": True} if archived else {})}
         except (KeyError, ValueError):
             raise MnerysCliError("Gateway returned invalid conversation search results") from None
 

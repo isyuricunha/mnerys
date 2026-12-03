@@ -5582,14 +5582,16 @@ def setup_chat_routes(
     # ------------------------------------------------------------------ #
     # GET /api/search — search across chat messages
     # ------------------------------------------------------------------ #
-    def _search_visible_messages(request: Request, response: Response, q: str, limit: int) -> dict:
+    def _search_visible_messages(
+        request: Request, response: Response, q: str, limit: int, *, archived: bool = False,
+    ) -> dict:
         from src.gateway_session_search import search_saved_messages
         from src.gateway_session_store import SessionStoreError
 
         principal = principal_for_chat_request(request)
         try:
             results = search_saved_messages(
-                q, owner=principal.owner_id, limit=limit,
+                q, owner=principal.owner_id, limit=limit, archived=archived,
                 local_single_user=principal.credential_kind == "single_user",
             )
         except SessionStoreError as exc:
@@ -5600,7 +5602,7 @@ def setup_chat_routes(
     @router.post("/api/search")
     def search_saved_messages_body(body: SavedMessageSearchRequest, request: Request, response: Response) -> dict:
         # Search is read-only; use a body so phrases aren't in URL access logs.
-        return _search_visible_messages(request, response, body.q, body.limit)
+        return _search_visible_messages(request, response, body.q, body.limit, archived=body.archived)
 
     @router.get("/api/search")
     def search_messages(

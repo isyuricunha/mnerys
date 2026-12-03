@@ -201,7 +201,7 @@ def _cmd_sessions_search(args: argparse.Namespace) -> int:
         raise UsageError("Search limit must be 1–50")
     _require_profile(args)
     with _client_for(args) as client:
-        result = client.search_sessions(query, limit=limit)
+        result = client.search_sessions(query, limit=limit, archived=args.archived)
     if args.json:
         print(json.dumps(result, ensure_ascii=True, indent=2))
         return 0
@@ -218,6 +218,8 @@ def _cmd_sessions_search(args: argparse.Namespace) -> int:
 def cmd_sessions(args: argparse.Namespace) -> int:
     if args.view == "search":
         return _cmd_sessions_search(args)
+    if args.archived:
+        raise UsageError("--archived is only for 'sessions search'")
     if (args.view not in {"list", "new", "archived"}) != (args.session_id is not None):
         raise UsageError("Only show, settings, edit, export, link, archive and restore take a conversation ID")
     if args.session_id and not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", args.session_id):

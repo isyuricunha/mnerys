@@ -467,7 +467,7 @@ def search_sessions(body: SavedMessageSearchRequest, request: Request, response:
 
     owner = _require_owner(request)
     try:
-        results = search_saved_messages(body.q, owner=owner, limit=body.limit)
+        results = search_saved_messages(body.q, owner=owner, limit=body.limit, archived=body.archived)
     except SessionStoreError as exc:
         raise HTTPException(exc.status_code, str(exc)) from None
     response.headers["Cache-Control"] = "private, no-store"

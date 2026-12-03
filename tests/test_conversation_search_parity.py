@@ -66,6 +66,13 @@ def test_installed_cli_search_agrees_with_the_signed_in_web_search(live_env, tmp
             assert set(entry) == {"session_id", "session_name", "message_id", "role", "content_snippet", "timestamp"}
             assert "terracotta" not in json.dumps(entry)
 
+        archived_web = web.post("/api/search", json={"q": "lavender", "archived": True})
+        assert archived_web.status_code == 200 and archived_web.json()["archived"] is True
+        archived_cli = json.loads(cli("sessions", "search", "lavender", "--archived", "--json"))
+        assert archived_cli == archived_web.json()
+        assert [hit["message_id"] for hit in archived_cli["results"]] == ["archived-garden"]
+        assert [item["id"] for item in json.loads(cli("sessions", "archived", "--json"))["sessions"]] == [archived]
+
         limited = json.loads(cli("sessions", "search", "lavender", "--limit", "1", "--json"))
         assert [entry["message_id"] for entry in limited["results"]] == ["visible-garden"]
         assert limited["partial"] is True
@@ -78,7 +85,9 @@ def test_installed_cli_search_agrees_with_the_signed_in_web_search(live_env, tmp
                 [node, "--test", str(Path(__file__).with_name("conversationSearchBrowser.test.mjs"))],
                 cwd=REPO, env={**os.environ, "MNERYS_SEARCH_TEST_ORIGIN": endpoint,
                                "MNERYS_SEARCH_TEST_ACCOUNT": json.dumps(account),
-                               "MNERYS_SEARCH_TEST_SESSION": sid},
+                               "MNERYS_SEARCH_TEST_SESSION": sid,
+                               "MNERYS_SEARCH_TEST_ARCHIVE": archived},
                 text=True, capture_output=True, timeout=45,
             )
             assert result.returncode == 0, result.stdout + result.stderr
+            assert [item["id"] for item in json.loads(cli("sessions", "archived", "--json"))["sessions"]] == [archived]

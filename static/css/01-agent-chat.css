@@ -7635,6 +7635,15 @@ pre { background: var(--code-bg, var(--hl-bg, #282c34)) !important; }
     .search-popup input#search-input::placeholder {
       color: color-mix(in srgb, var(--fg) 30%, transparent);
     }
+    .search-scope {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--fg);
+      padding: 8px 16px;
+      font-size: 13px;
+    }
+    .search-scope input { margin: 0; }
     .search-results {
       overflow-y: auto;
       flex: 1;

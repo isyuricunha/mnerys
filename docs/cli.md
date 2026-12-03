@@ -74,9 +74,13 @@ mnerys tui [--profile NAME]
 `mnerys sessions search "search phrase"` and the Web search palette use the
 same read-only search of visible text in your active saved conversations.
 Search returns a short snippet and its exact conversation ID, not neighboring
-messages, hidden context, media bytes, or archived chats. Use
-`mnerys sessions show ID` to read the selected conversation. No model call or
-new turn is created.
+messages, hidden context, or media bytes. To search archived conversations
+only, add `--archived` in the CLI or select **Archived conversations only**
+in the Web palette. Web opens those results as a read-only preview without
+restoring the conversation. A Gateway that cannot confirm the archive
+scope is refused, rather than silently searching active conversations.
+Use `mnerys sessions show ID` to read the selected conversation. No model
+call or new turn is created.
 
 Phrase length is limited to 160 printable characters and the result limit is
 50 (20 by default). Search matches literal text and uses a bounded candidate
