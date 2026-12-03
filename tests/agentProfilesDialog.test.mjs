@@ -127,8 +127,10 @@ for (const width of [1280, 360]) {
       await modal.getByText('Profile deleted.').waitFor();
       assert.equal((await page.request.get(origin + '/api/v1/agent-profiles/' + profileId)).status(), 404);
       await page.keyboard.press('Escape');
-      assert.equal(await modal.isVisible(), false);
-      assert.equal(await page.evaluate(() => document.activeElement.id), 'overflow-plus-btn');
+      await modal.waitFor({ state: 'hidden' });
+      // The native dialog queues its close event after hiding and restoring
+      // browser focus. Wait for the application's exact launcher focus.
+      await page.waitForFunction(() => document.activeElement.id === 'overflow-plus-btn');
       assert.deepEqual(errors, []);
     } finally {
       await browser.close();
