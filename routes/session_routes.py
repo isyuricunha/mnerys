@@ -11,6 +11,7 @@ import logging
 
 from core.session_manager import SessionManager
 from core.models import ChatMessage
+from src.private_profile_lineage import has_private_profile_lineage
 from src.request_models import SessionResponse
 from core.database import Session as DbSession, SessionLocal, Document, GalleryImage, utcnow_naive
 from src.auth_helpers import (
@@ -1317,6 +1318,8 @@ def setup_session_routes(
         _reject_compact_during_active_run(session_id)
 
         history = list(session.history or [])
+        if has_private_profile_lineage(history):
+            raise HTTPException(409, "Chats with private profile context cannot be sent to a summary model")
         if len(history) < 6:
             raise HTTPException(400, "Not enough messages to compact")
 

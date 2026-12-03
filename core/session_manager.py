@@ -336,9 +336,7 @@ class SessionManager:
             message: ChatMessage to add
         """
         session = self.get_session(session_id)
-        session.history.append(message)
-        session._history = session.history
-        session.message_count = len(session.history)
+        session._append_to_history(message)
 
         if self._persist_message(session_id, message) is False:
             session._discard_failed_message(message)

@@ -10,6 +10,8 @@ import json
 import logging
 from typing import Optional
 
+from src.private_profile_lineage import has_private_profile_lineage
+
 logger = logging.getLogger(__name__)
 
 SKILL_EXTRACT_PROMPT = (
@@ -153,6 +155,8 @@ async def maybe_extract_skill(
 
         # Get recent messages
         history = session.get_context_messages()
+        if has_private_profile_lineage(history) or has_private_profile_lineage(getattr(session, "history", None)):
+            return
         recent = history[-CONTEXT_WINDOW:] if len(history) > CONTEXT_WINDOW else history
         if not recent:
             logger.debug("[skill-extract] no recent messages, skipping")

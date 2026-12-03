@@ -846,8 +846,14 @@ bank is recalled locally for relevant, owner-admitted Web/Gateway chat
 when enabled. Per-session and request memory opt-outs still apply. Profiled
 turns do not recall account or legacy persona memory or send the response
 to automatic naming or extraction. Saved memories are not added by the
-assistant automatically. Cross-client parity, retention,
-background context isolation and Hindsight remain open. Private profiles do not replace
+assistant automatically. Newly saved profiled chats retain a lineage
+marker in their transcript: automation does not learn from later replies
+in that lineage, generate model-based titles, or send it to a utility
+model for summarization. Context trimming still works without a summary
+model; a fork that includes the marked history keeps this boundary.
+This cannot identify profile-derived text saved before the marker or
+manually copied into another chat. Cross-client parity, retention and
+Hindsight remain open. Private profiles do not replace
 legacy presets or create separate capabilities.
 
 - Store a persistent default agent/persona in user configuration rather

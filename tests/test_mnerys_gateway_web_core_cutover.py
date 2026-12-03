@@ -31,7 +31,7 @@ class WebRoutePorts(FakePorts):
 
     def append_user_message(
         self, session, _handler, preprocessed, *,
-        incognito, interaction_mode, auto_escalated,
+        incognito, interaction_mode, auto_escalated, profile_scoped=False,
     ):
         assert incognito is False
         self.operations.append(("save_user", interaction_mode))
@@ -40,7 +40,8 @@ class WebRoutePorts(FakePorts):
         })
         session.history.append(ChatMessage(
             "user", preprocessed.user_content,
-            metadata={"_db_id": f"cutover-user-{len(session.history) + 1}"},
+            metadata={"_db_id": f"cutover-user-{len(session.history) + 1}",
+                      **({"private_profile_lineage": True} if profile_scoped else {})},
         ))
 
     def append_private_message(self, session_id, role, content, metadata):
@@ -114,6 +115,7 @@ def cutover_fixture(monkeypatch, store=None):
 
     def cutover_session():
         def add_message(message):
+            session.history.append(message)
             session.messages.append({
                 "role": message.role, "content": message.content,
             })
@@ -357,6 +359,9 @@ async def test_profile_web_stream_shares_the_admitted_context_without_fallback(
     assert "PROFILE" not in frames + repr(session.history)
     assert writes == ["Fixture response."]
     assert bool(lookups) is (expected is None)
+    from src.private_profile_lineage import has_private_profile_lineage
+
+    assert has_private_profile_lineage(session.history) is bool(expected)
 
 
 @pytest.mark.asyncio

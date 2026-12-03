@@ -7,6 +7,8 @@ import logging
 from enum import Enum
 from hashlib import sha256
 
+from src.private_profile_lineage import PRIVATE_PROFILE_LINEAGE
+
 logger = logging.getLogger(__name__)
 
 
@@ -80,6 +82,7 @@ def sign_chat_session_grant(
 _SERVER_OWNED_METADATA_KEYS = (
     "tool_events",
     CHAT_SESSION_APPROVAL_CONTEXT_MARKER,
+    PRIVATE_PROFILE_LINEAGE,
 )
 
 

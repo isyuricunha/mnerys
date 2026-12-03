@@ -112,6 +112,7 @@ async def assemble_chat_context(
             incognito=False,
             interaction_mode=interaction_mode,
             auto_escalated=auto_escalated,
+            **({"profile_scoped": True} if profile_context is not None else {}),
         )
 
     # Emit events through a transport callback only after message persistence.

@@ -18,6 +18,7 @@ from src.context_compactor import maybe_compact, trim_for_context
 from src.model_context import estimate_tokens, get_context_length
 from src.auth_helpers import effective_user
 from src.gateway_agent_profile_context import AdmittedProfileContext
+from src.private_profile_lineage import PRIVATE_PROFILE_LINEAGE, has_private_profile_lineage
 from src.gateway_admission import AdmittedSession, AdmissionDenied
 from src.gateway_context_admission import owner_for_admitted_context
 from src.gateway_context_ports import ChatContextPorts
@@ -160,7 +161,7 @@ def _append_sft_trace_record(
     message_id: Any = None,
 ) -> None:
     """Append one training-ready trace record for synthetic SFT users."""
-    if not _sft_trace_capture_enabled(owner):
+    if not _sft_trace_capture_enabled(owner) or has_private_profile_lineage(getattr(sess, "history", None)):
         return
     try:
         from src.constants import DATA_DIR
@@ -467,6 +468,8 @@ def fallback_session_title(text: str, *, max_words: int = 6) -> str:
 
 async def auto_name_session(session_manager, sess):
     """Generate a short title for a session from its first user message."""
+    if has_private_profile_lineage(getattr(sess, "history", None)):
+        return
     try:
         from src.llm_core import llm_call_async
         from src.task_endpoint import resolve_task_endpoint
@@ -674,6 +677,7 @@ def add_user_message(
     incognito: bool = False,
     interaction_mode: str | None = None,
     auto_escalated: bool = False,
+    profile_scoped: bool = False,
 ):
     """Add user message to session history and update session name.
     Incognito messages must not mutate persistent session history, even in
@@ -687,8 +691,13 @@ def add_user_message(
         user_meta["interaction_mode"] = interaction_mode
     if auto_escalated:
         user_meta["auto_escalated"] = True
+    if profile_scoped:
+        user_meta[PRIVATE_PROFILE_LINEAGE] = True
     clean_content = strip_tui_local_context(preprocessed.user_content)
-    sess.add_message(ChatMessage("user", clean_content, metadata=user_meta or None))
+    saved = ChatMessage("user", clean_content, metadata=user_meta or None)
+    sess.add_message(saved)
+    if profile_scoped and not any(message is saved for message in reversed(sess.history)):
+        raise RuntimeError("Could not record the private-profile transcript before the model call")
     chat_handler.update_session_name_if_needed(sess, preprocessed.text_for_context)
 
 
@@ -931,12 +940,12 @@ class LegacyChatContextPorts:
 
     def append_user_message(
         self, session, chat_handler, preprocessed, *,
-        incognito, interaction_mode, auto_escalated,
+        incognito, interaction_mode, auto_escalated, profile_scoped=False,
     ):
         return add_user_message(
             session, chat_handler, preprocessed, incognito=incognito,
             interaction_mode=interaction_mode,
-            auto_escalated=auto_escalated,
+            auto_escalated=auto_escalated, profile_scoped=profile_scoped,
         )
 
     def append_private_message(self, session_id, role, content, metadata):
@@ -1581,6 +1590,9 @@ def run_post_response_tasks(
     turn's request too.
     """
     _extraction_jobs: list = []
+    # Also checked inside the scheduled consumers, after any async wait.
+    if has_private_profile_lineage(getattr(sess, "history", None)):
+        allow_background_extraction = allow_model_autoname = False
 
     # Memory extraction — only every 4th message pair to avoid excess LLM calls
     _msg_count = len(sess.history) if hasattr(sess, 'history') else 0

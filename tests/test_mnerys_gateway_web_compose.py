@@ -27,7 +27,7 @@ class WebComposePorts(FakePorts):
 
     def append_user_message(
         self, session, _handler, preprocessed, *,
-        incognito, interaction_mode, auto_escalated,
+        incognito, interaction_mode, auto_escalated, profile_scoped=False,
     ):
         assert incognito is False
         self.operations.append(("save_user", interaction_mode))

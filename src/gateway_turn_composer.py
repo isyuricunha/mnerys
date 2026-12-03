@@ -762,6 +762,7 @@ async def stream_composed_text_turn(
             ports.append_user_message(
                 session, chat_handler, safe_user,
                 incognito=False, interaction_mode="chat", auto_escalated=False,
+                **({"profile_scoped": True} if settings.profile_context is not None else {}),
             )
             on_confirmed_user_append()
 

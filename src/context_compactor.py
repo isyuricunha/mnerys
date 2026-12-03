@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 from src.model_context import estimate_text_tokens, get_context_length, estimate_tokens
 from src.llm_core import llm_call_async
 from src.endpoint_resolver import resolve_endpoint
+from src.private_profile_lineage import has_private_profile_lineage
 from src.utility_effort import effort_for_call
 from src.settings import get_setting
 from core.models import ChatMessage
@@ -504,12 +505,10 @@ async def maybe_compact(
         f"Context at {pct:.1f}% ({used}/{context_length} tokens, threshold={threshold}%) — compacting"
     )
 
-    if deterministic:
-        # Unattended workers must not compete with policy generation for the
-        # same saturated endpoint just to summarize their own transcript. Trim
-        # to 75% so the next tool round has useful headroom. This path is not
-        # persisted into interactive history and preserves the active request
-        # through trim_for_context's protected-tail rules.
+    if deterministic or has_private_profile_lineage(messages):
+        # Unattended runs avoid contending for a second model call. Profile
+        # lineage cannot be sent to a summary model. Both use non-persisting
+        # trimming with the same protected-tail rules and tool headroom.
         reserve_tokens = max(512, int(context_length * 0.25))
         compacted = trim_for_context(
             messages,

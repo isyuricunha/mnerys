@@ -23,6 +23,7 @@ def _strip_list_prefix(text: str) -> str:
 
 from services.memory import MemoryManager, MemoryStoreUnreadable
 from core.session_manager import SessionManager
+from src.private_profile_lineage import has_private_profile_lineage
 from src.request_models import MemoryAddRequest
 from core.database import SessionLocal
 from src.llm_core import llm_call_async
@@ -244,6 +245,8 @@ def setup_memory_routes(memory_manager: MemoryManager, session_manager: SessionM
         except KeyError:
             raise HTTPException(404, "Session not found")
         _assert_session_owner(sess, _owner(request))
+        if has_private_profile_lineage(sess.history):
+            raise HTTPException(409, "Use the private profile editor to manage memories for this chat")
 
         system_msg = {
             "role": "system",

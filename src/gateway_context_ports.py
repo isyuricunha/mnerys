@@ -38,6 +38,7 @@ class ChatContextPorts(Protocol):
         incognito: bool,
         interaction_mode: str | None,
         auto_escalated: bool,
+        profile_scoped: bool = False,
     ) -> None: ...
 
     def append_private_message(
