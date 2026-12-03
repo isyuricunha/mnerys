@@ -135,6 +135,22 @@ def _scheduled_receipt_id(task_id: str, due_at: datetime) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"mnerys:scheduled-occurrence:{task_id}:{instant}Z"))
 
 
+# Only execution inputs: display names, counters and last_run are not a new
+# authorization. Keep private values in memory; never put this tuple in a
+# receipt, diagnostic or log message.
+_TASK_DEFINITION_FIELDS = (
+    "owner", "created_at", "task_type", "action", "prompt", "request_authority_json",
+    "schedule", "scheduled_time", "scheduled_day", "scheduled_date", "cron_expression",
+    "trigger_type", "trigger_event", "trigger_count", "output_target", "session_id",
+    "model", "endpoint_url", "then_task_id", "webhook_token", "crew_member_id",
+    "character_id", "max_steps", "email_results", "notifications_enabled",
+)
+
+
+def _task_execution_definition(task) -> tuple:
+    return tuple(getattr(task, field) for field in _TASK_DEFINITION_FIELDS)
+
+
 def compute_next_run(schedule: str, scheduled_time: str,
                      scheduled_day: int = None,
                      scheduled_date: datetime = None,
@@ -936,13 +952,18 @@ class TaskScheduler:
         holder = uuid.uuid4().hex
         _q_db = SessionLocal()
         queued = False
+        definition = None
         try:
-            still_due = scheduled_for is None or _q_db.query(ScheduledTask.id).filter(
-                ScheduledTask.id == task_id, ScheduledTask.status == "active",
-                ScheduledTask.next_run == scheduled_for, ScheduledTask.next_run <= _utcnow(),
-                _background_owner_filter(ScheduledTask.owner),
-            ).first() is not None
-            if still_due:
+            query = _q_db.query(ScheduledTask).filter(ScheduledTask.id == task_id)
+            if scheduled_for is not None:
+                query = query.filter(
+                    ScheduledTask.status == "active",
+                    ScheduledTask.next_run == scheduled_for, ScheduledTask.next_run <= _utcnow(),
+                    _background_owner_filter(ScheduledTask.owner),
+                )
+            admitted_task = query.one_or_none()
+            if admitted_task is not None:
+                definition = _task_execution_definition(admitted_task)
                 _q_db.add(TaskRun(
                     id=run_id, task_id=task_id, started_at=_utcnow(), status="queued",
                     result="Queued — waiting for a free slot…",
@@ -989,7 +1010,7 @@ class TaskScheduler:
                     run_id,
                     release_executing=release_executing,
                     gate_foreground=not bypass_model_slot,
-                    scheduled_for=scheduled_for, lease_holder=holder,
+                    scheduled_for=scheduled_for, lease_holder=holder, expected_definition=definition,
                 )
                 return
 
@@ -999,7 +1020,7 @@ class TaskScheduler:
                     run_id,
                     release_executing=release_executing,
                     gate_foreground=True,
-                    scheduled_for=scheduled_for, lease_holder=holder,
+                    scheduled_for=scheduled_for, lease_holder=holder, expected_definition=definition,
                 )
         except asyncio.CancelledError:
             # If cancellation happens while queued behind the semaphore,
@@ -1060,6 +1081,7 @@ class TaskScheduler:
         gate_foreground: bool = True,
         scheduled_for: datetime | None = None,
         lease_holder: str | None = None,
+        expected_definition: tuple | None = None,
     ):
         from core.database import SessionLocal, ScheduledTask, TaskRun
 
@@ -1091,6 +1113,20 @@ class TaskScheduler:
                 TaskRun.result: message, TaskRun.error: message,
             }, synchronize_session=False)
 
+        def pause_original_occurrence(owner):
+            # Do not overwrite a replacement schedule or a new owner.
+            if scheduled_for is None:
+                return
+            db.query(ScheduledTask).filter(
+                ScheduledTask.id == task_id, ScheduledTask.owner == owner,
+                ScheduledTask.status == "active", ScheduledTask.next_run == scheduled_for,
+            ).update({ScheduledTask.status: "paused", ScheduledTask.next_run: None}, synchronize_session=False)
+
+        def stop_changed(owner, message="Task changed while queued"):
+            if stop_queued(message) == 1:
+                pause_original_occurrence(owner)
+            db.commit()
+
         try:
             if queued_run().first() is None:
                 return
@@ -1102,6 +1138,11 @@ class TaskScheduler:
             if scheduled_for is not None and task.next_run != scheduled_for:
                 stop_queued("Scheduled occurrence changed while queued")
                 db.commit()
+                return
+
+            definition = _task_execution_definition(task)
+            if expected_definition is not None and definition != expected_definition:
+                stop_changed(expected_definition[0])
                 return
 
             if (
@@ -1143,10 +1184,19 @@ class TaskScheduler:
                 from src.interactive_gate import wait_for_interactive_quiet
                 await wait_for_interactive_quiet(f"scheduled task {task_name}")
 
-            # Authorization can change while a task is waiting. Refresh the
-            # row, then check its current named owner against the committed
-            # registry; a paused task or one with a different owner is not the
-            # same queued dispatch. Private reminders have their own fence.
+            def refresh_pending_definition():
+                return db.query(ScheduledTask).filter(*task_fence).populate_existing().one_or_none()
+
+            # Re-read after waiting even when there is no external account
+            # registry. The model, destination and task inputs must still
+            # describe the accepted queued execution.
+            task = refresh_pending_definition()
+            if task is None or _task_execution_definition(task) != definition:
+                stop_changed(queued_scope[0])
+                return
+
+            # Authorization can also change while consulting the account
+            # registry. Recheck the saved definition before claiming.
             checker = getattr(self, "_owner_is_retired", None)
             if checker is not None:
                 def skip(message, *, pause=False):
@@ -1158,11 +1208,6 @@ class TaskScheduler:
                     db.commit()
 
                 initial_owner = queued_scope[0]
-                task = db.get(ScheduledTask, task_id, populate_existing=True)
-                if task is None or task.status != "active" or (task.owner, task.task_type, task.action) != queued_scope:
-                    skip("Task changed while queued")
-                    return
-
                 if initial_owner:
                     try:
                         retired = await asyncio.to_thread(checker, initial_owner)
@@ -1170,9 +1215,9 @@ class TaskScheduler:
                             raise ValueError("Invalid account retirement result")
                     except Exception:
                         retired = None
-                    task = db.get(ScheduledTask, task_id, populate_existing=True)
-                    if task is None or task.status != "active" or (task.owner, task.task_type, task.action) != queued_scope:
-                        skip("Task changed while queued")
+                    task = refresh_pending_definition()
+                    if task is None or _task_execution_definition(task) != definition:
+                        stop_changed(initial_owner)
                         return
                     if retired is not False:
                         skip("Task owner account was retired" if retired else "Could not verify task owner", pause=True)
@@ -1184,26 +1229,33 @@ class TaskScheduler:
             if lease_holder is not None and not task_run_leases.fence(db, run_id, lease_holder, statuses=("queued",)):
                 db.rollback()
                 return
-            current_task_exists = db.query(ScheduledTask.id).filter(*task_fence).exists()
+            # Match the version just checked, without exposing its private
+            # values as SQL parameters on the receipt write.
+            current_task_exists = db.query(ScheduledTask.id).filter(
+                *task_fence, ScheduledTask.updated_at == task.updated_at,
+            ).exists()
             claimed = queued_run().filter(current_task_exists).update({
                 TaskRun.status: "running", TaskRun.started_at: _utcnow(), TaskRun.result: "Starting…",
             }, synchronize_session=False)
             if claimed != 1:
-                stop_queued("Task changed before launch")
-                db.commit()
+                stop_changed(queued_scope[0], "Task changed before launch")
                 return
             db.commit()
             run = db.get(TaskRun, run_id, populate_existing=True)
             if run is None or run.task_id != task_id or run.status != "running" or not still_owned():
                 return
-            task = db.query(ScheduledTask).filter(*task_fence).populate_existing().one_or_none()
-            if task is None:
-                db.query(TaskRun).filter(
+            task = refresh_pending_definition()
+            if task is None or _task_execution_definition(task) != definition:
+                if not own_final_update():
+                    return
+                changed = db.query(TaskRun).filter(
                     TaskRun.id == run_id, TaskRun.task_id == task_id, TaskRun.status == "running",
                 ).update({
                     TaskRun.status: "skipped", TaskRun.finished_at: _utcnow(),
                     TaskRun.result: "Task changed before launch",
                 }, synchronize_session=False)
+                if changed == 1:
+                    pause_original_occurrence(queued_scope[0])
                 db.commit()
                 return
 

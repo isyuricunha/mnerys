@@ -231,3 +231,124 @@ def test_scheduled_occurrence_id_uses_the_exact_utc_instant():
     assert _scheduled_receipt_id("task", local) == _scheduled_receipt_id("task", utc)
     assert _scheduled_receipt_id("different-task", utc) != _scheduled_receipt_id("task", utc)
     assert _scheduled_receipt_id("task", utc + timedelta(microseconds=1)) != _scheduled_receipt_id("task", utc)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change_stage", ["semaphore", "quiet-gate", "counters-only"])
+async def test_scheduled_dispatch_rechecks_the_saved_workflow_definition(store, monkeypatch, change_stage):
+    from datetime import datetime, timedelta
+
+    now = datetime(2090, 12, 3, 12, 0)
+    occurrence = now - timedelta(minutes=1)
+    with store.begin() as db:
+        task = db.get(database.ScheduledTask, "selected")
+        task.trigger_type = "schedule"
+        task.schedule = "daily"
+        task.scheduled_time = "11:59"
+        task.next_run = occurrence
+        task.prompt = "Original fixture configuration"
+
+    def edit():
+        with store.begin() as db:
+            task = db.get(database.ScheduledTask, "selected")
+            if change_stage == "counters-only":
+                task.trigger_counter = 8
+                task.name = "Renamed fixture"
+            else:
+                task.prompt = "Updated fixture configuration"
+
+    async def quiet_gate(_reason):
+        if change_stage != "semaphore":
+            edit()
+
+    launched = []
+
+    async def simulated_action(task, run_id):
+        launched.append((task.prompt, run_id))
+        raise TaskNoop("Inert local fixture")
+
+    monkeypatch.setattr("src.task_scheduler._utcnow", lambda: now)
+    monkeypatch.setattr("src.interactive_gate.wait_for_interactive_quiet", quiet_gate)
+    scheduler = TaskScheduler(None)
+    monkeypatch.setattr(scheduler, "_execute_action", simulated_action)
+    monkeypatch.setattr(scheduler, "_task_needs_model_slot", lambda _task: True)
+    if change_stage == "semaphore":
+        await scheduler._run_semaphore.acquire()
+        pending = asyncio.create_task(scheduler._execute_task("selected", scheduled_for=occurrence))
+        try:
+            for _ in range(150):
+                if scheduler._run_handles:
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                pytest.fail("Timed out waiting for the persisted queued run")
+            edit()
+        finally:
+            scheduler._run_semaphore.release()
+            await pending
+    else:
+        await scheduler._execute_task("selected", scheduled_for=occurrence)
+
+    with store() as db:
+        run = db.query(database.TaskRun).one()
+        task = db.get(database.ScheduledTask, "selected")
+        if change_stage == "counters-only":
+            assert launched == [("Original fixture configuration", run.id)]
+            assert task.name == "Renamed fixture"
+            assert task.trigger_counter == 8
+        else:
+            assert launched == []
+            assert run.status == "skipped" and "changed" in run.result.lower()
+            assert task.prompt == "Updated fixture configuration"
+            assert task.status == "paused" and task.next_run is None
+
+
+@pytest.mark.asyncio
+async def test_scheduled_dispatch_rechecks_definition_after_claim_commit(store, monkeypatch):
+    from datetime import datetime, timedelta
+
+    now = datetime(2090, 12, 3, 12, 0)
+    occurrence = now - timedelta(minutes=1)
+    with store.begin() as db:
+        task = db.get(database.ScheduledTask, "selected")
+        task.trigger_type = "schedule"
+        task.schedule = "daily"
+        task.scheduled_time = "11:59"
+        task.next_run = occurrence
+        task.model = "original-fixture-model"
+
+    edited = False
+
+    def change_after_claim(_session):
+        nonlocal edited
+        if edited:
+            return
+        with store() as db:
+            if db.query(database.TaskRun.id).filter_by(status="running").first():
+                edited = True
+                db.get(database.ScheduledTask, "selected").model = "replacement-fixture-model"
+                db.commit()
+
+    async def quiet_gate(_reason):
+        pass
+
+    async def never_dispatch(*args, **kwargs):
+        pytest.fail("A changed model was accepted after the earlier definition was claimed")
+
+    monkeypatch.setattr("src.task_scheduler._utcnow", lambda: now)
+    monkeypatch.setattr("src.interactive_gate.wait_for_interactive_quiet", quiet_gate)
+    scheduler = TaskScheduler(None)
+    monkeypatch.setattr(scheduler, "_execute_action", never_dispatch)
+    event.listen(store, "after_commit", change_after_claim)
+    try:
+        await scheduler._execute_task("selected", scheduled_for=occurrence)
+    finally:
+        event.remove(store, "after_commit", change_after_claim)
+
+    assert edited
+    with store() as db:
+        run = db.query(database.TaskRun).one()
+        task = db.get(database.ScheduledTask, "selected")
+        assert run.status == "skipped" and "changed" in run.result.lower()
+        assert task.model == "replacement-fixture-model"
+        assert task.status == "paused" and task.next_run is None

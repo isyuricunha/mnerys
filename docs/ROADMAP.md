@@ -1068,8 +1068,12 @@ cannot start, and two waiters cannot claim the same receipt. Automatic
 pollers use the same durable receipt for a given task and exact saved UTC
 due instant. SQLite and PostgreSQL 17 tests hold the first run open while
 another poller tries to launch it, and verify that a rescheduled occurrence
-cannot start from an obsolete queue entry. Explicit manual executions are
-still distinct. A new scheduler process leaves another worker's live
+cannot start from an obsolete queue entry. Changing execution inputs after a
+run is queued, or before the claimed run is started, invalidates the old
+receipt without executing the new definition. If the same automatic
+occurrence is still due, it is paused for review; a replacement schedule is
+preserved. Name and bookkeeping edits do not invalidate the definition.
+Explicit manual executions are still distinct. A new scheduler process leaves another worker's live
 receipt alone. Each queued receipt and its expiring ownership are
 stored together; the worker renews that ownership using the database
 clock. An abandoned queued run never started and can be rescheduled.
