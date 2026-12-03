@@ -7,6 +7,8 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from test_mnerys_gateway_text_sqlite_integration import isolated_legacy_session_database
+
 
 def _setup_db(tmp_path, monkeypatch):
     import core.database as cd
@@ -41,6 +43,7 @@ def test_stop_task_cleans_up_queued_handle_and_run(tmp_path, monkeypatch):
         scheduler._executing_lock = asyncio.Lock()
         scheduler._run_semaphore = asyncio.Semaphore(1)
         scheduler._task_handles = {}
+        scheduler._run_handles = {}
         scheduler._concurrency_cap = 1
         scheduler._task_defer_counts = {}
         await scheduler._run_semaphore.acquire()
@@ -195,3 +198,71 @@ def test_running_task_cancel_keeps_event_loop_responsive_during_database_lock(tm
         task = db.get(ScheduledTask, 'running-task')
         assert task.status == 'active'
         assert task.next_run > datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def test_web_stop_confirms_only_the_exact_local_run(isolated_legacy_session_database, monkeypatch):
+    from fastapi import FastAPI
+    import httpx
+
+    from core import database
+    from core.database import ScheduledTask, TaskRun
+    from routes.task import task_routes
+    from src.gateway_workflow_views import GatewayWorkflowViews
+    from src.task_scheduler import TaskScheduler
+
+    _, _, engine, *_ = isolated_legacy_session_database
+    session_local = sessionmaker(bind=engine, autoflush=False)
+    monkeypatch.setattr(database, "SessionLocal", session_local)
+    monkeypatch.setattr(task_routes, "SessionLocal", session_local)
+    monkeypatch.setattr(task_routes, "get_current_user", lambda request: request.headers.get("X-Fixture-Owner"))
+    with session_local.begin() as db:
+        db.add(ScheduledTask(id="parallel-task", owner="alice", name="Fixture", task_type="llm", status="active"))
+
+    async def drive():
+        scheduler, standby = TaskScheduler(None), TaskScheduler(None)
+        entered = asyncio.Event()
+        hold = asyncio.Event()
+        run_ids = []
+
+        async def simulated_work(task_id, run_id, **options):
+            assert task_id == "parallel-task"
+            run_ids.append(run_id)
+            if len(run_ids) == 2:
+                entered.set()
+            await hold.wait()
+
+        monkeypatch.setattr(scheduler, "_execute_task_locked", simulated_work)
+        a = asyncio.create_task(scheduler._execute_task("parallel-task", bypass_model_slot=True, release_executing=False))
+        b = asyncio.create_task(scheduler._execute_task("parallel-task", bypass_model_slot=True, release_executing=False))
+        app = FastAPI()
+        app.include_router(task_routes.setup_task_routes(scheduler))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=3)
+            first, second = run_ids
+            assert not await standby.stop_task_run("parallel-task", first)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://mnerys.test") as client:
+                path = "/api/tasks/parallel-task/stop"
+                owner = {"X-Fixture-Owner": "alice"}
+                response = await client.post(path, params={"run_id": first}, headers={"X-Fixture-Owner": "bob"})
+                assert response.status_code == 403
+                response = await client.post(path, params={"run_id": first}, headers=owner)
+                assert response.status_code == 200
+                assert response.json() == {"ok": True, "task_id": "parallel-task", "run_id": first, "status": "aborted"}
+                assert a.done() and not b.done()
+                response = await client.post(path, params={"run_id": first}, headers=owner)
+                assert response.status_code == 409
+                assert not b.done()
+                history = GatewayWorkflowViews(session_local).runs("alice", "parallel-task", limit=10)
+                assert {r["id"]: r["status"] for r in history["runs"]} == {first: "aborted", second: "queued"}
+                assert (await client.post(path, params={"run_id": second}, headers=owner)).status_code == 200
+                assert b.done()
+        finally:
+            for task in (a, b):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(a, b, return_exceptions=True)
+
+    asyncio.run(drive())
+    with session_local() as db:
+        states = db.query(TaskRun.status, TaskRun.finished_at).all()
+        assert len(states) == 2 and all(status == "aborted" and finished for status, finished in states)

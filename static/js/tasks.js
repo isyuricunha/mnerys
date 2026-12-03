@@ -173,8 +173,9 @@ async function _runNow(id, force = false) {
   }
 }
 
-async function _stopTask(id) {
-  const res = await fetch(`${API_BASE}/api/tasks/${id}/stop`, {
+async function _stopTask(id, runId) {
+  if (!id || !runId) throw new Error('Task run unavailable');
+  const res = await fetch(`${API_BASE}/api/tasks/${encodeURIComponent(id)}/stop?run_id=${encodeURIComponent(runId)}`, {
     method: 'POST',
     credentials: 'same-origin',
   });
@@ -185,6 +186,10 @@ async function _stopTask(id) {
       if (data && data.detail) msg = data.detail;
     } catch (_) {}
     throw new Error(msg);
+  }
+  const result = await res.json();
+  if (result?.ok !== true || result.task_id !== id || result.run_id !== runId || result.status !== 'aborted') {
+    throw new Error('The server did not confirm stopping this run');
   }
 }
 
@@ -2149,6 +2154,7 @@ function _runToActivityEntry(r) {
     kind: r.task_type || 'llm',
     taskName: r.task_name || (r.task_type === 'action' ? (r.action || 'Action') : 'Task'),
     taskId: r.task_id,
+    runId: r.id,
     action: r.action || '',
     result: resultText,
     prompt: '',
@@ -2540,13 +2546,17 @@ function _wireActivityRows(list) {
       e.stopPropagation();
       const idx = parseInt(row.dataset.entryIdx, 10);
       const entry = _activityEntries[idx];
-      if (!entry?.taskId) return;
+      if (!entry?.taskId || !entry.runId) return;
+      const button = e.currentTarget;
+      button.disabled = true;
       try {
-        await _stopTask(entry.taskId);
-        uiModule.showToast('Task stopped');
+        await _stopTask(entry.taskId, entry.runId);
+        uiModule.showToast('Task run stopped');
         _renderActivityView();
       } catch (err) {
         uiModule.showError(err.message || 'Failed to stop task');
+      } finally {
+        button.disabled = false;
       }
     });
     row.querySelector('.task-log-run-again')?.addEventListener('click', (e) => {
@@ -2934,7 +2944,7 @@ function _renderActivityEntry(entry, opts = {}) {
     const stale = !isQueued && (Date.now() - startMs) > 30 * 60 * 1000;
     const label = isQueued ? 'Queued' : stale ? 'Still running' : 'Running';
     const elapsedInit = isQueued ? '' : `<span class="task-log-running-elapsed" data-since="${startMs}">${_fmtElapsed(Date.now() - startMs)}</span>`;
-    const stopBtn = entry.taskId ? `<button class="task-log-stop" type="button" title="Stop this task"><svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1"/></svg></button>` : '';
+    const stopBtn = entry.taskId && entry.runId ? `<button class="task-log-stop" type="button" title="Stop this run"><svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1"/></svg></button>` : '';
     rightHtml = `<span class="task-log-running-inline"><span class="task-log-running-label">${label}</span>${elapsedInit}<span data-spin-here="1"></span>${stopBtn}</span>`;
   } else {
     rightHtml = `<span class="task-log-time" title="${_escHtml(tsAbs)}">${_escHtml(tsLabel)}</span>`;

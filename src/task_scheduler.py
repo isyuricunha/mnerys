@@ -409,6 +409,7 @@ class TaskScheduler:
         self._run_semaphore = asyncio.Semaphore(1)
         self._concurrency_cap = 1
         self._task_handles = {}
+        self._run_handles: dict[tuple[str, str], asyncio.Task] = {}
 
     @contextlib.asynccontextmanager
     async def _executing_guard(self):
@@ -977,6 +978,9 @@ class TaskScheduler:
                 if renewed is False:
                     return
 
+        key = (task_id, run_id)
+        if current is not None:
+            self._run_handles[key] = current
         heartbeat = asyncio.create_task(keep_lease())
         try:
             if bypass_model_slot or not self._task_needs_model_slot(task_id):
@@ -1010,6 +1014,8 @@ class TaskScheduler:
                 )
             raise
         finally:
+            if self._run_handles.get(key) is current:
+                self._run_handles.pop(key, None)
             heartbeat.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await heartbeat
@@ -2594,6 +2600,34 @@ class TaskScheduler:
             self._executing.add(task_id)
         asyncio.create_task(self._execute_task(task_id))
         return True
+
+    async def stop_task_run(self, task_id: str, run_id: str) -> bool:
+        """Stop one exact local run and confirm its durable aborted receipt."""
+        handle = self._run_handles.get((task_id, run_id))
+        if handle is None or handle.done() or handle.get_loop() is not asyncio.get_running_loop():
+            return False
+        if not handle.cancelling():
+            handle.cancel()
+        # A wait timeout does not send a second cancellation to the worker.
+        done, _ = await asyncio.wait({handle}, timeout=5)
+        if not done:
+            return False
+
+        def aborted():
+            from sqlalchemy.exc import SQLAlchemyError
+            from core.database import SessionLocal, TaskRun
+
+            try:
+                with SessionLocal() as db:
+                    return db.query(TaskRun.id).filter(
+                        TaskRun.id == run_id, TaskRun.task_id == task_id,
+                        TaskRun.status == "aborted", TaskRun.finished_at.is_not(None),
+                    ).first() is not None
+            except SQLAlchemyError as exc:
+                logger.warning("Task stop could not be confirmed (%s)", type(exc).__name__)
+                return False
+
+        return await asyncio.to_thread(aborted)
 
     async def stop_task(self, task_id: str) -> bool:
         """Request cancellation of a running/queued task and mark its run aborted."""
