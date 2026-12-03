@@ -70,6 +70,25 @@ test('reopening AI settings reflects CLI reasoning and ambiguous writes are not 
     await expectSetting(page, '');
     await page.locator('#toast').getByText('Gateway did not confirm', { exact: false }).waitFor();
     assert.equal(await cli(), 'max');
+
+    // Simulate a close that finishes via animationend, then reopen before the
+    // old fallback deadline. It must not close the newly opened Settings.
+    await page.clock.install();
+    await page.evaluate(() => {
+      const modal = document.getElementById('settings-modal');
+      const content = modal.querySelector('.modal-content, .settings-modal-content');
+      window.settingsModule.close();
+      content.dispatchEvent(new AnimationEvent('animationend', { bubbles: true, animationName: 'modal-exit' }));
+      window.settingsModule.open('ai');
+    });
+    await page.clock.runFor(300);
+    assert.equal(await page.locator('#settings-modal').isVisible(), true);
+    await page.evaluate(() => {
+      window.settingsModule.close();
+      window.settingsModule.open('ai');
+    });
+    await page.clock.runFor(300);
+    assert.equal(await page.locator('#settings-modal').isVisible(), true);
   } finally {
     await browser.close();
   }

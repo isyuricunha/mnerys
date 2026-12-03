@@ -9,6 +9,7 @@ import { clearDockSide } from '../modalSnap.js';
 
 const _dragBound = new WeakSet();
 const _closeBound = new WeakSet();
+const _pendingClose = new WeakMap();
 let _promptLinkBound = false;
 
 export function bindSettingsDrag(modalEl) {
@@ -145,8 +146,18 @@ export function bindSettingsClose(modalEl, options = {}) {
   });
 }
 
+function cancelPendingClose(modalEl) {
+  const close = _pendingClose.get(modalEl);
+  if (!close) return;
+  _pendingClose.delete(modalEl);
+  if (close.timer !== undefined) clearTimeout(close.timer);
+  close.content.removeEventListener('animationend', close.onEnd);
+  close.content.classList.remove('modal-closing');
+}
+
 export function showSettingsModal(modalEl) {
   if (!modalEl) return;
+  cancelPendingClose(modalEl);
   if (modalEl.classList.contains('hidden')) {
     resetSettingsWindowPlacement(modalEl);
   }
@@ -154,23 +165,25 @@ export function showSettingsModal(modalEl) {
 }
 
 export function hideSettingsModal(modalEl) {
-  if (!modalEl) return;
-
+  if (!modalEl || modalEl.classList.contains('hidden') || _pendingClose.has(modalEl)) return;
   const content = modalEl.querySelector('.modal-content, .settings-modal-content');
-  if (content && !content.classList.contains('modal-closing')) {
-    content.classList.add('modal-closing');
-    content.addEventListener('animationend', () => {
-      modalEl.classList.add('hidden');
-      content.classList.remove('modal-closing');
-    }, { once: true });
-    setTimeout(() => {
-      if (!modalEl.classList.contains('hidden')) {
-        modalEl.classList.add('hidden');
-        content.classList.remove('modal-closing');
-      }
-    }, 250);
+  if (!content) {
+    modalEl.classList.add('hidden');
     return;
   }
 
-  modalEl.classList.add('hidden');
+  const close = { content, timer: undefined, onEnd: null };
+  const finish = () => {
+    if (_pendingClose.get(modalEl) !== close) return;
+    cancelPendingClose(modalEl);
+    modalEl.classList.add('hidden');
+  };
+  close.onEnd = event => {
+    if (event.target === content && event.animationName === 'modal-exit') finish();
+  };
+  _pendingClose.set(modalEl, close);
+  content.addEventListener('animationend', close.onEnd);
+  content.classList.add('modal-closing');
+  // Reduced-motion styles or an interrupted animation may have no end event.
+  close.timer = setTimeout(finish, 250);
 }
