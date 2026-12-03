@@ -780,8 +780,13 @@ isolation, model metadata/override behavior, reasoning and cache usage.
 
 **Local implementation verified; milestone still open.** The MCP catalog
 can refresh from a live stdio, SSE or Streamable HTTP connection without
-reconnecting. Prior projections stay detached and stale tool bindings cannot
-execute against the changed catalog. Skills now preserve origin, tie audit
+reconnecting. An isolated Web-route test uses the real admin guard with
+fixture credentials and a loopback Streamable HTTP server to add, refresh,
+disable, re-enable and remove a configuration. Changing the catalog does
+not reconnect the live transport. Disabled tools stay visible in the admin
+inventory but remain excluded from offered schemas. Prior projections stay
+detached and stale tool bindings cannot execute against the changed catalog.
+Skills now preserve origin, tie audit
 results to the tested revision, and support owner-only Markdown history and
 draft restore through the local API and Web panel. These checks do not
 establish hosted rollout, cross-client learning acceptance, or provider-side
