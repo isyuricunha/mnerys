@@ -89,24 +89,35 @@ def list_owner_sessions(owner: str) -> list[dict]:
         db.close()
 
 
-def session_history_page(session_id: str, *, limit: int, offset: int) -> dict:
+def session_history_page(
+    session_id: str, *, owner: str, incarnation: str | None, limit: int, offset: int,
+) -> dict:
     """One persisted, sanitized history page for an owner-checked session."""
     from routes.chat_helpers import strip_tui_local_context
     from routes.history.history_routes import _history_display_content
 
     db = _db()
     try:
-        total = (
-            db.query(DbChatMessage)
-            .filter(DbChatMessage.session_id == session_id)
-            .count()
+        parent = db.query(
+            DbSession.id, DbSession.name, DbSession.model, DbSession.mode, DbSession.cwd,
+            DbSession.yolo_enabled, DbSession.reasoning_effort, DbSession.revision,
+        ).filter(
+            DbSession.id == session_id, DbSession.owner == owner,
+            DbSession.incarnation_id == incarnation,
+        ).first()
+        if parent is None:
+            raise SessionStoreError("Session no longer exists", status_code=404)
+        from sqlalchemy import exists
+        current_parent = exists().where(
+            DbSession.id == DbChatMessage.session_id, DbSession.owner == owner,
+            DbSession.incarnation_id == incarnation,
         )
+        messages = db.query(DbChatMessage).filter(DbChatMessage.session_id == session_id, current_parent)
+        total = messages.count()
         page_limit = max(1, min(int(limit), 500))
         page_offset = max(0, min(int(offset), total))
         rows = (
-            db.query(DbChatMessage)
-            .filter(DbChatMessage.session_id == session_id)
-            .order_by(DbChatMessage.timestamp)
+            messages.order_by(DbChatMessage.timestamp, DbChatMessage.id)
             .offset(page_offset)
             .limit(page_limit)
             .all()
@@ -127,6 +138,12 @@ def session_history_page(session_id: str, *, limit: int, offset: int) -> dict:
                 "metadata": meta,
             })
         return {
+            "session": {
+                "id": parent.id, "name": parent.name, "model": parent.model,
+                "mode": parent.mode or "chat", "cwd": parent.cwd,
+                "yolo_enabled": bool(parent.yolo_enabled), "reasoning_effort": parent.reasoning_effort,
+                "revision": parent.revision,
+            },
             "history": history,
             "total": total,
             "offset": page_offset,
@@ -298,92 +315,94 @@ def update_owner_session(
     manager: Any, session: Any, owner: str, *, name: str | None = None,
     endpoint_id: str | None = None, model_hint: str | None = None,
     cwd: str | None = None, reasoning_effort: str | None = None,
+    expected_revision: int | None = None,
 ) -> Any:
-    """Apply owner-checked preference updates to one admitted session.
-
-    ``cwd`` (M5.3 increment 1): a non-empty value is validated server-side
-    and becomes the session's authoritative working directory; an empty
-    string clears the selection. Invalid selections are refused and the
-    previous directory is kept.
-
-    ``reasoning_effort`` (M5.4 increment 4): the owner's provider-independent
-    reasoning preference (off/low/medium/high/max or a token-budget number);
-    an empty string clears it. Translated per-model by the reasoning contract
-    at request time — never an authority change and never model-text driven.
-    """
+    """Validate the entire patch, then commit one revision-checked update."""
     from src.endpoint_resolver import build_chat_url, build_headers, normalize_base
+    from src.session_cwd import clearable_session_cwd
 
+    changes: dict[str, Any] = {}
     if name:
-        manager.update_session_name(session.id, name)
-    if model_hint or endpoint_id:
-        endpoint_row = resolve_endpoint_row(owner, endpoint_id)
-        endpoint_url = build_chat_url(normalize_base(endpoint_row.base_url or ""))
-        model = validated_session_model(endpoint_row, owner, model_hint)
-        session.model = model
-        session.endpoint_url = endpoint_url
-        session.endpoint_id = getattr(endpoint_row, "id", None)
-        session.headers = (
-            build_headers(endpoint_row.api_key, endpoint_row.base_url or "")
-            if endpoint_row.api_key else {}
-        )
-        if getattr(session, "thinking_mode", "").startswith("effort:"):
-            from src.model_reasoning_levels import supported_reasoning_levels
-
-            current_effort = session.thinking_mode[7:]
-            if current_effort not in supported_reasoning_levels(model, endpoint_url):
-                session.thinking_mode = "on" if supported_reasoning_levels(model, endpoint_url) else "off"
-                session.reasoning_effort = None
-        db = _db()
-        try:
-            db_session = db.query(DbSession).filter(DbSession.id == session.id).first()
-            if db_session is not None:
-                db_session.model = model
-                db_session.endpoint_url = endpoint_url
-                db_session.endpoint_id = session.endpoint_id
-                db_session.headers = session.headers or {}
-                db_session.thinking_mode = getattr(session, "thinking_mode", "off") or "off"
-                db_session.reasoning_effort = getattr(session, "reasoning_effort", None)
-                db_session.updated_at = utcnow_naive()
-                db.commit()
-        finally:
-            db.close()
+        changes["name"] = name
     if cwd is not None:
-        from src.session_cwd import clearable_session_cwd
-
-        clean_cwd, cwd_reason = clearable_session_cwd(cwd)
+        clean_cwd, reason = clearable_session_cwd(cwd)
         if cwd and clean_cwd is None:
-            raise SessionStoreError(
-                f"Invalid working directory: {cwd_reason}", status_code=400,
-            )
-        db = _db()
-        try:
-            db_session = db.query(DbSession).filter(DbSession.id == session.id).first()
-            if db_session is not None:
-                db_session.cwd = clean_cwd
-                db_session.updated_at = utcnow_naive()
-                db.commit()
-                session.cwd = clean_cwd
-        finally:
-            db.close()
+            raise SessionStoreError(f"Invalid working directory: {reason}")
+        changes["cwd"] = clean_cwd
     if reasoning_effort is not None:
-        clean_effort = str(reasoning_effort).strip().lower()
+        clean_effort = reasoning_effort.strip().lower()
         if clean_effort and not (
             clean_effort in {"off", "low", "medium", "high", "max"}
-            or clean_effort.isdigit()
+            or (clean_effort.isascii() and clean_effort.isdecimal())
         ):
-            raise SessionStoreError(
-                "reasoning_effort must be off, low, medium, high, max, or a "
-                "token-budget number",
-                status_code=400,
-            )
-        db = _db()
-        try:
-            db_session = db.query(DbSession).filter(DbSession.id == session.id).first()
-            if db_session is not None:
-                db_session.reasoning_effort = clean_effort or None
-                db_session.updated_at = utcnow_naive()
-                db.commit()
-                session.reasoning_effort = clean_effort or None
-        finally:
-            db.close()
+            raise SessionStoreError("reasoning_effort must be off, low, medium, high, max, or a token-budget number")
+        changes["reasoning_effort"] = clean_effort or None
+
+    session_id = session.id
+    if not owner or getattr(session, "owner", None) != owner:
+        raise SessionStoreError("Session no longer exists", status_code=404)
+    db = _db()
+    try:
+        snapshot = db.query(
+            DbSession.incarnation_id, DbSession.revision, DbSession.updated_at, DbSession.thinking_mode,
+        ).filter(DbSession.id == session_id, DbSession.owner == owner).first()
+    finally:
+        db.close()
+    if snapshot is None:
+        raise SessionStoreError("Session no longer exists", status_code=404)
+    incarnation, revision, updated_at, thinking_mode = snapshot
+    def changed() -> SessionStoreError:
+        return SessionStoreError("Session changed since it was loaded; reload and retry", status_code=409)
+    if getattr(session, "incarnation_id", None) != incarnation:
+        raise changed()
+    if expected_revision is not None and expected_revision != revision:
+        raise changed()
+
+    if model_hint or endpoint_id:
+        endpoint_row = resolve_endpoint_row(owner, endpoint_id)
+        url = build_chat_url(normalize_base(endpoint_row.base_url or ""))
+        model = validated_session_model(endpoint_row, owner, model_hint)
+        changes.update(
+            model=model, endpoint_url=url, endpoint_id=endpoint_row.id,
+            headers=build_headers(endpoint_row.api_key, endpoint_row.base_url or "") if endpoint_row.api_key else {},
+        )
+        if (thinking_mode or "").startswith("effort:"):
+            from src.model_reasoning_levels import supported_reasoning_levels
+
+            supported = supported_reasoning_levels(model, url)
+            if thinking_mode[7:] not in supported:
+                changes["thinking_mode"] = "on" if supported else "off"
+                changes.setdefault("reasoning_effort", None)
+
+    if not changes:
+        return session
+    values = {**changes, "updated_at": utcnow_naive()}
+    if type(revision) is int:
+        values["revision"] = revision + 1
+    db = _db()
+    try:
+        query = db.query(DbSession).filter(
+            DbSession.id == session_id, DbSession.owner == owner,
+            DbSession.incarnation_id == incarnation, DbSession.revision == revision,
+        )
+        if revision is None:
+            query = query.filter(DbSession.updated_at == updated_at)
+        if query.update(values, synchronize_session=False) != 1:
+            raise changed()
+        db.commit()
+    finally:
+        db.close()
+
+    cached = manager.sessions.get(session_id) if hasattr(manager, "sessions") else None
+    for target in (session,) if cached is session else (session, cached):
+        if (target is None or getattr(target, "owner", None) != owner
+                or getattr(target, "incarnation_id", None) != incarnation):
+            continue
+        new_revision = values.get("revision")
+        cached_revision = getattr(target, "revision", None)
+        if type(new_revision) is int and type(cached_revision) is int and cached_revision > new_revision:
+            continue
+        for field, value in changes.items():
+            setattr(target, field, value)
+        target.revision = new_revision
     return session

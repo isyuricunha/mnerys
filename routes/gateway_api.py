@@ -320,6 +320,7 @@ class SessionUpdateBody(BaseModel):
     # (off/low/medium/high/max or an explicit token-budget number); an empty
     # string clears it. Translated per-model at request time.
     reasoning_effort: Optional[str] = Field(default=None, max_length=32)
+    expected_revision: Optional[int] = Field(default=None, strict=True, ge=0)
 
 
 class YoloToggleBody(BaseModel):
@@ -376,26 +377,16 @@ async def session_detail(
     session_id: str, request: Request, limit: int = 200, offset: int = 0,
 ) -> dict:
     """Owner-scoped session metadata plus persisted, sanitized history."""
-    _admission, session = _admit(request, session_id)
-    from src.gateway_session_store import session_history_page
+    admission, session = _admit(request, session_id)
+    from src.gateway_session_store import SessionStoreError, session_history_page
 
-    page = session_history_page(session_id, limit=limit, offset=offset)
-    return {
-        "session": {
-            "id": session.id,
-            "name": getattr(session, "name", None),
-            "model": getattr(session, "model", None),
-            "mode": getattr(session, "mode", "chat"),
-            # M5.3 increment 1: the effective working directory (authoritative,
-            # persisted; the client's local state never overrides it).
-            "cwd": getattr(session, "cwd", None),
-            # M5.3 increment 4: the effective opt-in YOLO state.
-            "yolo_enabled": bool(getattr(session, "yolo_enabled", False)),
-            "reasoning_effort": getattr(session, "reasoning_effort", None),
-            "revision": getattr(session, "revision", None),
-        },
-        **page,
-    }
+    try:
+        return session_history_page(
+            session_id, owner=admission.principal.owner_id,
+            incarnation=getattr(session, "incarnation_id", None), limit=limit, offset=offset,
+        )
+    except SessionStoreError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
 @router.get("/sessions/{session_id}/limits")
@@ -480,7 +471,7 @@ async def update_session(
             endpoint_id=(body.endpoint_id or "").strip() or None,
             model_hint=(body.model or "").strip() or None,
             cwd=body.cwd,
-            reasoning_effort=body.reasoning_effort,
+            reasoning_effort=body.reasoning_effort, expected_revision=body.expected_revision,
         )
     except SessionStoreError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
@@ -490,6 +481,8 @@ async def update_session(
         "model": getattr(session, "model", None),
         "mode": getattr(session, "mode", "chat"),
         "cwd": getattr(session, "cwd", None),
+        "reasoning_effort": getattr(session, "reasoning_effort", None),
+        "revision": getattr(session, "revision", None),
     }
 
 

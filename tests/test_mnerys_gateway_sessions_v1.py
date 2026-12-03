@@ -73,13 +73,14 @@ class FakeManager:
                        cwd=None):
         from core.database import utcnow_naive
 
+        incarnation = uuid4().hex
         db = core_database.SessionLocal()
         try:
             db.add(DbSession(
                 id=session_id, name=name, endpoint_url=endpoint_url,
                 model=model, owner=owner, endpoint_id=endpoint_id,
                 headers=dict(headers or {}), cwd=cwd or None,
-                revision=0, incarnation_id=uuid4().hex,
+                revision=0, incarnation_id=incarnation,
                 created_at=utcnow_naive(), updated_at=utcnow_naive(),
             ))
             db.commit()
@@ -88,7 +89,7 @@ class FakeManager:
         session = SimpleNamespace(
             id=session_id, name=name, endpoint_url=endpoint_url, model=model,
             owner=owner, endpoint_id=endpoint_id, headers=dict(headers or {}),
-            incarnation_id=uuid4().hex, incognito=False,
+            incarnation_id=incarnation, revision=0, incognito=False,
             thinking_mode="off", cwd=cwd or None,
         )
         self.sessions[session_id] = session
@@ -521,3 +522,56 @@ def test_session_listing_prefers_the_database_and_merges_the_cache(
     assert "ghost-1" not in ids
     foreign = client.get("/api/v1/sessions").json()
     assert all(item["id"] != "foreign-1" for item in foreign["sessions"])
+
+
+def test_rejected_combined_settings_update_does_not_rename_session(v1_app, client):
+    engine = v1_app.state.test_engine
+    _seed_endpoint(engine, _endpoint_row())
+    _auth(client)
+    initial = client.post("/api/v1/sessions", json={"name": "before"}).json()
+    url = f"/api/v1/sessions/{initial['id']}"
+    rejected = client.patch(url, json={"name": "must-not-stick", "reasoning_effort": "invalid"})
+    assert rejected.status_code == 400
+    assert client.get(url).json()["session"]["name"] == "before"
+
+
+def test_combined_settings_commit_once_and_stale_client_reads_latest_revision(v1_app, client):
+    engine = v1_app.state.test_engine
+    _seed_endpoint(engine, _endpoint_row())
+    _auth(client)
+    initial = client.post("/api/v1/sessions", json={"name": "original"}).json()
+    url = f"/api/v1/sessions/{initial['id']}"
+    assert client.get(url).json()["session"]["revision"] == 0
+
+    updated = client.patch(url, json={"name": "new", "reasoning_effort": "high", "expected_revision": 0})
+    assert updated.status_code == 200 and updated.json()["revision"] == 1
+    assert updated.json()["reasoning_effort"] == "high"
+    stale = client.patch(url, json={"name": "not saved", "expected_revision": 0})
+    assert stale.status_code == 409
+
+    # A second process can update storage while this application's cache is old.
+    with engine.begin() as db:
+        db.execute(DbSession.__table__.update().where(DbSession.id == initial["id"]).values(
+            revision=2, name="from other client",
+        ))
+    detail = client.get(url).json()["session"]
+    assert (detail["revision"], detail["name"], detail["reasoning_effort"]) == (2, "from other client", "high")
+
+
+def test_two_clients_cannot_apply_settings_at_same_revision(v1_app, client):
+    from concurrent.futures import ThreadPoolExecutor
+
+    _seed_endpoint(v1_app.state.test_engine, _endpoint_row())
+    _auth(client)
+    session_id = client.post("/api/v1/sessions", json={"name": "original"}).json()["id"]
+    url = f"/api/v1/sessions/{session_id}"
+
+    def save(name):
+        return client.patch(url, json={"name": name, "expected_revision": 0})
+
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        responses = list(threads.map(save, ("client one", "client two")))
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    successful = next(response.json() for response in responses if response.status_code == 200)
+    current = client.get(url).json()["session"]
+    assert (current["name"], current["revision"]) == (successful["name"], 1)
