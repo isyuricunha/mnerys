@@ -57,6 +57,8 @@ def _session_gateway() -> tuple[AsyncGatewayClient, dict]:
             session_id = path.split("/")[-2]
             state["limits"].append(session_id)
             return _ok({
+                "session_id": session_id,
+                "model": {"s1": "m1", "s2": "vendor/big", "s3": "vendor/new"}.get(session_id),
                 "context_length": 32768 if session_id == "s2" else 8192,
                 "max_output_tokens": 4096,
                 "context_source": "provider",
