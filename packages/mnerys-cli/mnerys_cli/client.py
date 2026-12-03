@@ -797,6 +797,34 @@ class GatewayClient:
         response = self._request("PUT", "/api/v1/reasoning", json_body={"effort": effort})
         return self._require_reasoning_preference(response, requested=effort)
 
+    def provider_observations(self) -> dict:
+        """Read this account's recent observations, never a shared pool."""
+        response = self._request("GET", "/api/v1/provider-accounts")
+        try:
+            body = response.json()
+            if (response.status_code != 200 or not isinstance(body, dict)
+                    or body.get("scope") != "account_observations"):
+                raise ValueError
+            rows = body.get("accounts")
+            if not isinstance(rows, list) or len(rows) > 2048:
+                raise ValueError
+            result = []
+            for row in rows:
+                if not isinstance(row, dict):
+                    raise ValueError
+                identifier = row.get("account_fingerprint")
+                status = row.get("state")
+                cooldown = row.get("cooldown_seconds_remaining")
+                if (not isinstance(identifier, str) or not re.fullmatch(r"[0-9a-f]{8}", identifier)
+                        or status not in ("healthy", "degraded", "cooling_down", "unavailable", "disabled", "unknown")
+                        or type(cooldown) is not int or not 0 <= cooldown <= 86400):
+                    raise ValueError
+                result.append({"account_fingerprint": identifier, "state": status,
+                               "cooldown_seconds_remaining": cooldown})
+        except ValueError:
+            raise MnerysCliError("Gateway did not confirm private provider observations") from None
+        return {"scope": "account_observations", "accounts": result}
+
     def models(self) -> list[dict]:
         response = self._request("GET", "/api/v1/models")
         return (response.json() or {}).get("models", [])

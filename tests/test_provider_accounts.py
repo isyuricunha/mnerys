@@ -19,7 +19,6 @@ from src.provider_accounts import (
     AccountPool,
     ProviderErrorClass,
     account_fingerprint,
-    account_health_projection,
     account_key,
     account_ordered_candidates,
     bind_account_pool,
@@ -192,7 +191,7 @@ def test_projection_is_sanitized():
         "https://p.example/v1", {"Authorization": "Bearer super-secret-key"},
         classify_provider_error(429, "throttled", {}),
     )
-    text = str(account_health_projection())
+    text = str(_pool().projection())
     assert "super-secret-key" not in text
     assert account_fingerprint({"Authorization": "Bearer super-secret-key"}) in text
 
@@ -252,26 +251,56 @@ def test_chain_set_is_never_changed_by_ordering():
 
 # ── Gateway visibility ────────────────────────────────────────────────────
 
-def test_gateway_status_endpoint_is_owner_scoped_and_sanitized(tmp_path, monkeypatch):
+def test_gateway_status_endpoint_is_owner_scoped_and_sanitized(monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
     from routes import gateway_api
+    from src.gateway_admission import Principal
 
-    _pool().record_failure(
-        "https://p.example/v1", {"Authorization": "Bearer hidden-credential"},
-        classify_provider_error(429, "throttled", {}),
-    )
+    monkeypatch.setattr(pa.time, "time", lambda: 1000.0)
+    url = "https://provider.fixture.invalid/v1"
+    credential = {"Authorization": "Bearer synthetic-shared-registration"}
+    with pa.observe_provider_requests("alice", 10.0):
+        _pool().record_failure(url, credential, classify_provider_error(429, "throttled", {}))
+    with pa.observe_provider_requests("bob", 20.0):
+        _pool().record_success(url, credential)
+        _pool().record_success("https://another.fixture.invalid/api", {"Authorization": "Bearer fixture-bob-only"})
+    _pool().record_success("https://unattributed.fixture.invalid", {"Authorization": "Bearer fixture-no-owner"})
+
     app = FastAPI()
+    app.state.auth_manager = SimpleNamespace(users={
+        "alice": {"created": 10.0}, "bob": {"created": 20.0}, "carol": {"created": 30.0},
+    })
     app.include_router(gateway_api.router)
-    monkeypatch.setattr(gateway_api, "_require_owner", lambda request: OWNER, raising=False)
-    tc = TestClient(app)
-    response = tc.get("/api/v1/provider-accounts")
-    assert response.status_code == 200
-    body = response.text
-    assert "hidden-credential" not in body  # no credentials ever
-    accounts = response.json()["accounts"]
-    assert accounts and accounts[0]["state"] == "cooling_down"
+    monkeypatch.setattr(gateway_api, "principal_for_chat_request", lambda request: Principal(
+        request.headers.get("x-fixture-owner"), "bearer", frozenset({"chat"}),
+    ))
+    with TestClient(app) as client:
+        uri = "/api/v1/provider-accounts"
+        assert client.get(uri).status_code == 401
+        alice = client.get(uri, headers={"x-fixture-owner": "alice"})
+        bob = client.get(uri, headers={"x-fixture-owner": "bob"})
+        carol = client.get(uri, headers={"x-fixture-owner": "carol"})
+        assert alice.status_code == bob.status_code == carol.status_code == 200
+        a, b, c = (result.json()["accounts"] for result in (alice, bob, carol))
+        assert [row["state"] for row in a] == ["cooling_down"]
+        assert len(b) == 2 and all(row["state"] == "healthy" for row in b)
+        assert c == []
+        assert a[0]["account_fingerprint"] not in {row["account_fingerprint"] for row in b}
+        assert alice.headers["Cache-Control"] == "private, no-store"
+        assert all("Bearer" not in result.text and ".invalid" not in result.text for result in (alice, bob, carol))
+        # A new account with the same spelling does not inherit observations.
+        app.state.auth_manager.users["alice"] = {"created": 1100.0}
+        monkeypatch.setattr(pa.time, "time", lambda: 1200.0)
+        with pa.observe_provider_requests("alice", 10.0):
+            _pool().record_success(url, credential)  # An old request completed late.
+        assert client.get(uri, headers={"x-fixture-owner": "alice"}).json()["accounts"] == []
+        with pa.observe_provider_requests("alice", 1100.0):
+            _pool().record_failure(url, credential, classify_provider_error(401, "fixture", {}))
+        new = client.get(uri, headers={"x-fixture-owner": "alice"}).json()["accounts"]
+        assert len(new) == 1 and new[0]["state"] == "unavailable"
+        assert new[0]["account_fingerprint"] != a[0]["account_fingerprint"]
 
 
 def test_repeated_failures_cannot_bypass_or_shorten_active_cooldown(monkeypatch):

@@ -86,11 +86,11 @@ failures mark the account `unavailable` for selection; a later transient
 failure does not clear that state. `disabled` is a separate owner decision.
 These rules apply to the account pool; the separately configured fallback
 chain still preserves its candidate set and treats cooldowns as advisory.
-Every transition records the reason; the
-projection is sanitized (fingerprint-only identity, cooldown remainder,
-in-flight count, failure category, last Retry-After — never credentials or
-raw provider bodies). Passive signals only (real requests); no billable
-health probes.
+The authenticated projection records only observations made by that
+account lifetime, with opaque IDs, coarse status, cooldown remainder and
+allowlisted reasons. It does not copy shared routing state or include
+credentials, endpoints, or upstream response bodies. Passive signals only
+(real requests); inspecting health does not make a provider call.
 
 ## Side-effect safety (the critical boundary)
 
@@ -114,8 +114,10 @@ contract is preserved and verified:
 ## Gateway visibility
 
 `GET /api/v1/provider-accounts` — the sanitized health/cooldown projection
-(owner-scoped). The existing model-endpoints UI remains the account
-management surface (enable/disable/keys); no duplicate dashboard.
+(authenticated account lifetime only, with no shared-cache storage). The
+installed CLI reads the same endpoint via `mnerys models health --json`.
+The existing model-endpoints UI remains the management surface
+(enable/disable/keys); this diagnostic does not manage accounts.
 
 ## Test evidence (increment 2)
 
@@ -131,8 +133,8 @@ the provider detection/URL/tool-mode suites (216).
 
 ## Known limitations (documented)
 
-- The account fingerprint is per-process-memory state (health/cooldowns reset
-  on restart) — cooldowns are advisory and short by design; durable rotation
+- Routing health and private observations are process-local (restart resets
+  them; different workers may observe different requests) — cooldowns are advisory and short by design; durable rotation
   policy is a later increment.
 - Quota dimensions are per-account, not per-provider-dimension (headers/
   tokens/requests collapse into one cooldown) — provider-specific quota

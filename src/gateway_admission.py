@@ -21,6 +21,7 @@ class Principal:
     owner_id: Optional[str]
     credential_kind: CredentialKind
     scopes: FrozenSet[str] = frozenset()
+    account_epoch: float | None = None  # Verified server account creation, not a request field.
 
     @property
     def delegated(self) -> bool:

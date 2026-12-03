@@ -32,9 +32,15 @@ is honored immediately; a cooled account never fabricates quota.
 from __future__ import annotations
 
 import hashlib
+import hmac
+import secrets
 import json
+import math
 import re
+from collections import OrderedDict
 from collections.abc import Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import timezone
 import threading
 import time
@@ -58,6 +64,8 @@ ACCOUNT_FINGERPRINT_LEN = 8
 DEFAULT_TRANSIENT_COOLDOWN_SECONDS = 20.0
 DEFAULT_AUTH_FAILURE_COOLDOWN_SECONDS = 0.0  # auth failures disable; they do not cycle
 _DEFAULT_INFLIGHT_CAP = 4
+_MAX_OWNER_OBSERVATIONS = 2048
+_OWNER_OBSERVATION_TTL = 3600.0
 
 # Health states (documented, stable labels).
 HEALTHY = "healthy"
@@ -66,6 +74,16 @@ COOLING_DOWN = "cooling_down"
 UNAVAILABLE = "unavailable"
 DISABLED = "disabled"
 UNKNOWN = "unknown"
+
+_PUBLIC_FAILURE_CATEGORIES = frozenset({
+    "unknown", "quota_exhausted", "rate_limited", "auth_failed", "permission_failed",
+    "credential_invalid", "model_unavailable", "provider_overload", "server_error",
+})
+_PUBLIC_STATE_REASONS = {
+    HEALTHY: "request succeeded", DEGRADED: "recent request failure",
+    COOLING_DOWN: "backing off after a request failure", UNAVAILABLE: "provider rejected access",
+    DISABLED: "not eligible for use",
+}
 
 _STATE_RANK = {
     HEALTHY: 0,
@@ -136,12 +154,40 @@ class ProviderErrorClass:
     reason: str = ""
 
 
+_OwnerScope = tuple[str, float]
+_OBSERVATION_SCOPE: ContextVar[_OwnerScope | None] = ContextVar("provider_observation_scope", default=None)
+
+
+@contextmanager
+def observe_provider_requests(owner: str | None, epoch: float | None):
+    """Bind an already authenticated account lifetime, never a payload label."""
+    from src.owner_identity import RESERVED_AUTH_USERNAMES
+
+    scope = None
+    if (isinstance(owner, str) and owner and owner not in RESERVED_AUTH_USERNAMES
+            and type(epoch) in (int, float) and math.isfinite(epoch) and epoch > 0):
+        scope = (owner, float(epoch))
+    token = _OBSERVATION_SCOPE.set(scope)
+    try:
+        yield
+    finally:
+        _OBSERVATION_SCOPE.reset(token)
+
+
+@dataclass
+class _OwnerObservation:
+    state: AccountHealthState
+    last_seen: float
+
+
 class _AccountPool:
-    """Owner-scoped account health/cooldown registry + deterministic selection."""
+    """Internal account selection plus a separate, private observation cache."""
 
     def __init__(self):
         self._lock = threading.Lock()
         self._states: Dict[str, AccountHealthState] = {}
+        self._owner_observations: OrderedDict[tuple[_OwnerScope, str], _OwnerObservation] = OrderedDict()
+        self._observation_key = secrets.token_bytes(32)
 
     # ── state access ──
 
@@ -234,60 +280,113 @@ class _AccountPool:
 
     # ── result recording ──
 
+    def _observed_state(self, scope: _OwnerScope | None, key: str, now: float) -> AccountHealthState | None:
+        if scope is None:
+            return None
+        identity = (scope, key)
+        observed = self._owner_observations.pop(identity, None)
+        if observed is None or now - observed.last_seen >= _OWNER_OBSERVATION_TTL:
+            observed = _OwnerObservation(AccountHealthState(account=key), now)
+        observed.last_seen = now
+        self._owner_observations[identity] = observed
+        if len(self._owner_observations) > _MAX_OWNER_OBSERVATIONS:
+            self._owner_observations.popitem(last=False)
+        return observed.state
+
+    def _recording_states(self, scope: _OwnerScope | None, key: str, now: float):
+        shared = self._state_for(key)
+        private = self._observed_state(scope, key, now)
+        return (shared,) if private is None else (shared, private)
+
     def record_success(self, url: str, credentials: Any) -> None:
+        scope = _OBSERVATION_SCOPE.get()
         with self._lock:
-            state = self._state_for(account_key(url, credentials))
-            state.state = HEALTHY
-            state.last_success = time.time()
-            state.consecutive_transient_failures = 0
+            now = time.time()
+            for state in self._recording_states(scope, account_key(url, credentials), now):
+                state.state = HEALTHY
+                state.last_success = now
+                state.consecutive_transient_failures = 0
+                state.cooldown_until = None
+                state.transition_reason = "request succeeded"
+
+    @staticmethod
+    def _record_failure(state: AccountHealthState, error: ProviderErrorClass, now: float) -> AccountHealthState:
+        if state.state in {UNAVAILABLE, DISABLED} and not error.account_disabling:
+            return state
+        state.last_failure_category = error.category
+        state.last_failure_at = now
+        state.last_retry_after = error.cooldown_seconds or None
+        if error.account_disabling:
+            state.state = UNAVAILABLE
             state.cooldown_until = None
-            state.transition_reason = "request succeeded"
+            state.transition_reason = error.reason or error.category
+            return state
+        state.consecutive_transient_failures += 1
+        cooldown = error.cooldown_seconds
+        if cooldown is None or cooldown <= 0:
+            cooldown = (
+                DEFAULT_TRANSIENT_COOLDOWN_SECONDS
+                * min(state.consecutive_transient_failures, 3)
+            )
+        # Concurrent failures may extend a wait, never shorten it. Health
+        # degrades after expiry; it must not make an account eligible early.
+        state.cooldown_until = max(state.cooldown_until or now, now + cooldown)
+        state.state = COOLING_DOWN
+        state.transition_reason = error.reason or error.category
+        return state
 
     def record_failure(
         self, url: str, credentials: Any, error: ProviderErrorClass,
     ) -> AccountHealthState:
+        scope = _OBSERVATION_SCOPE.get()
         with self._lock:
-            state = self._state_for(account_key(url, credentials))
             now = time.time()
-            if state.state in {UNAVAILABLE, DISABLED} and not error.account_disabling:
-                return state
-            state.last_failure_category = error.category
-            state.last_failure_at = now
-            state.last_retry_after = error.cooldown_seconds or None
-            if error.account_disabling:
-                state.state = UNAVAILABLE
-                state.cooldown_until = None
-                state.transition_reason = error.reason or error.category
-                return state
-            state.consecutive_transient_failures += 1
-            cooldown = error.cooldown_seconds
-            if cooldown is None or cooldown <= 0:
-                cooldown = (
-                    DEFAULT_TRANSIENT_COOLDOWN_SECONDS
-                    * min(state.consecutive_transient_failures, 3)
-                )
-            # Concurrent failures may extend a wait, never shorten it. Health
-            # degrades after expiry; it must not make an account eligible early.
-            state.cooldown_until = max(state.cooldown_until or now, now + cooldown)
-            state.state = COOLING_DOWN
-            state.transition_reason = error.reason or error.category
-            return state
+            states = self._recording_states(scope, account_key(url, credentials), now)
+            for state in states:
+                self._record_failure(state, error, now)
+            return states[0]
 
     def begin_request(self, url: str, credentials: Any) -> None:
+        scope = _OBSERVATION_SCOPE.get()
         with self._lock:
-            self._state_for(account_key(url, credentials)).in_flight += 1
+            for state in self._recording_states(scope, account_key(url, credentials), time.time()):
+                state.in_flight += 1
 
     def end_request(self, url: str, credentials: Any) -> None:
+        scope = _OBSERVATION_SCOPE.get()
         with self._lock:
-            state = self._state_for(account_key(url, credentials))
-            state.in_flight = max(0, state.in_flight - 1)
+            for state in self._recording_states(scope, account_key(url, credentials), time.time()):
+                state.in_flight = max(0, state.in_flight - 1)
 
     def projection(self) -> List[dict]:
+        """Internal aggregate used in diagnostics/test fixtures, never a route."""
         with self._lock:
-            return [
-                self._state_for(key).public_projection()
-                for key in sorted(self._states)
-            ]
+            return [self._states[key].public_projection() for key in sorted(self._states)]
+
+    def owner_projection(self, owner: str, account_epoch: float) -> list[dict]:
+        with self._lock:
+            now = time.time()
+            rows = []
+            for (scope, key), item in list(self._owner_observations.items()):
+                if now - item.last_seen >= _OWNER_OBSERVATION_TTL:
+                    self._owner_observations.pop((scope, key), None)
+                    continue
+                if scope != (owner, account_epoch):
+                    continue
+                row = item.state.public_projection()
+                # Do not expose either upstream exception text or the
+                # shared account fingerprint, even for an allowed scope.
+                row["account_fingerprint"] = hmac.new(
+                    self._observation_key,
+                    json.dumps([owner, account_epoch, key]).encode("utf-8"), hashlib.sha256,
+                ).hexdigest()[:ACCOUNT_FINGERPRINT_LEN]
+                category = row["last_failure_category"]
+                row["last_failure_category"] = (
+                    category if isinstance(category, str) and category in _PUBLIC_FAILURE_CATEGORIES else None
+                )
+                row["transition_reason"] = _PUBLIC_STATE_REASONS.get(row["state"], "not yet confirmed")
+                rows.append(row)
+            return sorted(rows, key=lambda row: row["account_fingerprint"])
 
 
 # Public alias: the ONE selection contract for account pools.
@@ -311,8 +410,8 @@ def bind_account_pool(pool: _AccountPool):
     return lambda: globals().__setitem__("_pool", previous)
 
 
-def account_health_projection() -> List[dict]:
-    return account_pool().projection()
+def account_health_projection(owner: str, account_epoch: float) -> List[dict]:
+    return account_pool().owner_projection(owner, account_epoch)
 
 
 def account_candidate_order(candidates: List[Tuple[str, str, Any]]) -> List[int]:

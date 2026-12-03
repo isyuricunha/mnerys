@@ -145,6 +145,25 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 # discovery
 # ---------------------------------------------------------------------------
 
+def cmd_model_health(args: argparse.Namespace) -> int:
+    if args.endpoint_id is not None or args.image_capable:
+        raise UsageError("Endpoint and image capability filters apply only to 'models list'")
+    _require_profile(args)
+    with _client_for(args) as client:
+        result = client.provider_observations()
+    if args.json:
+        print(json.dumps(result, ensure_ascii=True, indent=2))
+        return 0
+    for row in result["accounts"]:
+        cooldown = row["cooldown_seconds_remaining"]
+        remaining = f" ({cooldown}s backoff remaining)" if cooldown else ""
+        print(f"{row['account_fingerprint']}  {row['state']}{remaining}")
+    if not result["accounts"]:
+        print("No recent provider observations for this account.")
+    print("Recent observations only. No provider probe or quota check was run.")
+    return 0
+
+
 def _discover(args: argparse.Namespace, kind: str) -> int:
     _require_profile(args)
     with _client_for(args) as client:

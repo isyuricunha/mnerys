@@ -127,10 +127,10 @@ def build_parser() -> argparse.ArgumentParser:
     agents.add_argument("--json", action="store_true")
 
     models = _common_parser(
-        subparsers, "models", "list available models",
+        subparsers, "models", "list models or read recent private provider observations",
     )
-    models.add_argument("action", nargs="?", choices=("list",),
-                        help=argparse.SUPPRESS)
+    models.add_argument("action", nargs="?", default="list", choices=("list", "health"),
+                        help="health reads recent private observations without probing")
     models.add_argument("--endpoint-id", help="only show models at the exact registered endpoint")
     models.add_argument(
         "--image-capable", action="store_true",
@@ -263,7 +263,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "agents":
             return commands._discover(args, "agents")
         if args.command == "models":
-            return commands._discover(args, "models")
+            return commands.cmd_model_health(args) if args.action == "health" else commands._discover(args, "models")
         if args.command == "reasoning":
             return commands.cmd_reasoning(args)
         if args.command == "approvals":

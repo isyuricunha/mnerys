@@ -693,7 +693,9 @@ cool independently; provider-aware error classification (429 quota-exhaustion
 vs throttling, Retry-After delta/HTTP-date bounded, 401/403 DISABLE the
 account instead of cycling credentials, 5xx/overload bounded cooldowns);
 health states (healthy/degraded/cooling/unavailable/disabled) with sanitized
-projections (`GET /api/v1/provider-accounts` — fingerprint-only); the
+projections (`GET /api/v1/provider-accounts` and `mnerys models health`
+share authenticated account-lifetime observations, with opaque IDs and no
+extra provider calls); the
 fallback chains re-order health-first with the primary never moved and the
 candidate set never changed; side-effect safety preserved (pre-content-only
 failover, durable tool receipts authoritative, bounded retries, immediate

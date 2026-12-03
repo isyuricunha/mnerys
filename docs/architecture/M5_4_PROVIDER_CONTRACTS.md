@@ -140,7 +140,13 @@ as unlimited, free or zero.
 
 These are verified local contracts, not proof of provider availability or
 billing. Cooldowns are advisory for configured fallback chains and
-in-memory health is not durable policy. Provider quotas and cache behavior
+in-memory health is not durable policy. The public account observations
+view is separate from the internal selection pool. Signed-in Web and
+installed CLI can read the same recent observations from the exact
+account lifetime bound at Gateway admission, with process-local opaque
+labels and no provider URLs, credentials, other owners' activity or raw
+failure bodies. Unattributed requests do not create public observations.
+This is not a quota check or a provider probe. Provider quotas and cache behavior
 still need evidence from actual supported accounts. The official login
 flow boundaries remain the same; no integration or authorization is
 inferred from having a subscription.

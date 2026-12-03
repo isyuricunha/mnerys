@@ -842,17 +842,21 @@ async def refresh_model_metadata(request: Request) -> dict:
 
 
 @router.get("/provider-accounts")
-async def provider_account_status(request: Request) -> dict:
-    """Sanitized account health/cooldown projection (M5.4 increment 2).
+async def provider_account_status(request: Request, response: Response) -> dict:
+    """Recent private observations from this owner's admitted requests.
 
-    Never credentials, never raw provider error bodies: fingerprint-only
-    account identities with health state, cooldown remainder, in-flight count,
-    failure category and Retry-After metadata.
+    No provider probes, subscription claims, or account-wide usage totals.
+    Do not publish the shared selection pool or another account's activity.
     """
+    from src.gateway_reminders import active_account_epoch
     from src.provider_accounts import account_health_projection
 
-    _require_owner(request)
-    return {"accounts": account_health_projection()}
+    owner = _require_owner(request)
+    users = getattr(getattr(request.app.state, "auth_manager", None), "users", None)
+    epoch = active_account_epoch(users, owner)
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"scope": "account_observations",
+            "accounts": account_health_projection(owner, epoch) if epoch is not None else []}
 
 
 @router.get("/approval-rules")
