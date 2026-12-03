@@ -411,9 +411,11 @@ def test_session_approvals_listing_and_records_gate(v1_app, client):
     _auth(client)
     session_id = client.post("/api/v1/sessions", json={"name": "approvals"}).json()["id"]
     with sessionmaker(bind=engine, expire_on_commit=False)() as db:
+        current = db.get(DbSession, session_id)
+        assert current and current.incarnation_id
         db.add(GatewayApproval(
             approval_id="a" * 43, owner=OWNER, session_id=session_id,
-            incarnation_id="epoch-a", turn_id="t1", tool_name="manage_notes",
+            incarnation_id=current.incarnation_id, turn_id="t1", tool_name="manage_notes",
             operation_digest="d" * 64, resource_identity=None,
             effective_authority=None, status="pending",
         ))
