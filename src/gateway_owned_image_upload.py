@@ -18,10 +18,11 @@ def import_image_mime(extension: str) -> str:
     return _FORMATS[extension][1]
 
 
-def normalize_imported_image(payload: bytes, extension: str) -> bytes:
+def normalize_imported_image(payload: bytes, extension: str, *, stored: bool = False) -> bytes:
     """Re-encode one bounded frame; never preserve embedded metadata."""
-    if not isinstance(payload, bytes) or not 0 < len(payload) <= MAX_IMPORTED_IMAGE_BYTES:
-        raise AdmissionDenied(422, "Image imports require 1–2097152 bytes")
+    limit = MAX_NORMALIZED_IMAGE_BYTES if stored else MAX_IMPORTED_IMAGE_BYTES
+    if not isinstance(payload, bytes) or not 0 < len(payload) <= limit:
+        raise AdmissionDenied(422, "Image exceeds the byte limit")
     format_name, _ = _FORMATS[extension]
     try:
         with Image.open(BytesIO(payload), formats=(format_name,)) as opened:

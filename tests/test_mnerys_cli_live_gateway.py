@@ -569,3 +569,18 @@ socket.getaddrinfo = checked_resolve
         with httpx.Client(base_url=endpoint, headers=browser_headers, trust_env=False, timeout=8) as browser:
             assert browser.post("/api/auth/login", json=account).status_code == 200
             assert json.loads(cli("onboarding", "--json")) == browser.get(checklist).json() == progress
+
+
+def test_installed_cli_sends_only_selected_image_after_model_preflight(live_env, tmp_path):
+    from PIL import Image
+
+    image = tmp_path / "private-filename.png"
+    with Image.new("RGB", (11, 8), (44, 55, 66)) as fixture:
+        fixture.save(image)
+    local_rejection = _cli(live_env, "chat", "Caption.", "--image", str(image), check=False)
+    assert local_rejection.returncode == 2 and "private-filename" not in local_rejection.stderr
+    unavailable = _cli(live_env, "chat", "Caption.", "--image", str(image), "--session", "session-1", check=False)
+    assert unavailable.returncode == 1 and "registered vision model" in unavailable.stderr
+    accepted = _cli(live_env, "chat", "Caption.", "--image", str(image), "--session", "image-session")
+    assert "Fixture image came through the CLI." in accepted.stdout
+    assert "private-filename" not in accepted.stdout + accepted.stderr

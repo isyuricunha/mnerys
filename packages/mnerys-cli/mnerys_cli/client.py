@@ -98,6 +98,7 @@ class GatewayClient:
     def create_turn(
         self, session_id: str, message: str, *, mode: str = "chat",
         idempotency_key: str | None = None, attachment_ids: tuple[str, ...] = (),
+        image_attachment_id: str | None = None,
     ) -> dict:
         body: dict[str, Any] = {
             "session_id": session_id, "message": message, "mode": mode,
@@ -106,6 +107,8 @@ class GatewayClient:
             body["idempotency_key"] = idempotency_key
         if attachment_ids:
             body["attachment_ids"] = list(attachment_ids)
+        if image_attachment_id is not None:
+            body["image_attachment_id"] = image_attachment_id
         response = self._request("POST", "/api/v1/turns", json_body=body)
         return response.json()
 
@@ -113,7 +116,28 @@ class GatewayClient:
         mime = {"txt": "text/plain", "md": "text/markdown"}.get(format)
         if not mime:
             raise MnerysCliError("Only plain text and Markdown can be attached")
-        response = self._request("POST", "/api/v1/attachments/text",
+        return self._upload_attachment("text", format, mime, body)
+
+    def require_image_input(self, session_id: str) -> None:
+        response = self._request("GET", "/api/v1/sessions/" + quote(session_id, safe="") + "/image-input")
+        try:
+            payload = response.json()
+            if (
+                response.status_code != 200 or not isinstance(payload, dict)
+                or payload.get("session_id") != session_id or payload.get("image_input") is not True
+            ):
+                raise ValueError
+        except ValueError:
+            raise MnerysCliError("Gateway did not confirm the session's image input") from None
+
+    def upload_image_attachment(self, format: str, body: bytes) -> str:
+        mime = {"png": "image/png", "jpg": "image/jpeg"}.get(format)
+        if not mime:
+            raise MnerysCliError("Only PNG and JPEG can be attached")
+        return self._upload_attachment("image", format, mime, body)
+
+    def _upload_attachment(self, kind: str, format: str, mime: str, body: bytes) -> str:
+        response = self._request("POST", "/api/v1/attachments/" + kind,
                                  params={"format": format}, content=body, content_type=mime)
         try:
             data = response.json()

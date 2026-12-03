@@ -11,6 +11,7 @@ import asyncio
 import os
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -33,7 +34,8 @@ from core.database import (
 )
 from routes import gateway_api
 from routes.gateway_api import router as gateway_router
-from src import llm_core
+from src import gateway_image_input, llm_core
+from src.upload_handler import UploadHandler
 from src.gateway_admission import Principal
 from src.gateway_reminders import GatewayReminders
 from src.gateway_turn_events import TurnEvent, TurnOutcome, TypedTurnDelivery
@@ -129,6 +131,12 @@ class FakeComposer:
         message = request.message
         stuck = message == "wait-turn"
         deltas = [{"text": "Olá, CLI!"}]
+        if request.sealed_image is not None:
+            parts = request.sealed_image.parts(
+                message, upload_handler=chat_handler.upload_handler, ports=ports,
+            )
+            assert parts[1]["image_url"]["url"].startswith("data:image/png;base64,")
+            deltas = [{"text": "Fixture image came through the CLI."}]
         if stuck:
             deltas = [{"text": "partial"}]
 
@@ -214,6 +222,22 @@ app.state.session_manager = FixtureManager(factory)
 app.state.gateway_turns = FakeComposer()
 app.state.turn_service = TurnService()
 app.state.chat_handler = SimpleNamespace()
+if prefs_path:
+    # Real image imports and registry checks, synthetic provider capability.
+    image_root = Path(prefs_path).parent / "image-fixture-state"
+    image_root.mkdir(exist_ok=True)
+    app.state.chat_handler.upload_handler = UploadHandler(str(image_root), str(image_root / "uploads"))
+    app.state.text_persistence = object()
+    with factory.begin() as db:
+        db.add(DbSession(
+            id="image-session", name="Image acceptance", owner="alice", model="vendor/m3-flash",
+            endpoint_id="ep-fixture", endpoint_url="http://127.0.0.1:9/v1/chat/completions",
+            incarnation_id="image-epoch", revision=0,
+        ))
+    gateway_image_input.has_cached_image_input = lambda model, url, owner: (
+        model == "vendor/m3-flash" and url == "http://127.0.0.1:9/v1/chat/completions" and owner == "alice"
+    )
+
 app.state.chat_processor = SimpleNamespace()
 app.state.chat_context_ports = SimpleNamespace()
 app.state.tool_approval_store = StubStore()

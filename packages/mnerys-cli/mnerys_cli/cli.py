@@ -88,6 +88,7 @@ def build_parser() -> argparse.ArgumentParser:
     chat.add_argument("--idempotency-key", default=None)
     chat.add_argument("--attach", action="append", default=[], metavar="PATH",
                       help="attach up to four UTF-8 .txt/.md files (32 KiB per file, chat only)")
+    chat.add_argument("--image", metavar="PATH", help="one PNG or JPEG (2 MiB) in a saved vision chat")
     chat.add_argument("--json", action="store_true", help="structured output")
 
     sessions = _common_parser(subparsers, "sessions", "view or edit saved conversations")

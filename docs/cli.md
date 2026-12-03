@@ -191,8 +191,23 @@ Use up to four distinct, regular UTF-8 `.txt` or `.md` files, at most
 32 KiB each. This is a read-only chat turn, not an agent tool or a
 filesystem grant. The selected file bytes go to your Gateway for the
 reply; local filenames are not sent. Web sees the saved message and
-an owner-scoped attachment reference. Images and other non-text
-formats are not supported by this CLI path.
+an owner-scoped attachment reference.
+
+For one image in a saved chat, use:
+
+```bash
+mnerys chat --session CONVERSATION_ID --image photo.jpg 'Describe this image'
+```
+
+PNG and JPEG are accepted (2 MiB input, one frame, up to 2048 × 2048).
+The Gateway checks the saved route before upload and requires cached
+metadata confirming image input and text output for the exact model.
+This path supports the Chat Completions and Messages adapters. It does
+not guess capability from a model name or send the image to a fallback
+model. Caption and image reference are saved in Web history, not the
+model-facing bytes. EXIF and similar metadata are removed. Images cannot
+be combined with text attachments, agent mode or private profile context.
+Other media formats and real provider validation remain outside this slice.
 
 ## Export a conversation
 

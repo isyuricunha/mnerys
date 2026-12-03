@@ -47,6 +47,7 @@ class TurnCreateBody(BaseModel):
     idempotency_key: Optional[str] = Field(default=None, max_length=128)
     profile_id: str | None = Field(default=None, pattern=PROFILE_ID_PATTERN)
     attachment_ids: list[str] = Field(default_factory=list, max_length=4)
+    image_attachment_id: str | None = Field(default=None, min_length=1, max_length=256)
 
 
 class ApprovalDecisionBody(BaseModel):
@@ -184,6 +185,18 @@ async def import_image_attachment(
     return {"attachment_id": attachment_id}
 
 
+def _enforce_gateway_turn_limits(request: Request, admission, session) -> None:
+    auth = getattr(request.app.state, "auth_manager", None)
+    if auth is None:
+        return
+    from routes.chat_helpers import enforce_owner_chat_limits
+
+    owner = admission.principal.owner_id
+    if not owner or owner not in auth.users:
+        raise HTTPException(403, "An active account is required to start a turn")
+    enforce_owner_chat_limits(auth, owner, session)
+
+
 @router.post("/turns", status_code=201)
 async def create_turn(body: TurnCreateBody, request: Request) -> dict:
     """Create one admitted turn with an idempotency key and start it detached.
@@ -195,14 +208,7 @@ async def create_turn(body: TurnCreateBody, request: Request) -> dict:
     if getattr(session, "incognito", False):
         raise HTTPException(status_code=403, detail="Incognito sessions are not gateway-turn eligible")
     try:
-        auth = getattr(request.app.state, "auth_manager", None)
-        if auth is not None:
-            from routes.chat_helpers import enforce_owner_chat_limits
-
-            owner = admission.principal.owner_id
-            if not owner or owner not in auth.users:
-                raise HTTPException(403, "An active account is required to start a turn")
-            await asyncio.to_thread(enforce_owner_chat_limits, auth, owner, session)
+        await asyncio.to_thread(_enforce_gateway_turn_limits, request, admission, session)
         from src.gateway_attachment_context import validate_text_attachment_ids
 
         attachments = validate_text_attachment_ids(tuple(body.attachment_ids))
@@ -210,12 +216,14 @@ async def create_turn(body: TurnCreateBody, request: Request) -> dict:
             raise AdmissionDenied(422, "Text attachments are available only in read-only chat mode")
         profile_context = load_admitted_profile_context(
             admission, session, body.session_id,
-            profile_id=body.profile_id, use_default="profile_id" not in body.model_fields_set,
+            profile_id=body.profile_id,
+            use_default="profile_id" not in body.model_fields_set and body.image_attachment_id is None,
         )
         return start_admitted_text_turn(
             request.app.state, admission, session, body.message,
             mode=body.mode, idempotency_key=body.idempotency_key, profile_context=profile_context,
             **({"attachment_ids": attachments} if attachments else {}),
+            **({"image_attachment_id": body.image_attachment_id} if body.image_attachment_id is not None else {}),
         )
     except AdmissionDenied as exc:
         raise HTTPException(status_code=int(exc.status_code or 403), detail=str(exc)) from exc
@@ -486,6 +494,24 @@ def export_gateway_session(session_id: str, request: Request, response: Response
         raise HTTPException(exc.status_code, str(exc)) from exc
     response.headers["Cache-Control"] = "private, no-store"
     return doc
+
+
+@router.get("/sessions/{session_id}/image-input")
+def check_session_image_input(session_id: str, request: Request, response: Response) -> dict:
+    from src.gateway_image_input import require_gateway_image_route
+
+    admission, session = _admit(request, session_id)
+    try:
+        if getattr(session, "incognito", False):
+            raise AdmissionDenied(403, "Images require a saved conversation")
+        if getattr(request.app.state, "text_persistence", None) is None:
+            raise AdmissionDenied(503, "Images require the trusted persisted chat writer")
+        _enforce_gateway_turn_limits(request, admission, session)
+        require_gateway_image_route(admission, session)
+    except AdmissionDenied as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"session_id": session_id, "image_input": True}
 
 
 @router.get("/sessions/{session_id}/settings")

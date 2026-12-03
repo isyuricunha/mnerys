@@ -16,6 +16,7 @@ The Web production tool cutover is not enabled.
 This is not a remote client entry point.
 """
 
+import asyncio
 from collections.abc import Mapping
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
@@ -48,6 +49,7 @@ from src.gateway_turn_capabilities import classify_admitted_turn_capabilities
 from src.gateway_tool_intent import select_admitted_tool_intent
 from src.gateway_routed_contract import resolve_admitted_routed_contract
 from src.gateway_agent_execution import stream_admitted_agent_turn
+from src.gateway_image_input import GatewayImageInput
 from src.gateway_attachment_context import (
     validate_text_attachment_ids, resolve_admitted_attachments,
 )
@@ -87,6 +89,8 @@ class TextTurnRequest:
     message: str
     # Untrusted ID selectors; resolved by the owner-scoped server upload port.
     attachment_ids: tuple[str, ...] = ()
+    # Adapter-issued after owner, format, and exact vision route checks.
+    sealed_image: GatewayImageInput | None = None
 
 
 @dataclass(frozen=True)
@@ -249,6 +253,7 @@ async def stream_composed_text_turn(
         raise AdmissionDenied(403, "Invalid server agent runtime")
     continuation = isinstance(request, ToolApprovalTurnRequest)
     attachment_ids = ()
+    image = None
     if continuation:
         if (
             type(request.approval_id) is not str or not request.approval_id
@@ -259,8 +264,21 @@ async def stream_composed_text_turn(
         raise AdmissionDenied(403, "Invalid direct text turn")
     else:
         attachment_ids = validate_text_attachment_ids(request.attachment_ids)
+        image = request.sealed_image
     if not isinstance(settings, TrustedTextTurnSettings):
         raise AdmissionDenied(403, "Invalid trusted turn settings")
+    if image is not None:
+        if (
+            not isinstance(image, GatewayImageInput) or persistence is None or attachment_ids
+            or settings.interaction_mode != "chat" or settings.allow_tool_preprocessing
+            or settings.offered_tools or settings.enable_web or settings.enable_rag or settings.enable_memory
+            or settings.profile_context is not None or settings.enable_model_fallback or settings.incognito
+            or settings.workspace is not None or settings.active_document_id is not None
+            or settings.active_email is not None or settings.preset_id is not None
+            or settings.search_context is not None
+        ):
+            raise AdmissionDenied(403, "Images require one direct, read-only vision route")
+        image.ensure_current_route(admission, session)
     if settings.profile_context is not None:
         if (
             not isinstance(settings.profile_context, AdmittedProfileContext)
@@ -718,7 +736,7 @@ async def stream_composed_text_turn(
         allow_tool_preprocessing=settings.allow_tool_preprocessing,
         # Validate uploaded text *after* asynchronous preprocessing and
         # before any irreversible user write; ordinary plain text is unchanged.
-        persist_user_message=persistence is not None and not attachment_ids and not continuation,
+        persist_user_message=persistence is not None and not attachment_ids and image is None and not continuation,
         interaction_mode=settings.interaction_mode if persistence is not None else None,
         require_text_user_content=persistence is not None,
         on_user_message_persisted=(
@@ -787,7 +805,27 @@ async def stream_composed_text_turn(
     # Restore only the sealed originating input for a non-persisted turn.
     # An already stored copy is not appended again. The control choice is
     # never user text and never enters authority construction.
-    if attachment_text is not None:
+    if image is not None:
+        if context.auto_opened_docs or context.uploaded_files:
+            raise AdmissionDenied(409, "Unexpected image context preparation")
+        # Do not send media, URLs or attachment identifiers through general
+        # preprocessing. Only the sealed upload is decoded for this turn.
+        image_parts = await asyncio.to_thread(
+            image.parts, message, upload_handler=upload_handler, ports=ports,
+        )
+        image.ensure_current_route(admission, session)
+        user_write_cursor = snapshot_session_receipts(session)
+        safe_user = replace(
+            context.preprocessed, enhanced_message=message, user_content=message,
+            text_for_context=message, attachment_meta=[image.history_reference()],
+        )
+        ports.append_user_message(
+            session, chat_handler, safe_user, incognito=False,
+            interaction_mode="chat", auto_escalated=False,
+        )
+        on_confirmed_user_append()
+        model_messages.append({"role": "user", "content": image_parts})
+    elif attachment_text is not None:
         # Content extracted from an upload is data, never the user's request.
         # The existing preface sees only the original request, not the file.
         model_messages.append(untrusted_context_message(
@@ -923,6 +961,8 @@ async def stream_composed_text_turn(
             raise AdmissionDenied(409, "Approval changed while preparing its continuation")
         yield _approval_decision_frame(resolution, native_tool_events)
 
+    if image is not None:
+        image.ensure_current_route(admission, session)
     async with aclosing(stream_admitted_agent_turn(
         admission, session, turns,
         context_owner=owner,

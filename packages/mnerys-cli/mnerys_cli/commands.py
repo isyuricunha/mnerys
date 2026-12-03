@@ -469,6 +469,20 @@ def cmd_limits(args: argparse.Namespace) -> int:
 # chat
 # ---------------------------------------------------------------------------
 
+def _read_selected_attachment(path: Path, limit: int, kind: str) -> bytes:
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise OSError
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+        flags |= getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path, flags), "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise OSError
+            return handle.read(limit + 1)
+    except (OSError, ValueError):
+        raise UsageError(f"Could not read a selected regular {kind} file") from None
+
+
 def _read_text_attachments(paths, mode: str) -> list[tuple[str, bytes]]:
     """Read only the explicitly selected files, without logging names or bytes."""
     if not paths:
@@ -481,17 +495,7 @@ def _read_text_attachments(paths, mode: str) -> list[tuple[str, bytes]]:
         suffix = path.suffix.lower()
         if suffix not in {".txt", ".md"}:
             raise UsageError("Attachments must be UTF-8 .txt or .md files")
-        try:
-            if not stat.S_ISREG(path.lstat().st_mode):
-                raise OSError
-            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-            flags |= getattr(os, "O_NONBLOCK", 0)
-            with os.fdopen(os.open(path, flags), "rb") as handle:
-                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                    raise OSError
-                body = handle.read(32769)
-        except (OSError, ValueError):
-            raise UsageError("Could not read a selected regular text file") from None
+        body = _read_selected_attachment(path, 32768, "text")
         if len(body) > 32768:
             raise UsageError("Each attachment must be at most 32 KiB")
         try:
@@ -509,7 +513,20 @@ def _read_text_attachments(paths, mode: str) -> list[tuple[str, bytes]]:
 def cmd_chat(args: argparse.Namespace) -> int:
     if not args.message:
         raise UsageError("chat requires a message (quote it) or --json input")
-    files = _read_text_attachments(getattr(args, "attach", []), args.mode)
+    paths, image_path = getattr(args, "attach", []), getattr(args, "image", None)
+    image = None
+    if image_path is not None:
+        if args.mode != "chat" or paths or not args.session:
+            raise UsageError("Use --image with one saved conversation (--session) in read-only chat")
+        path = Path(image_path)
+        suffix = path.suffix.lower()
+        if suffix not in {".png", ".jpg", ".jpeg"}:
+            raise UsageError("The image must be PNG or JPEG")
+        image_bytes = _read_selected_attachment(path, 2 * 1024 * 1024, "image")
+        if not 0 < len(image_bytes) <= 2 * 1024 * 1024:
+            raise UsageError("The image must be nonempty and at most 2 MiB")
+        image = ("png" if suffix == ".png" else "jpg", image_bytes)
+    files = _read_text_attachments(paths, args.mode)
     profiles = load_profiles()
     endpoint, token = resolve_endpoint(profiles, args.profile)
     client = GatewayClient(endpoint, token)
@@ -527,7 +544,11 @@ def cmd_chat(args: argparse.Namespace) -> int:
     turn_id: str | None = None
     session_id: str | None = None
     try:
-        if files and args.session:
+        image_id = None
+        if image is not None:
+            client.require_image_input(args.session)
+            image_id = client.upload_image_attachment(*image)
+        elif files and args.session:
             client.session_settings(args.session)
         attachment_ids = tuple(client.upload_text_attachment(suffix, body) for suffix, body in files)
         session_id = args.session or _pick_or_create_session(client, endpoint)
@@ -535,6 +556,7 @@ def cmd_chat(args: argparse.Namespace) -> int:
             session_id, args.message, mode=args.mode,
             idempotency_key=args.idempotency_key,
             **({"attachment_ids": attachment_ids} if attachment_ids else {}),
+            **({"image_attachment_id": image_id} if image_id is not None else {}),
         )
         turn_id = created["turn_id"]
         print(_terminal_text(f"Turn: {turn_id}"), file=sys.stderr)

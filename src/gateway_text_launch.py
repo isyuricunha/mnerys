@@ -89,6 +89,7 @@ def start_admitted_text_turn(
     replay_turn_id: str | None = None,
     project_new: Callable[[Any], None] | None = None,
     attachment_ids: tuple[str, ...] = (),
+    image_attachment_id: str | None = None,
 ) -> dict:
     """Reserve one canonical record, then start the existing typed composer.
 
@@ -139,6 +140,22 @@ def start_admitted_text_turn(
             upload_handler=getattr(services.chat_handler, "upload_handler", None), ports=ports,
         )
 
+    image = None
+    if image_attachment_id is not None:
+        from src.gateway_attachment_context import validate_text_attachment_ids
+        from src.gateway_image_input import prepare_gateway_image
+
+        if attachment_ids or mode != "chat" or profile_context is not None:
+            raise AdmissionDenied(422, "Use one image in a read-only chat without another attachment or private profile")
+        if getattr(services, "text_persistence", None) is None:
+            raise AdmissionDenied(503, "Images require the trusted persisted chat writer")
+        require_idle_transport_session(session_id)
+        validate_text_attachment_ids((image_attachment_id,))
+        image = prepare_gateway_image(
+            admission, session, image_attachment_id,
+            upload_handler=getattr(services.chat_handler, "upload_handler", None), ports=ports,
+        )
+
     if records is not None:
         try:
             records.open_turn(
@@ -155,7 +172,7 @@ def start_admitted_text_turn(
             return previous
 
     delivered = services.gateway_turns.open_composed_text_events(
-        admission, session, context_owner=owner, request=TextTurnRequest(message, attachment_ids=attachment_ids),
+        admission, session, context_owner=owner, request=TextTurnRequest(message, attachment_ids=attachment_ids, sealed_image=image),
         ports=ports, chat_handler=services.chat_handler, chat_processor=services.chat_processor,
         settings=TrustedTextTurnSettings(
             interaction_mode=mode, profile_context=profile_context, recall_profile_memory=True,
