@@ -462,6 +462,43 @@ def test_gateway_metadata_projection(tmp_path, monkeypatch, seeded_catalog):
     assert missing.status_code == 404
 
 
+def test_gateway_metadata_reads_catalog_without_context_discovery(monkeypatch, seeded_catalog):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from routes import gateway_api
+    from src import model_context
+
+    app = FastAPI()
+    app.include_router(gateway_api.router)
+    monkeypatch.setattr(gateway_api, "_require_owner", lambda request: OWNER)
+    discovery_calls = []
+
+    def unexpected_discovery(*args):
+        discovery_calls.append(args)
+        return None, False
+
+    monkeypatch.setattr(model_context, "get_context_length_known", unexpected_discovery)
+
+    with TestClient(app) as client:
+        unknown = client.get("/api/v1/models/metadata", params={
+            "model": "fixture-model-not-in-local-catalog", "provider": "openai",
+        })
+        assert unknown.status_code == 200
+        assert unknown.json()["fields"]["context"]["source"] == "unknown"
+        assert unknown.json()["fields"]["context"]["value"] is None
+        assert discovery_calls == []
+
+        catalog = client.get("/api/v1/models/metadata", params={"model": "gpt-5", "provider": "openai"})
+        assert catalog.status_code == 200
+        assert catalog.json()["fields"]["context"]["source"] == mm.MODELS_DEV_SOURCE
+        assert catalog.headers["Cache-Control"] == "private, no-store"
+
+        rejected = client.get("/api/v1/models/metadata", params={"model": "m" * 257})
+        assert rejected.status_code == 422
+        assert discovery_calls == []
+
+
 def test_cache_write_failure_keeps_last_known_good_catalog(seeded_catalog, monkeypatch):
     import httpx
     from core import atomic_io

@@ -108,7 +108,11 @@ dimension (never double-charged), never double-counts reasoning tokens, and
 returns UNKNOWN (never a misleading zero) for missing usage/prices.
 `GET /api/v1/models/metadata` (+ override list/set/remove + controlled
 refresh) exposes the sanitized owner-scoped projection with freshness
-provenance. Evidence: `tests/test_model_metadata_resolution.py` (18
+provenance. The GET is a private, uncached response over persisted overrides
+and local metadata snapshots. An optional endpoint string is only a catalog
+hint, not authorization to make a remote call. Missing facts stay unknown;
+explicit catalog refresh and registered session capabilities are separate.
+Evidence: `tests/test_model_metadata_resolution.py` (18
 deterministic tests) + the model (75) and provider (222) suites.
 
 

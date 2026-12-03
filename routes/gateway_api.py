@@ -758,8 +758,11 @@ async def set_yolo_mode(session_id: str, body: YoloToggleBody, request: Request)
 
 
 @router.get("/models/metadata")
-async def model_metadata_view(request: Request, model: str, endpoint: str = "") -> dict:
-    """Owner-scoped sanitized model-metadata projection (M5.4 increment 3)."""
+async def model_metadata_view(
+    request: Request, response: Response, model: str = Query(..., min_length=1, max_length=256),
+    endpoint: str = Query("", max_length=2048), provider: str | None = Query(None, max_length=64),
+) -> dict:
+    """Read private cached metadata without probing a provider."""
     owner = _require_owner(request)
     from src.model_metadata import models_dev_catalog, resolve_model_metadata
 
@@ -770,15 +773,17 @@ async def model_metadata_view(request: Request, model: str, endpoint: str = "") 
     # The provider identity for override matching: an explicit query param
     # wins, else the endpoint URL's protocol detection (never a guess from
     # the model name).
-    provider_hint = request.query_params.get("provider") or None
+    provider_hint = provider or None
     if not provider_hint and endpoint:
         from src.llm_core import _detect_provider
 
         provider_hint = _detect_provider(endpoint)
     metadata = resolve_model_metadata(
         provider_hint, model, endpoint or None, owner=owner, provider_reported=provider_reported,
+        allow_network=False,
     )
-    catalog_meta, freshness = models_dev_catalog()
+    _, freshness = models_dev_catalog()
+    response.headers["Cache-Control"] = "private, no-store"
     return {
         **metadata.to_dict(),
         "catalog_freshness": {
