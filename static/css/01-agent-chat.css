@@ -1997,6 +1997,13 @@ body.bg-pattern-ascii-fireflies {
       flex-direction:column;
       gap:2px;
     }
+    #welcome-screen .welcome-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 0 0.45rem;
+      width: min(19rem, 86vw);
+    }
     /* Incognito toggle — on welcome screen */
     .incognito-btn {
       pointer-events: auto;

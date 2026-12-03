@@ -218,3 +218,10 @@ async def test_async_model_limits_rejects_mismatched_or_untyped_route():
         data.update(revision=5, session_id="s2")
         with pytest.raises(MnerysCliError, match="exact conversation"):
             await client.model_limits("s1")
+
+
+@pytest.mark.parametrize("payload", [{}, {"models": None}, {"models": [{"id": " "}]}, {"models": ["legacy text"]}])
+async def test_async_model_discovery_does_not_report_an_invalid_catalog_as_empty(payload):
+    async with _client(lambda _request: _ok(payload)) as client:
+        with pytest.raises(MnerysCliError, match="valid model catalog"):
+            await client.models()

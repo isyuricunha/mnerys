@@ -990,7 +990,10 @@ does not accept a stale catalog or modify the existing credential after
 a failed current model-list probe. The UI distinguishes listing models
 from generating a reply. Gateway model discovery reads only enabled
 endpoints shared with or owned by the authenticated caller; it makes no
-provider requests. Gateway v1 stores authenticated checklist progress by
+provider requests. The Web checklist can explicitly list those same model
+and route IDs as the installed CLI. It separates unavailable results from
+an empty registration list and does not treat a listed route as proof of
+working inference. Gateway v1 stores authenticated checklist progress by
 account and exposes explicit resume, review, skip, restart and finish
 operations. Checklist completion records user review, not verified
 provider or permission readiness. The installed CLI and the optional

@@ -1018,17 +1018,19 @@
       <div class="welcome-name"><svg class="welcome-boat" viewBox="0 0 32 32" aria-hidden="true"><path d="M6 25.2 9.8 8.2 16 17.8 22.2 8.2 26 25.2" fill="none" stroke="currentColor" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Mnerys</div>
       <div class="welcome-sub" id="welcome-sub">Built to be yours.</div>
       <div class="welcome-tip" id="welcome-tip" role="note"></div>
-      <button type="button" class="incognito-btn" id="incognito-btn" title="Enable Nobody mode — no memory or skill injection, no history saved">
-        <svg class="eye-open" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>
-        </svg>
-        <svg class="eye-blinded" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none">
-          <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><line x1="8" y1="16" x2="16" y2="8"/><line x1="8" y1="8" x2="16" y2="16"/>
-        </svg>
-        <span class="incognito-label">Nobody</span>
-      </button>
+      <div class="welcome-actions">
+        <button type="button" class="incognito-btn" id="incognito-btn" title="Enable Nobody mode — no memory or skill injection, no history saved">
+          <svg class="eye-open" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>
+          </svg>
+          <svg class="eye-blinded" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none">
+            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><line x1="8" y1="16" x2="16" y2="8"/><line x1="8" y1="8" x2="16" y2="16"/>
+          </svg>
+          <span class="incognito-label">Nobody</span>
+        </button>
+        <button type="button" class="incognito-btn" id="welcome-onboarding-btn" data-open-onboarding aria-haspopup="dialog">Setup checklist</button>
+      </div>
       <div id="welcome-setup" style="display:none"></div>
-      <button type="button" class="incognito-btn" id="welcome-onboarding-btn" data-open-onboarding aria-haspopup="dialog">Setup checklist</button>
     </div>
     <script nonce="{{CSP_NONCE}}">
     (function(){
@@ -1361,6 +1363,13 @@
       <p id="onboarding-intro">Review at your pace. Progress follows your account on Web and CLI. This checklist does not change settings or test a model.</p>
       <p id="onboarding-status" role="status" aria-live="polite"></p>
       <ol id="onboarding-steps" aria-label="Setup steps"></ol>
+      <section id="onboarding-model-catalog" aria-labelledby="onboarding-model-title" hidden>
+        <h3 id="onboarding-model-title">Configured models</h3>
+        <p>Same registered routes as <code>mnerys models list</code>. Listing them does not contact a provider.</p>
+        <button id="onboarding-model-refresh" type="button">List configured models</button>
+        <p id="onboarding-model-status" role="status"></p>
+        <ul id="onboarding-model-list" aria-label="Registered models" hidden></ul>
+      </section>
       <div id="onboarding-review-fields" hidden>
         <label for="onboarding-step-choice">Step to review</label>
         <select id="onboarding-step-choice" aria-describedby="onboarding-next-step"></select>

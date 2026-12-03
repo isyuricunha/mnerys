@@ -58,8 +58,15 @@ def test_catalog_read_failure_is_not_reported_as_an_empty_verified_catalog(monke
     monkeypatch.setattr(gateway_api, "principal_for_chat_request", lambda _: Principal("alice", "browser"))
     with TestClient(app) as client:
         response = client.get("/api/v1/models")
-    assert response.status_code == 503
-    assert response.json() == {"detail": "Model discovery unavailable"}
+        assert response.status_code == 503
+        assert response.json() == {"detail": "Model discovery unavailable"}
+        app.state.model_discovery = lambda _owner: None
+        response = client.get("/api/v1/models")
+        assert response.status_code == 503
+        app.state.model_discovery = lambda _owner: []
+        response = client.get("/api/v1/models")
+        assert response.status_code == 200 and response.json() == {"models": []}
+        assert response.headers["Cache-Control"] == "private, no-store"
 
 
 def test_gateway_catalog_matches_pins_and_hides_without_contacting_provider(monkeypatch, tmp_path):

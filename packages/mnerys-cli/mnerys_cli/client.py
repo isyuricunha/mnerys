@@ -79,23 +79,13 @@ class GatewayClient:
     def verify_connection(self) -> int:
         """Check exact v1 discovery, not a health page or provider inference."""
         try:
-            response = self._request("GET", "/api/v1/models")
-            if response.status_code != 200:
-                raise ValueError("unexpected status")
-            payload = response.json()
-            models = payload.get("models") if isinstance(payload, dict) else None
-            if not isinstance(models, list) or any(
-                not isinstance(item, dict) or not isinstance(item.get("id"), str)
-                or not item["id"].strip() for item in models
-            ):
-                raise ValueError("unexpected model catalog")
+            return len(self.models())
         except AuthError:
             # Endpoint-controlled text is not appropriate for onboarding;
             # misconfigured proxies can echo request headers in error bodies.
             raise AuthError("Gateway rejected the supplied credential; profile unchanged") from None
-        except (MnerysCliError, ValueError):
+        except MnerysCliError:
             raise MnerysCliError("Could not verify the Gateway v1 connection; profile unchanged") from None
-        return len(models)
 
     def health(self) -> tuple[int, str]:
         """Plain health check; returns (status_code, body prefix)."""
@@ -840,9 +830,22 @@ class GatewayClient:
             raise MnerysCliError("Gateway did not confirm private provider observations") from None
         return {"scope": "account_observations", "accounts": result}
 
+    @staticmethod
+    def _require_model_catalog(response: httpx.Response) -> list[dict]:
+        try:
+            payload = response.json()
+            models = payload.get("models") if isinstance(payload, dict) else None
+            if response.status_code != 200 or not isinstance(models, list) or any(
+                not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                or not item["id"].strip() for item in models
+            ):
+                raise ValueError
+        except ValueError:
+            raise MnerysCliError("Gateway did not confirm a valid model catalog") from None
+        return models
+
     def models(self) -> list[dict]:
-        response = self._request("GET", "/api/v1/models")
-        return (response.json() or {}).get("models", [])
+        return self._require_model_catalog(self._request("GET", "/api/v1/models"))
 
     def agents(self) -> list[dict]:
         response = self._request("GET", "/api/v1/agents")

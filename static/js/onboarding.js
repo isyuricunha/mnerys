@@ -41,6 +41,9 @@ export function initOnboarding(apiBase) {
   const restart = byId('restart');
   const finish = byId('finish');
   const reload = byId('reload');
+  const catalog = byId('model-catalog'), modelRefresh = byId('model-refresh');
+  const modelStatus = byId('model-status'), modelList = byId('model-list');
+  let modelRequest = null;
   const confirmation = byId('restart-confirmation');
   const keep = byId('restart-keep'), confirm = byId('restart-confirm');
 
@@ -62,6 +65,8 @@ export function initOnboarding(apiBase) {
     const pending = !progress || loading, confirming = restartRevision !== null;
     fields.disabled = choice.disabled = pending || confirming;
     confirmation.hidden = !confirming;
+    catalog.hidden = !progress || confirming;
+    modelRefresh.disabled = pending || confirming;
     reload.hidden = pending ? loading : true;
     list.replaceChildren();
     reviewFields.hidden = true;
@@ -112,6 +117,58 @@ export function initOnboarding(apiBase) {
 
   const current = id => dialog.open && generation === id;
 
+  function resetModels() {
+    modelRequest?.abort();
+    modelRequest = null;
+    modelStatus.textContent = '';
+    modelList.replaceChildren();
+    modelList.hidden = true;
+    modelRefresh.removeAttribute('aria-disabled');
+  }
+
+  modelRefresh.addEventListener('click', async () => {
+    if (!dialog.open || !progress || loading || restartRevision !== null || modelRequest) return;
+    const id = generation;
+    resetModels();
+    const controller = new AbortController();
+    modelRequest = controller;
+    modelRefresh.setAttribute('aria-disabled', 'true');
+    modelStatus.textContent = 'Loading configured models…';
+    try {
+      const response = await fetch(apiBase + '/api/v1/models', {
+        credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
+      });
+      if (!response.ok) throw new Error();
+      const body = await response.json();
+      if (!current(id) || modelRequest !== controller) return;
+      if (!Array.isArray(body?.models) || body.models.some(row =>
+        !row || typeof row.id !== 'string' || !row.id.trim()
+      )) throw new Error();
+      const rows = document.createDocumentFragment();
+      for (const row of body.models) {
+        const option = document.createElement('li');
+        const model = document.createElement('code');
+        const route = document.createElement('code');
+        model.textContent = row.id;
+        route.textContent = typeof row.endpoint_id === 'string' && row.endpoint_id.trim()
+          ? row.endpoint_id : 'not reported';
+        option.append(model, ' · Route: ', route);
+        rows.append(option);
+      }
+      modelList.replaceChildren(rows);
+      modelList.hidden = body.models.length === 0;
+      modelStatus.textContent = body.models.length === 0 ? 'No configured models are visible to this account.'
+        : `${body.models.length} registered ${body.models.length === 1 ? 'model route' : 'model routes'}. Inference not tested.`;
+    } catch (_) {
+      if (current(id) && modelRequest === controller) modelStatus.textContent = 'Could not load configured models.';
+    } finally {
+      if (modelRequest === controller) {
+        modelRequest = null;
+        modelRefresh.removeAttribute('aria-disabled');
+      }
+    }
+  });
+
   function announce(note = '') {
     status.textContent = note + STATUSES[progress.status] +
       ' · ' + progress.reviewed.length + ' of ' + progress.steps.length + ' reviewed';
@@ -120,6 +177,7 @@ export function initOnboarding(apiBase) {
   async function load(note = '') {
     const id = generation;
     progress = restartRevision = null;
+    resetModels();
     loading = true;
     status.textContent = 'Loading your checklist…';
     render();
@@ -228,6 +286,7 @@ export function initOnboarding(apiBase) {
     if (dialog.open) return;
     ++generation;
     progress = restartRevision = null;
+    resetModels();
     loading = false;
     focusTarget?.focus();
     focusTarget = null;

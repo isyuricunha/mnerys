@@ -677,3 +677,17 @@ def test_cli_checklist_does_not_confirm_a_wrong_restart_receipt(revision, review
     }))) as client:
         with pytest.raises(MnerysCliError, match="checklist change"):
             client.update_onboarding("restart", 3)
+
+
+def test_models_command_does_not_report_an_invalid_catalog_as_empty(monkeypatch, capsys, tmp_path):
+    from mnerys_cli.cli import main
+
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token: GatewayClient(
+        endpoint, token, transport=_transport(lambda _request: _ok_json({})),
+    ))
+    assert main(["models", "list", "--json"]) != 0
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "valid model catalog" in output.err

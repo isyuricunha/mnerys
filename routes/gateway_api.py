@@ -1182,7 +1182,7 @@ def workflow_runs(
 
 
 @router.get("/models")
-async def discovery_models(request: Request) -> dict:
+async def discovery_models(request: Request, response: Response) -> dict:
     """Capability discovery: model ids and names, never credentials."""
     owner = _require_owner(request)
     registry = getattr(request.app.state, "model_discovery", None)
@@ -1193,7 +1193,10 @@ async def discovery_models(request: Request) -> dict:
     except Exception as exc:
         logger.warning("Gateway model discovery unavailable (%s)", type(exc).__name__)
         raise HTTPException(status_code=503, detail="Model discovery unavailable") from None
-    return {"models": items or []}
+    if not isinstance(items, list):
+        raise HTTPException(status_code=503, detail="Model discovery unavailable")
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"models": items}
 
 
 class TelegramPairingStart(BaseModel):

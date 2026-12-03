@@ -242,7 +242,7 @@ class AsyncGatewayClient:
 
     async def models(self) -> list[dict]:
         response = await self._request("GET", "/api/v1/models")
-        return (response.json() or {}).get("models", [])
+        return GatewayClient._require_model_catalog(response)
 
     async def agents(self) -> list[dict]:
         response = await self._request("GET", "/api/v1/agents")
