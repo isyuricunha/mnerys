@@ -915,6 +915,7 @@ class TaskScheduler:
             self._task_handles[task_id] = current
         run_id = str(uuid.uuid4())
         _q_db = SessionLocal()
+        queued = False
         try:
             run = TaskRun(
                 id=run_id,
@@ -925,10 +926,18 @@ class TaskScheduler:
             )
             _q_db.add(run)
             _q_db.commit()
+            queued = True
         except Exception:
             logger.exception(f"Failed to create queued run row for task {task_id}")
         finally:
             _q_db.close()
+        if not queued:
+            if self._task_handles.get(task_id) is current:
+                self._task_handles.pop(task_id, None)
+            if release_executing:
+                async with self._executing_guard():
+                    self._executing.discard(task_id)
+            return
 
         try:
             if bypass_model_slot or not self._task_needs_model_slot(task_id):
@@ -996,17 +1005,25 @@ class TaskScheduler:
         from core.database import SessionLocal, ScheduledTask, TaskRun
 
         db = SessionLocal()
+
+        def queued_run():
+            return db.query(TaskRun).filter(
+                TaskRun.id == run_id, TaskRun.task_id == task_id, TaskRun.status == "queued",
+            )
+
+        def stop_queued(message, status="skipped"):
+            return queued_run().update({
+                TaskRun.status: status, TaskRun.finished_at: _utcnow(),
+                TaskRun.result: message, TaskRun.error: message,
+            }, synchronize_session=False)
+
         try:
-            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
+            if queued_run().first() is None:
+                return
+            task = db.get(ScheduledTask, task_id)
             if not task or task.status != "active":
-                # Task was paused/deleted while queued — record that outcome
-                # so the run row doesn't sit as "queued" forever.
-                stale = db.query(TaskRun).filter(TaskRun.id == run_id).first()
-                if stale and stale.status == "queued":
-                    stale.status = "skipped"
-                    stale.finished_at = _utcnow()
-                    stale.error = f"Task no longer active (status={task.status if task else 'deleted'})"
-                    db.commit()
+                stop_queued("Task no longer active")
+                db.commit()
                 return
 
             if (
@@ -1014,12 +1031,9 @@ class TaskScheduler:
                 and not owner_has_admin_task_privileges(task.owner)
             ):
                 msg = f"Action '{task.action}' requires admin privileges"
-                blocked = db.query(TaskRun).filter(TaskRun.id == run_id).first()
-                if blocked:
-                    blocked.status = "error"
-                    blocked.result = msg
-                    blocked.error = msg
-                    blocked.finished_at = _utcnow()
+                if stop_queued(msg, status="error") != 1:
+                    db.rollback()
+                    return
                 task.status = "paused"
                 task.next_run = None
                 task.last_run = _utcnow()
@@ -1033,11 +1047,19 @@ class TaskScheduler:
 
             queued_scope = (task.owner, task.task_type, task.action)
             task_name = task.name
+            task_fence = (
+                ScheduledTask.id == task_id, ScheduledTask.status == "active",
+                ScheduledTask.owner == queued_scope[0], ScheduledTask.task_type == queued_scope[1],
+                ScheduledTask.action == queued_scope[2],
+            )
             if gate_foreground:
-                waiting = db.query(TaskRun).filter(TaskRun.id == run_id).first()
-                if waiting and waiting.status == "queued":
-                    waiting.result = "Queued — waiting for Odysseus to be idle…"
-                    db.commit()
+                waiting = queued_run().update(
+                    {TaskRun.result: "Queued — waiting for Odysseus to be idle…"},
+                    synchronize_session=False,
+                )
+                db.commit()
+                if waiting != 1:
+                    return
                 from src.interactive_gate import wait_for_interactive_quiet
                 await wait_for_interactive_quiet(f"scheduled task {task_name}")
 
@@ -1048,15 +1070,11 @@ class TaskScheduler:
             checker = getattr(self, "_owner_is_retired", None)
             if checker is not None:
                 def skip(message, *, pause=False):
-                    queued = db.get(TaskRun, run_id, populate_existing=True)
-                    if queued and queued.task_id == task_id and queued.status == "queued":
-                        queued.status = "skipped"
-                        queued.finished_at = _utcnow()
-                        queued.result = message
-                        queued.error = message
-                    if pause:
-                        task.status = "paused"
-                        task.next_run = None
+                    if stop_queued(message) == 1 and pause:
+                        db.query(ScheduledTask).filter(*task_fence).update(
+                            {ScheduledTask.status: "paused", ScheduledTask.next_run: None},
+                            synchronize_session=False,
+                        )
                     db.commit()
 
                 initial_owner = queued_scope[0]
@@ -1080,27 +1098,31 @@ class TaskScheduler:
                         skip("Task owner account was retired" if retired else "Could not verify task owner", pause=True)
                         return
 
-            # Flip the run from queued → running. Reset started_at to the
-            # actual execution start so queue wait time is visible from
-            # created_at vs started_at if we ever surface that.
-            run = db.query(TaskRun).filter(TaskRun.id == run_id).first()
-            if run:
-                run.status = "running"
-                run.started_at = _utcnow()
-                run.result = "Starting…"
+            # Claim precisely this queued row once. Never recreate a missing
+            # receipt or turn a cancelled or already running receipt into a
+            # fresh side effect. The task must still match the admitted scope.
+            current_task_exists = db.query(ScheduledTask.id).filter(*task_fence).exists()
+            claimed = queued_run().filter(current_task_exists).update({
+                TaskRun.status: "running", TaskRun.started_at: _utcnow(), TaskRun.result: "Starting…",
+            }, synchronize_session=False)
+            if claimed != 1:
+                stop_queued("Task changed before launch")
                 db.commit()
-            else:
-                # Defensive: row may have been wiped; recreate so the rest of
-                # the code can look it up by run_id without crashing.
-                run = TaskRun(
-                    id=run_id,
-                    task_id=task.id,
-                    started_at=_utcnow(),
-                    status="running",
-                    result="Starting…",
-                )
-                db.add(run)
+                return
+            db.commit()
+            run = db.get(TaskRun, run_id, populate_existing=True)
+            if run is None or run.task_id != task_id or run.status != "running":
+                return
+            task = db.query(ScheduledTask).filter(*task_fence).populate_existing().one_or_none()
+            if task is None:
+                db.query(TaskRun).filter(
+                    TaskRun.id == run_id, TaskRun.task_id == task_id, TaskRun.status == "running",
+                ).update({
+                    TaskRun.status: "skipped", TaskRun.finished_at: _utcnow(),
+                    TaskRun.result: "Task changed before launch",
+                }, synchronize_session=False)
                 db.commit()
+                return
 
             task_type = task.task_type or "llm"
 

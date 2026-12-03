@@ -1036,8 +1036,12 @@ for review instead of silently repeating potentially completed effects;
 a merely queued one remains eligible. The native scheduler also checks
 the current owner after waiting and before dispatch. A retired owner
 cannot start a queued workflow, and a changed task is not the same
-authorized dispatch. Skipped runs remain visible; this does not undo
-work that already started.
+authorized dispatch. The scheduler also claims the exact persisted
+queued receipt before launch: missing, cancelled or foreign-task receipts
+cannot start, and two waiters cannot claim the same receipt. This does
+not deduplicate different receipts for the same task across independent
+schedulers or undo effects that already started. Skipped runs remain
+visible in the workflow history.
 
 - Deliver shared workflow definitions, scheduled/conditional jobs,
   long-running resumable tasks, notifications, MCP-powered integrations
