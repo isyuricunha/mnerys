@@ -48,6 +48,13 @@ catalog; a generic success response is not enough. An empty catalog
 means no registered models are visible. A failed connection check
 does not print the server's raw error body or run inference.
 
+A local Linux AMD64 rehearsal installed the same source-built lightweight
+wheel in fresh CPython 3.12 and 3.13 environments. Both clients authenticated
+to the same native Gateway and read the exact conversation shown in its
+signed-in Web export; only one call reached the local fixture provider.
+This is remote-client evidence, not native server compatibility on these
+Python versions or a test of the Textual extra on them.
+
 ## Native server
 
 These commands are for a new local checkout on a POSIX host with Git,
