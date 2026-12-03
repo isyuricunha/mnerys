@@ -365,37 +365,17 @@ async def approval_decision(
 
 
 @router.get("/sessions")
-async def list_sessions(request: Request) -> dict:
-    """Owner-scoped session listing (metadata only).
+def list_sessions(request: Request, response: Response) -> dict:
+    """Read the account's visible, durable conversations; never return stale cache rows."""
+    from src.gateway_session_store import SessionStoreError, list_owner_sessions
 
-    The database is the complete, authoritative listing (the in-memory
-    manager cache is a bounded recent subset); cached-only manager fixtures
-    without a database keep their memory listing.
-    """
     owner = _require_owner(request)
-    manager = _session_manager(request)
-    if manager is None:
-        raise HTTPException(status_code=503, detail="Session manager unavailable")
-    items: dict[str, dict] = {}
     try:
-        from src.gateway_session_store import list_owner_sessions
-
-        for item in list_owner_sessions(owner):
-            items[item["id"]] = item
-    except Exception:
-        # The durable listing is preferred; the manager cache is still an
-        # owner-filtered fallback. Never hide that the listing is partial.
-        logger.warning("Gateway session listing fell back to the manager cache", exc_info=True)
-    for session in manager.sessions.values():
-        if getattr(session, "owner", None) != owner:
-            continue
-        items.setdefault(session.id, {
-            "id": session.id,
-            "name": getattr(session, "name", None),
-            "model": getattr(session, "model", None),
-            "mode": getattr(session, "mode", "chat"),
-        })
-    return {"sessions": list(items.values())}
+        items = list_owner_sessions(owner)
+    except SessionStoreError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"sessions": items}
 
 
 class SessionCreateBody(BaseModel):

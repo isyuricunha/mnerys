@@ -14,6 +14,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from core import database as core_database
@@ -501,36 +502,49 @@ def test_update_session_name_and_model_preference(v1_app, client, monkeypatch):
     assert client.patch("/api/v1/sessions/foreign-1", json={"name": "x"}).status_code == 404
 
 
-def test_session_listing_prefers_the_database_and_merges_the_cache(
-    v1_app, client,
-):
-    engine = v1_app.state.test_engine
-    _seed_endpoint(engine, _endpoint_row())
+def test_session_listing_only_returns_persisted_visible_owner_rows(v1_app, client):
+    _seed_endpoint(v1_app.state.test_engine, _endpoint_row())
     _auth(client)
     created_id = client.post("/api/v1/sessions", json={"name": "db row"}).json()["id"]
-    with sessionmaker(bind=engine, expire_on_commit=False)() as db:
-        db.add(DbSession(
-            id="old-1", name="Older conversation", endpoint_url="http://127.0.0.1:9/v1",
-            model="m1", owner=OWNER, revision=0, incarnation_id="epoch-o",
-        ))
-        db.add(DbSession(
-            id="ghost-1", name="Nobody", endpoint_url="http://127.0.0.1:9/v1",
-            model="m1", owner=OWNER, revision=0, incarnation_id="epoch-g",
-        ))
-        db.commit()
-    manager_session = SimpleNamespace(
-        id="cached-1", owner=OWNER, name="Cached", model="m1",
+    with core_database.SessionLocal.begin() as db:
+        for sid, name, owner, archived in (
+            ("old-1", "Older conversation", OWNER, False),
+            ("ghost-1", "Nobody", OWNER, False),
+            ("private-aux", "[Task] Skills Audit", OWNER, False),
+            ("archived-1", "Archived conversation", OWNER, True),
+            ("legacy-1", "Unclaimed legacy conversation", None, False),
+            ("foreign-1", "Someone else's conversation", OTHER, False),
+        ):
+            db.add(DbSession(id=sid, name=name, model="m1", owner=owner, archived=archived,
+                             endpoint_url="http://127.0.0.1:9/v1", incarnation_id=sid))
+    for sid in ("cache-only", "archived-1", "private-aux", "foreign-1"):
+        # A stale worker view cannot restore old visibility or ownership.
+        v1_app.state.session_manager.sessions[sid] = SimpleNamespace(
+            id=sid, owner=OWNER, name="Stale cache", model="m1",
+        )
+
+    response = client.get("/api/v1/sessions")
+    assert response.status_code == 200
+    assert {item["id"] for item in response.json()["sessions"]} == {created_id, "old-1"}
+    assert response.headers["Cache-Control"] == "private, no-store"
+
+
+def test_session_listing_unavailable_does_not_misreport_a_partial_or_empty_list(
+    v1_app, client, monkeypatch,
+):
+    _auth(client)
+    v1_app.state.session_manager.sessions["stale"] = SimpleNamespace(
+        id="stale", owner=OWNER, name="Stale private row", model="m1",
     )
-    v1_app.state.session_manager.sessions["cached-1"] = manager_session
-    listed = client.get("/api/v1/sessions").json()["sessions"]
-    ids = [item["id"] for item in listed]
-    assert created_id in ids
-    assert "old-1" in ids
-    assert "cached-1" in ids
-    # Hidden incognito-purge names stay invisible.
-    assert "ghost-1" not in ids
-    foreign = client.get("/api/v1/sessions").json()
-    assert all(item["id"] != "foreign-1" for item in foreign["sessions"])
+
+    def unavailable():
+        raise OperationalError("simulated unavailable storage", {}, OSError("fixture"))
+
+    monkeypatch.setattr(core_database, "SessionLocal", unavailable)
+    response = client.get("/api/v1/sessions")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "The saved conversation list is temporarily unavailable"}
+    assert "private row" not in response.text
 
 
 def test_rejected_combined_settings_update_does_not_rename_session(v1_app, client):

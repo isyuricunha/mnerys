@@ -87,6 +87,14 @@ def _seed(source):
         db.add(Session(id="conversation", owner="alice", incarnation_id="exact-epoch",
                        name="Restore fixture", endpoint_url="http://127.0.0.1:9/v1", model="vendor/fixture",
                        reasoning_effort="high", revision=7))
+        for sid, name, owner, archived in (
+            ("archived-chat", "Archived fixture", "alice", True),
+            ("internal-task", "[Task] Skills Audit", "alice", False),
+            ("legacy-chat", "Unclaimed fixture", None, False),
+            ("other-chat", "Other owner", "bob", False),
+        ):
+            db.add(Session(id=sid, name=name, owner=owner, archived=archived,
+                           incarnation_id=sid, endpoint_url="http://127.0.0.1:9/v1", model="vendor/fixture"))
         db.flush()
         db.add(ChatMessage(id="fixture-user-text", session_id="conversation", role="user",
                            content="Saved input.", meta_data='{"source":"restore-drill"}',
@@ -160,10 +168,15 @@ def test_pg17_custom_archive_restores_exact_gateway_results_without_repeating_re
 
         from core import database
         from src.gateway_session_export import read_session_export
+        from src.gateway_session_store import list_owner_sessions
 
         with monkeypatch.context() as patch:
             patch.setattr(database, "SessionLocal", restored)
             saved_export = read_session_export("conversation", owner="alice")
+            assert list_owner_sessions("alice") == [
+                {"id": "conversation", "name": "Restore fixture", "model": "vendor/fixture", "mode": "chat"},
+            ]
+            assert [row["id"] for row in list_owner_sessions("bob")] == ["other-chat"]
         assert saved_export["messages"] == [
             {"role": "user", "content": "Saved input."},
             {"role": "assistant", "content": "Saved Web answer."},

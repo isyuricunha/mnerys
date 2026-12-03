@@ -153,6 +153,9 @@ mnerys chat --session SESSION_ID 'Continue this conversation.'
 ```
 
 The list and history use the same account's persisted conversations.
+The list excludes archived, internal, and unclaimed legacy conversations.
+If saved storage is temporarily unavailable, the Gateway reports an
+error rather than falling back to an incomplete list.
 `new` starts an empty conversation without generating a reply or reusing
 another chat. It prints the exact conversation ID (also available with
 `--json`); use that ID to continue in the CLI, or open the new conversation

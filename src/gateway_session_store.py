@@ -10,6 +10,9 @@ endpoint URLs and API keys are never accepted on this surface.
 from collections.abc import Iterable
 from typing import Any
 
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+
 from src.saved_history_visibility import displayable_history_metadata
 
 from core import database as core_database
@@ -55,40 +58,23 @@ def _db():
 
 
 def list_owner_sessions(owner: str) -> list[dict]:
-    """Complete owner-scoped session metadata, newest activity first.
-
-    The database is the authoritative listing; the in-memory manager cache
-    is only a bounded recent subset. Raises SessionStoreError when the
-    durable rows cannot be read so callers can fall back explicitly.
-    """
-    from src.auth_helpers import owner_filter
-
-    db = _db()
+    """Return only durable, active, explicitly owned conversation metadata."""
+    statement = (
+        select(DbSession.id, DbSession.name, DbSession.model, DbSession.mode)
+        .where(DbSession.owner == owner, DbSession.archived.is_(False))
+        .order_by(DbSession.is_important.desc(), DbSession.updated_at.desc())
+    )
     try:
-        try:
-            query = owner_filter(
-                db.query(DbSession).filter(DbSession.archived == False),
-                DbSession, owner,
-            ).order_by(DbSession.is_important.desc(), DbSession.updated_at.desc())
-            rows = query.all()
-        except Exception as exc:
-            raise SessionStoreError(
-                "the durable session listing is unavailable",
-                status_code=503,
-            ) from exc
-        items = []
-        for row in rows:
-            if is_hidden_session_name(row.name):
-                continue
-            items.append({
-                "id": row.id,
-                "name": row.name,
-                "model": row.model,
-                "mode": getattr(row, "mode", None) or "chat",
-            })
-        return items
-    finally:
-        db.close()
+        with _db() as db:
+            return [
+                {"id": row.id, "name": row.name, "model": row.model, "mode": row.mode or "chat"}
+                for row in db.execute(statement)
+                if not is_hidden_session_name(row.name)
+            ]
+    except SQLAlchemyError as exc:
+        raise SessionStoreError(
+            "The saved conversation list is temporarily unavailable", status_code=503,
+        ) from exc
 
 
 def _read_session_metadata(db, session_id: str, owner: str):
