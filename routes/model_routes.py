@@ -2294,16 +2294,19 @@ def setup_model_routes(model_discovery):
                 existing_kind = _effective_endpoint_kind(existing, existing.base_url)
                 is_existing_featherless = _host_match(existing.base_url, "featherless.ai") or _safe_detect_provider(existing.base_url) == "featherless"
                 existing_status = "online" if (existing.is_enabled and is_existing_featherless) else ("online" if (existing_models or _existing_pinned) else ("empty" if existing.is_enabled else "offline"))
+                visible_models = _visible_models(
+                    existing_models, getattr(existing, "hidden_models", None), existing.pinned_models,
+                )
                 return {
                     "id": existing.id,
                     "name": existing.name,
                     "base_url": existing.base_url,
                     "has_key": bool(existing.api_key),
                     "api_key_fingerprint": _api_key_fingerprint(existing.api_key),
-                    "models": _visible_models(
-                        existing_models,
-                        getattr(existing, "hidden_models", None),
-                        existing.pinned_models,
+                    "models": visible_models,
+                    "setup_chat_model": next(
+                        (mid for mid in (probed_models or ()) if mid in visible_models and _is_chat_model(mid)),
+                        None,
                     ),
                     "pinned_models": _existing_pinned,
                     "online": existing_status != "offline",
@@ -2397,6 +2400,8 @@ def setup_model_routes(model_discovery):
             "has_key": bool(api_key.strip()),
             "api_key_fingerprint": _api_key_fingerprint(api_key),
             "models": _merge_model_ids(model_ids, _pinned),
+            "setup_chat_model": next((mid for mid in model_ids if _is_chat_model(mid)), None)
+            if require_model_list else None,
             "pinned_models": _pinned,
             "online": is_online,
             "status": is_status,

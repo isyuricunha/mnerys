@@ -43,16 +43,32 @@ const spinnerModule = {create: () => ({createElement: () => el, start() {}, dest
 const uiModule = {scrollHistory() {}};
 const API_BASE = '';
 let setupMode;
-const typewriterReply = async () => {};
+const replies = [];
+const chats = [];
+let outcome = {ok: false, json: async () => ({detail: 'fixture'})};
+const typewriterReply = async text => replies.push(text);
+const modelsModule = {refreshModels: async () => {}};
+const sessionModule = {createDirectChat: async (...args) => chats.push(args)};
+const _clearSetupGuideMessages = () => {};
+const setupChatUrlForEndpoint = value => value.base_url + '/chat/completions';
 const fetch = async (url, config) => {
   if (url !== '/api/model-endpoints' || config.method !== 'POST') process.exit(2);
   if (config.body.get('shared') !== 'false') process.exit(3);
   if (config.body.get('require_models') !== 'true') process.exit(4);
-  return {ok: false, json: async () => ({detail: 'fixture'})};
+  return outcome;
 };
 (async () => {
-  await connectDetectedSetupEndpoint({base_url: 'https://fixture.invalid/v1'});
+  const endpoint = {base_url: 'https://fixture.invalid/v1'};
+  await connectDetectedSetupEndpoint(endpoint);
   if (setupMode !== 'endpoint-provider-first') process.exit(5);
+  outcome = {ok: true, json: async () => ({id: 'private', models: ['embedding'], setup_chat_model: null})};
+  await connectDetectedSetupEndpoint(endpoint);
+  if (chats.length !== 0 || !replies.some(text => text.includes('Select a chat-capable'))) process.exit(6);
+  outcome = {ok: true, json: async () => ({
+    id: 'private', base_url: 'http://normalized.invalid/v1', models: ['embedding', 'text'], setup_chat_model: 'text',
+  })};
+  await connectDetectedSetupEndpoint(endpoint);
+  if (JSON.stringify(chats) !== JSON.stringify([['http://normalized.invalid/v1/chat/completions', 'text', 'private']])) process.exit(7);
 })();
 """
     subprocess.run(["node", "-e", script], check=True)

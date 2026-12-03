@@ -704,12 +704,14 @@ async function connectDetectedSetupEndpoint(detected) {
       spinnerDiv.remove();
       await typewriterReply(`${count} model${count > 1 ? 's' : ''} available on ${providerLabel}. Generation has not been tested.`);
       if (modelsModule) await modelsModule.refreshModels(true);
-      const firstModel = data.models[0];
-      const chatUrl = setupChatUrlForEndpoint(detected);
-      if (sessionModule) {
-        await sessionModule.createDirectChat(chatUrl, firstModel, data.id);
+      const chatModel = data.setup_chat_model;
+      if (sessionModule && typeof chatModel === 'string' && data.models.includes(chatModel)) {
+        const chatUrl = setupChatUrlForEndpoint({...detected, base_url: data.base_url || detected.base_url});
+        await sessionModule.createDirectChat(chatUrl, chatModel, data.id);
+        await typewriterReply("Send a message to try the selected model. Type /tour for a walkthrough.");
+      } else {
+        await typewriterReply("Endpoint saved. Select a chat-capable model when you are ready.");
       }
-      await typewriterReply("Send a message to try the selected model. Type /tour for a walkthrough.");
       _clearSetupGuideMessages();
       return;
     }

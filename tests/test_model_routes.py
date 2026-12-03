@@ -2245,7 +2245,7 @@ def test_private_setup_does_not_reuse_shared_endpoint_or_change_global_default(m
     monkeypatch.setattr(model_routes, "ModelEndpoint", ModelEndpoint)
     monkeypatch.setattr(model_routes, "SessionLocal", factory)
     monkeypatch.setattr(auth_helpers, "get_current_user", lambda _: "alice")
-    monkeypatch.setattr(model_routes, "_probe_endpoint", lambda *a, **kw: ["current-model"])
+    monkeypatch.setattr(model_routes, "_probe_endpoint", lambda *a, **kw: ["embed-fixture", "current-model"])
     monkeypatch.setattr(model_routes, "_save_settings",
                         lambda _: pytest.fail("Private endpoint must not set the global default"))
     create = _get_route("/api/model-endpoints", "POST")
@@ -2253,6 +2253,7 @@ def test_private_setup_does_not_reuse_shared_endpoint_or_change_global_default(m
         result = create(_PinnedFakeRequest(), base_url=base, **_create_form_kwargs(
             shared="false", require_models="true", api_key="fixture-key",
         ))
+        assert result["setup_chat_model"] == "current-model"
         with factory() as db:
             original = db.get(ModelEndpoint, "shared")
             created = db.get(ModelEndpoint, result["id"])
@@ -2289,3 +2290,18 @@ def test_explicit_setup_never_turns_failed_fresh_probe_into_cached_success(monke
     assert exc.value.status_code == 400
     assert existing.api_key is None
     assert existing.cached_models == '["old-model"]'
+
+
+def test_setup_does_not_offer_pins_or_embeddings_as_verified_chat_model(monkeypatch):
+    existing = _make_endpoint(
+        base_url="https://setup.invalid/v1",
+        cached_models='["old-model"]', pinned_models='["stale-chat-pin"]',
+    )
+    db = _PinnedFakeDb([existing])
+    _patch_create_deps(monkeypatch, db)
+    monkeypatch.setattr(model_routes, "_probe_endpoint", lambda *a, **kw: ["embed-current"])
+    create = _get_route("/api/model-endpoints", "POST")
+    result = create(_PinnedFakeRequest(), base_url="https://setup.invalid/v1",
+                    **_create_form_kwargs(require_models="true"))
+    assert result["existing"] is True
+    assert result["setup_chat_model"] is None
