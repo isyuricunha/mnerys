@@ -106,6 +106,7 @@ def _prepare_linked_turn(
         session is None or getattr(session, "id", None) != current.session_id
         or getattr(session, "owner", None) != current.owner_id
         or getattr(session, "incarnation_id", None) != current.incarnation_id
+        or getattr(session, "archived", False) is True
     ):
         raise AdmissionDenied(403, "Telegram linked session is no longer available")
     require_telegram_chat_limits(services, current.owner_id, session)

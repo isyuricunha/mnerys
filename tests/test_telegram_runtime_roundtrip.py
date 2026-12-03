@@ -229,6 +229,22 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
             assert downloads == []
         with factory() as db:
             assert db.query(TelegramReplyTarget).one().delivery_status == "sent"
+
+        # The unchanged private link is not active while its exact saved
+        # conversation is archived. Consume the update without downloading
+        # bytes, launching the model, or creating another delivery record.
+        with factory.begin() as db:
+            db.get(Session, model_session.id).archived = True
+        incoming(offset, "Ignored while archived", attachment=attach_document)
+        await until(lambda: ("getUpdates", offset + 1) in seen_requests)
+        assert len(prompts) == 1 and len(send_messages) == 2
+        assert len(downloads) == int(attach_document)
+        with factory.begin() as db:
+            assert db.query(TelegramReplyTarget).count() == 1
+            db.get(Session, model_session.id).archived = False
+        observed = len(seen_requests)
+        await until(lambda: ("getUpdates", offset + 1) in seen_requests[observed:])
+        assert len(prompts) == 1 and len(send_messages) == 2
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)

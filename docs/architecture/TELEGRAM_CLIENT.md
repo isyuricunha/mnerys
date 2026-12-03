@@ -38,7 +38,14 @@ generation; it never takes over someone else's route.
 
 Linked messages become turns in the selected conversation. The same
 model allowlist and message limit as Web apply, and a retired Mnerys
-account can no longer start a turn or receive a pending reply. Recognized
+account can no longer start a turn or receive a pending reply. Archiving the
+conversation makes its existing Telegram link inactive without removing it.
+While archived, new messages do not start turns, and pending delivery
+observed in that state is set aside rather than sent. Restore makes the
+same link active again for fresh inputs; ignored inputs and replies
+already set aside are not replayed. This does not recall a response already
+sent. Pairing cannot begin or finish while the conversation is archived.
+Recognized
 Telegram bot-command messages are kept out of model input unless a native
 handler explicitly supports them. At present, only enrollment uses a
 command; /cancel and /resume are not implemented. Only final

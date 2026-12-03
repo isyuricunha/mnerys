@@ -946,8 +946,7 @@ results stay in Mnerys. Linked private chats now accept bounded UTF-8
 An individual Telegram photo or a PNG/JPEG sent as a file uses the
 same private upload pipeline and exact vision-capable route as CLI.
 Only one bounded variant is downloaded, with a byte cap even when the
-size is not supplied. Albums and other media are not accepted. Synthetic
-Bot API round trips used SQLite and PostgreSQL 17. Broader
+size is not supplied. Albums and other media are not accepted. Archiving a conversation pauses its Telegram link without deleting it. SQLite and PostgreSQL 17 synthetic Bot API round trips verify no new prompt or download during archive, and focused fixtures verify that a pending reply seen by the worker while archived is not sent or replayed after restore. Broader
 approval surfaces, other file formats, voice, streaming edits, group links
 and live acceptance remain open. Keep turn and reply receipts at least as long as the
 24-hour Telegram update window. The active-turn

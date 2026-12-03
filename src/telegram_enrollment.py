@@ -79,6 +79,8 @@ class SqlTelegramEnrollment:
         receipt = secrets.token_hex(16)
         with self._sessions.begin() as db:
             session = self._owner_session(db, owner_proof)
+            if session.archived is True:
+                raise TelegramEnrollmentDenied("Restore the conversation before pairing Telegram")
             offers = db.query(TelegramEnrollment).filter(
                 TelegramEnrollment.bot_id == self._bot, TelegramEnrollment.owner == session.owner,
             )
@@ -110,6 +112,7 @@ class SqlTelegramEnrollment:
                     Session.id == TelegramEnrollment.session_id,
                     Session.owner == TelegramEnrollment.owner,
                     Session.incarnation_id == TelegramEnrollment.incarnation_id,
+                    Session.archived.is_not(True),
                 ).exists(),
             ).update({
                 TelegramEnrollment.sender_id: claim.sender_id,
@@ -132,7 +135,7 @@ class SqlTelegramEnrollment:
                 session = self._owner_session(db, owner_proof)
                 row = db.get(TelegramEnrollment, receipt)
                 if (
-                    row is None or row.bot_id != self._bot or row.owner != session.owner
+                    session.archived is True or row is None or row.bot_id != self._bot or row.owner != session.owner
                     or row.session_id != session.id or row.incarnation_id != session.incarnation_id
                     or row.expires_at <= now or row.sender_id is None or row.confirmation_digest is None
                     or not compare_digest(row.confirmation_digest, self._digest(verification_code))
@@ -164,7 +167,10 @@ class SqlTelegramEnrollment:
     @staticmethod
     def _current_link(db, row: TelegramSessionLink) -> bool:
         session = db.get(Session, row.session_id)
-        return bool(session is not None and session.owner == row.owner and session.incarnation_id == row.incarnation_id)
+        return bool(
+            session is not None and session.archived is not True
+            and session.owner == row.owner and session.incarnation_id == row.incarnation_id
+        )
 
     def get(self, key: tuple[int, int, int | None]) -> TelegramBinding | None:
         sender, chat, topic = key
