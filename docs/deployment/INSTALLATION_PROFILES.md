@@ -42,6 +42,12 @@ previous client without erasing its Gateway profile. A successful `connect
 --verify` confirms authenticated Gateway access; it does not send a model
 prompt or verify inference.
 
+`mnerys doctor` checks the selected profile or environment override. It
+requires a healthy endpoint and the authenticated Gateway v1 model
+catalog; a generic success response is not enough. An empty catalog
+means no registered models are visible. A failed connection check
+does not print the server's raw error body or run inference.
+
 ## Native server
 
 These commands are for a new local checkout on a POSIX host with Git,

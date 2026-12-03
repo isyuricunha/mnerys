@@ -14,7 +14,6 @@ import sys
 import stat
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import httpx
 
@@ -45,14 +44,7 @@ def cmd_connect(args: argparse.Namespace) -> int:
     endpoint = args.endpoint or os.environ.get("MNERYS_ENDPOINT")
     if not endpoint:
         raise UsageError("connect requires --endpoint (or MNERYS_ENDPOINT)")
-    try:
-        parsed = httpx.URL(endpoint)
-        if (parsed.scheme not in {"http", "https"} or not parsed.host
-                or parsed.userinfo or parsed.query or parsed.fragment):
-            raise ValueError
-        endpoint = str(parsed).rstrip("/")
-    except (httpx.InvalidURL, ValueError):
-        raise UsageError("Provide an HTTP(S) Gateway base URL without credentials, query or fragment") from None
+    endpoint = _normalized_gateway_base(endpoint)
     token: str | None = os.environ.get("MNERYS_TOKEN")
     if not token:
         if args.token_stdin:
@@ -95,29 +87,38 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     except ProfileConfigError as exc:
         problems.append(str(exc))
         profiles = {"active": None, "profiles": {}}
-    profile = profiles.get("active")
-    print(f"active profile: {profile or '(none)'}")
-    if not profile and not os.environ.get("MNERYS_ENDPOINT"):
+    environment_override = bool(os.environ.get("MNERYS_ENDPOINT"))
+    profile = args.profile or profiles.get("active")
+    label = "environment override" if environment_override else _terminal_text(str(profile or "(none)"))
+    print(f"gateway profile: {label}")
+    if not profile and not environment_override:
         problems.append("no profile configured; run 'mnerys connect'")
     client = None
     try:
-        endpoint, token = resolve_endpoint(profiles, args.profile)
+        # Verify the configured origin before opening a stored credential.
+        endpoint = _normalized_gateway_base(resolve_endpoint_url(profiles, args.profile))
+        _, token = resolve_endpoint(profiles, args.profile)
         print(f"endpoint: {endpoint}")
         client = GatewayClient(endpoint, token)
         status, _body = client.health()
-        print(f"health: HTTP {status}")
-        if status != 200:
-            problems.append(f"endpoint health returned HTTP {status}")
+        if status == 0:
+            problems.append("could not reach the configured Gateway")
         else:
+            print(f"health: HTTP {status}")
+        if status not in (0, 200):
+            problems.append(f"endpoint health returned HTTP {status}")
+        if status == 200:
             try:
-                models = client.models()
-                print(f"gateway auth: OK ({len(models)} models visible)")
-            except AuthError as exc:
-                problems.append(str(exc))
-            except MnerysCliError as exc:
-                problems.append(str(exc))
-    except (ProfileConfigError, ConfigError, MnerysCliError) as exc:
+                count = client.verify_connection()
+                print(f"gateway auth: OK ({count} models visible)")
+            except AuthError:
+                problems.append("Gateway rejected the configured credential")
+            except MnerysCliError:
+                problems.append("The endpoint did not confirm the Gateway v1 model catalog")
+    except (ProfileConfigError, ConfigError, UsageError) as exc:
         problems.append(str(exc))
+    except MnerysCliError:
+        problems.append("Gateway diagnostics could not be completed")
     finally:
         if client is not None:
             client.close()
@@ -256,7 +257,7 @@ def cmd_sessions(args: argparse.Namespace) -> int:
         elif args.view == "link":
             if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", args.session_id):
                 raise UsageError("Invalid conversation ID for a Web link")
-            url = _web_gateway_base(client.endpoint) + "/#conversation=" + args.session_id
+            url = _normalized_gateway_base(client.endpoint) + "/#conversation=" + args.session_id
             confirmed = client.session_settings(args.session_id)
             if confirmed.get("id") != args.session_id:
                 raise MnerysCliError("Gateway did not confirm the saved conversation")
@@ -317,24 +318,24 @@ def cmd_sessions(args: argparse.Namespace) -> int:
     return 0
 
 
-def _web_gateway_base(endpoint: str) -> str:
+def _normalized_gateway_base(endpoint: str) -> str:
+    """Validate a base before printing, storing or appending a Gateway path."""
     try:
-        parsed = urlsplit(endpoint)
-        _ = parsed.port
-        if (
-            parsed.scheme not in {"http", "https"} or not parsed.hostname
-            or parsed.username is not None or parsed.password is not None
-            or any(char in endpoint for char in "?#\\")
-            or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in endpoint)
-        ):
+        if (not isinstance(endpoint, str)
+                or any(char in endpoint for char in "?#\\")
+                or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in endpoint)):
             raise ValueError
-    except ValueError:
-        raise UsageError("A Web link requires a Gateway base URL without credentials, query or fragment") from None
-    return endpoint.rstrip("/")
+        parsed = httpx.URL(endpoint)
+        if (parsed.scheme not in {"http", "https"} or not parsed.host
+                or parsed.userinfo or parsed.query or parsed.fragment):
+            raise ValueError
+        return str(parsed).rstrip("/")
+    except (httpx.InvalidURL, ValueError):
+        raise UsageError("Provide an HTTP(S) Gateway base URL without credentials, query or fragment") from None
 
 
 def _turn_web_link(endpoint: str, turn_id: str) -> str:
-    return _web_gateway_base(endpoint) + "/turns/" + turn_id
+    return _normalized_gateway_base(endpoint) + "/turns/" + turn_id
 
 
 def _watch_saved_turn(client: GatewayClient, turn_id: str, *, seconds: int, live: bool = False) -> dict:

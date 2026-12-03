@@ -77,7 +77,10 @@ class GatewayClient:
                 raise ValueError("unexpected status")
             payload = response.json()
             models = payload.get("models") if isinstance(payload, dict) else None
-            if not isinstance(models, list) or any(not isinstance(item, dict) for item in models):
+            if not isinstance(models, list) or any(
+                not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                or not item["id"].strip() for item in models
+            ):
                 raise ValueError("unexpected model catalog")
         except AuthError:
             # Endpoint-controlled text is not appropriate for onboarding;
