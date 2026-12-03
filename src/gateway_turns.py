@@ -290,7 +290,7 @@ def _require_persisted_notes_web_profile(
         raise AdmissionDenied(403, "Invalid persisted review store")
     if isinstance(request, ToolApprovalTurnRequest):
         if type(request.decision) is not str or request.decision not in {
-            "approve", "approve_task", "deny",
+            "allow_once", "approve", "approve_task", "deny",
         }:
             raise AdmissionDenied(403, "Invalid persisted review decision")
         if admission.principal.delegated:

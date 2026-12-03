@@ -222,7 +222,7 @@ def _approval_decision_frame(event: TurnEvent) -> str:
         or type(data["approval_id"]) is not str
         or _APPROVAL_ID.fullmatch(data["approval_id"]) is None
         or type(data["decision"]) is not str
-        or data["decision"] not in {"approve", "approve_task", "deny"}
+        or data["decision"] not in {"allow_once", "approve", "approve_task", "deny"}
     ):
         raise ValueError("Invalid consumed Core approval decision")
     return _data_frame({

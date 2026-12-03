@@ -460,12 +460,15 @@ async def stream_composed_text_turn(
             admission, request.approval_id, request.decision,
             plan_mode=False, internal_tool_request=False, store=store,
         )
+        origin_receipt = None
         if native_tool_persistence:
             # The origin was persisted on the previous (paused) turn. Never
             # write a second user message for the approval button. Reject
             # missing/stale receipts before consuming even a denial.
-            require_persisted_native_review_origin(session, pending)
+            origin_receipt = require_persisted_native_review_origin(session, pending)
         if decision == "deny":
+            if origin_receipt is not None and persistence.before_approval_consume is not None:
+                persistence.before_approval_consume(pending, origin_receipt, decision)
             resolution = consume_admitted_tool_approval(
                 admission, request.approval_id, decision,
                 plan_mode=False, internal_tool_request=False, store=store,
