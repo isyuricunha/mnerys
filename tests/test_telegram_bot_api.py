@@ -135,3 +135,53 @@ def test_native_https_client_uses_fixed_origin_no_redirects_and_closes(monkeypat
     assert trace[0] == ("host", "api.telegram.org", 8)
     assert trace[1][1:3] == ("POST", f"/bot{TOKEN}/sendMessage")
     assert trace[-1] == ("close",)
+
+
+def _raw_update(update_id=12, text="Fixture text"):
+    return {"update_id": update_id, "message": {
+        "message_id": 36, "date": 1000,
+        "from": {"id": CHAT, "is_bot": False}, "chat": {"id": CHAT, "type": "private"}, "text": text,
+    }}
+
+
+def test_native_long_poll_feeds_shared_ingress_without_a_fake_webhook_secret():
+    from dataclasses import replace
+
+    from src.telegram_ingress import (
+        TelegramBinding, TelegramIngressDenied, TelegramPolledUpdate, accept_polled_update, read_polled_pairing_claim,
+    )
+
+    requests = []
+
+    def post(path, body):
+        requests.append((path, json.loads(body)))
+        return _body({"ok": True, "result": [_raw_update(), _raw_update(13, "/start " + "A" * 43)]})
+
+    api = TelegramBotApi(TOKEN, transport=post)
+    updates = api.get_updates(next_offset=11, limit=2, wait_seconds=12)
+    assert requests == [(f"/bot{TOKEN}/getUpdates", {
+        "offset": 11, "limit": 2, "timeout": 12, "allowed_updates": ["message", "callback_query"],
+    })]
+    destination = TelegramBinding("alice", "one")
+    assert accept_polled_update(updates[0], bindings={(CHAT, CHAT, None): destination}).binding == destination
+    assert "Fixture text" not in repr(updates[0])
+    assert read_polled_pairing_claim(updates[0]) is None
+    assert read_polled_pairing_claim(updates[1]).sender_id == CHAT
+    for forged in (replace(updates[0], bot_id=99), TelegramPolledUpdate(42, 12, b"{}")):
+        with pytest.raises(TelegramIngressDenied, match="verified"):
+            accept_polled_update(forged, bindings={})
+
+
+@pytest.mark.parametrize("updates", [[_raw_update(10)], [_raw_update(11), _raw_update(11)], [{"update_id": True}]])
+def test_out_of_order_and_malformed_polling_responses_are_unconfirmed(updates):
+    api = TelegramBotApi(TOKEN, transport=lambda *_: _body({"ok": True, "result": updates}))
+    with pytest.raises(TelegramDeliveryUnknown):
+        api.get_updates(next_offset=11)
+
+
+def test_empty_poll_without_cursor_does_not_send_an_offset():
+    def poll(path, payload):
+        assert path.endswith("/getUpdates") and "offset" not in json.loads(payload)
+        return _body({"ok": True, "result": []})
+
+    assert TelegramBotApi(TOKEN, transport=poll).get_updates(next_offset=None) == ()

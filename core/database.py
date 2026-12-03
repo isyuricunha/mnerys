@@ -386,6 +386,15 @@ class TelegramSessionLink(Base):
     link_id = Column(String(32), nullable=False)
 
 
+class TelegramPollCursor(Base):
+    """Last durably resolved incoming update for one verified bot."""
+    __tablename__ = "telegram_poll_cursors"
+
+    bot_id = Column(BigInteger, primary_key=True)
+    last_update_id = Column(BigInteger, nullable=False)
+    advanced_at = Column(BigInteger, nullable=False)
+
+
 class TelegramReplyDelivery(Base):
     """Durable one-attempt receipt for a Telegram reply part, never the text."""
     __tablename__ = "telegram_reply_deliveries"

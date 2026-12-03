@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from hmac import compare_digest
+import json
 import re
 from typing import Literal, Protocol
 
@@ -111,12 +112,12 @@ def _authenticate_webhook(presented_secret: str | None, configured_secret: str) 
 def read_telegram_pairing_claim(
     update: dict, *, bot_id: int, presented_secret: str | None, configured_secret: str,
 ) -> TelegramPairingClaim | None:
-    """Read a deep-link code only from an authenticated, human private chat.
-
-    Pairing messages never become Gateway chat turns. This verifies transport
-    and sender only; the store must still check the code and owner confirmation.
-    """
+    """Read only an authenticated private deep-link command, never a turn."""
     _authenticate_webhook(presented_secret, configured_secret)
+    return _read_pairing_command(update, bot_id=bot_id)
+
+
+def _read_pairing_command(update: dict, *, bot_id: int) -> TelegramPairingClaim | None:
     if type(update) is not dict:
         raise TelegramIngressDenied("Invalid Telegram update")
     message = update.get("message")
@@ -154,6 +155,10 @@ def accept_telegram_update(
     adapter can be acknowledged and ignored after authentication.
     """
     _authenticate_webhook(presented_secret, configured_secret)
+    return _accept_bot_update(update, bot_id=bot_id, bindings=bindings)
+
+
+def _accept_bot_update(update: dict, *, bot_id: int, bindings: TelegramBindingLookup) -> TelegramInbound | None:
     if type(update) is not dict:
         raise TelegramIngressDenied("Invalid Telegram update")
 
@@ -234,3 +239,58 @@ def accept_telegram_update(
     # identity or a modified browser/client object.
     object.__setattr__(accepted, "_proof", _inbound_signature(accepted))
     return accepted
+
+
+_POLL_PROOF = object()
+
+
+@dataclass(frozen=True)
+class TelegramPolledUpdate:
+    bot_id: int
+    update_id: int
+    _payload: bytes = field(repr=False)
+    _proof: object = field(default=None, repr=False, compare=False)
+
+
+def _seal_bot_api_poll_results(bot_id: int, items: list, limit: int) -> tuple[TelegramPolledUpdate, ...]:
+    """Called only after a successful authenticated Bot API getUpdates."""
+    _id(bot_id)
+    if type(items) is not list or len(items) > limit:
+        raise TelegramIngressDenied("Invalid Telegram poll result")
+    updates = []
+    previous = -1
+    for raw in items:
+        if type(raw) is not dict:
+            raise TelegramIngressDenied("Invalid Telegram poll result")
+        update_id = _id(raw.get("update_id"), minimum=0)
+        if update_id <= previous:
+            raise TelegramIngressDenied("Telegram poll results are not strictly ordered")
+        payload = json.dumps(raw, separators=(",", ":")).encode("ascii")
+        updates.append(TelegramPolledUpdate(
+            bot_id, update_id, payload, (_POLL_PROOF, bot_id, update_id, payload),
+        ))
+        previous = update_id
+    return tuple(updates)
+
+
+def require_telegram_polled_update(value: TelegramPolledUpdate) -> None:
+    proof = getattr(value, "_proof", None)
+    if (
+        not isinstance(value, TelegramPolledUpdate) or not isinstance(proof, tuple)
+        or len(proof) != 4 or proof[0] is not _POLL_PROOF
+        or proof[1:] != (value.bot_id, value.update_id, value._payload)
+    ):
+        raise TelegramIngressDenied("A verified Telegram Bot API poll result is required")
+
+
+def _unpack_poll_result(value: TelegramPolledUpdate) -> dict:
+    require_telegram_polled_update(value)
+    return json.loads(value._payload)
+
+
+def read_polled_pairing_claim(value: TelegramPolledUpdate) -> TelegramPairingClaim | None:
+    return _read_pairing_command(_unpack_poll_result(value), bot_id=value.bot_id)
+
+
+def accept_polled_update(value: TelegramPolledUpdate, *, bindings: TelegramBindingLookup) -> TelegramInbound | None:
+    return _accept_bot_update(_unpack_poll_result(value), bot_id=value.bot_id, bindings=bindings)

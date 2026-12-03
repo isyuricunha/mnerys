@@ -17,6 +17,11 @@ from src.gateway_turn_records import TurnAlreadyAdmitted, TurnRecordError
 logger = logging.getLogger(__name__)
 
 
+class GatewaySessionBusy(AdmissionDenied):
+    def __init__(self):
+        super().__init__(409, "The linked session already has an active turn")
+
+
 async def _finalize_on_terminal(
     events: AsyncIterator[Any], turn_id: str, owner: str, records: Any,
 ) -> AsyncIterator[Any]:
@@ -103,7 +108,7 @@ def start_admitted_text_turn(
         from routes.chat_routes import _active_streams
 
         if agent_runs.is_active(session_id) or session_id in _active_streams:
-            raise AdmissionDenied(409, "The linked session already has an active turn")
+            raise GatewaySessionBusy()
 
     if records is not None:
         try:

@@ -14,7 +14,9 @@ import re
 from time import monotonic
 from typing import Any
 
-from src.telegram_ingress import TELEGRAM_MAX_ID
+from src.telegram_ingress import (
+    TELEGRAM_MAX_ID, TelegramIngressDenied, TelegramPolledUpdate, _seal_bot_api_poll_results,
+)
 
 
 _TOKEN = re.compile(r"([1-9][0-9]{0,15}):[A-Za-z0-9_-]{1,128}")
@@ -67,10 +69,10 @@ def _text(value: str) -> str:
     return value
 
 
-def _send_https(path: str, body: bytes) -> tuple[int, bytes]:
+def _send_https(path: str, body: bytes, *, timeout: int = _TIMEOUT) -> tuple[int, bytes]:
     """Use the standard TLS verifier, no proxies, redirects or HTTP auto-logs."""
-    conn = HTTPSConnection("api.telegram.org", timeout=_TIMEOUT)
-    deadline = monotonic() + _TIMEOUT
+    conn = HTTPSConnection("api.telegram.org", timeout=timeout)
+    deadline = monotonic() + timeout
     try:
         conn.request("POST", path, body, {"Content-Type": "application/json", "Accept-Encoding": "identity"})
         reply = conn.getresponse()
@@ -99,11 +101,15 @@ class TelegramBotApi:
             raise ValueError("Invalid Telegram bot credential")
         self.bot_id = _numeric_id(int(match[1]))
         self._path = "/bot" + token + "/"
-        self._transport = transport if transport is not None else _send_https
+        self._transport = transport
 
-    def _request(self, method: str, payload: dict) -> dict:
+    def _request(self, method: str, payload: dict, *, result_type: type = dict, timeout: int = _TIMEOUT):
         try:
-            status, raw = self._transport(self._path + method, json.dumps(payload).encode("ascii"))
+            path, body = self._path + method, json.dumps(payload).encode("ascii")
+            if self._transport is None:
+                status, raw = _send_https(path, body, timeout=timeout)
+            else:
+                status, raw = self._transport(path, body)
             if len(raw) > _RESPONSE_LIMIT:
                 raise TelegramDeliveryUnknown("Telegram returned an oversized response")
             result = json.loads(raw)
@@ -111,7 +117,7 @@ class TelegramBotApi:
             raise TelegramDeliveryUnknown("Telegram delivery could not be confirmed") from None
         if not isinstance(result, dict):
             raise TelegramDeliveryUnknown("Telegram returned an invalid API response")
-        if status == 200 and result.get("ok") is True and isinstance(result.get("result"), dict):
+        if status == 200 and result.get("ok") is True and isinstance(result.get("result"), result_type):
             return result["result"]
         if result.get("ok") is False and type(status) is int and 400 <= status < 500 and result.get("error_code") == status:
             params = result.get("parameters")
@@ -125,6 +131,32 @@ class TelegramBotApi:
         bot = self._request("getMe", {})
         if type(bot.get("id")) is not int or bot["id"] != self.bot_id or bot.get("is_bot") is not True:
             raise TelegramDeliveryUnknown("Telegram did not confirm the configured bot identity")
+
+    def get_updates(
+        self, *, next_offset: int | None, limit: int = 4, wait_seconds: int = 15,
+    ) -> tuple[TelegramPolledUpdate, ...]:
+        """Authenticated long poll. The caller, not this transport, advances offset."""
+        if next_offset is not None and (
+            type(next_offset) is not int or not 0 <= next_offset <= TELEGRAM_MAX_ID + 1
+        ):
+            raise ValueError("Invalid Telegram update offset")
+        if type(limit) is not int or not 1 <= limit <= 32:
+            raise ValueError("Invalid Telegram poll batch limit")
+        if type(wait_seconds) is not int or not 1 <= wait_seconds <= 20:
+            raise ValueError("Invalid Telegram poll timeout")
+        payload = {
+            "timeout": wait_seconds, "limit": limit, "allowed_updates": ["message", "callback_query"],
+        }
+        if next_offset is not None:
+            payload["offset"] = next_offset
+        raw = self._request("getUpdates", payload, result_type=list, timeout=wait_seconds + _TIMEOUT)
+        try:
+            updates = _seal_bot_api_poll_results(self.bot_id, raw, limit)
+        except (TelegramIngressDenied, ValueError, RecursionError):
+            raise TelegramDeliveryUnknown("Telegram returned an invalid update sequence") from None
+        if next_offset is not None and updates and updates[0].update_id < next_offset:
+            raise TelegramDeliveryUnknown("Telegram returned updates before the requested offset")
+        return updates
 
     def _message_receipt(
         self, result: dict, chat_id: int, thread_id: int | None, expected_message_id: int | None = None,

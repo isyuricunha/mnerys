@@ -52,6 +52,10 @@ class SqlTelegramEnrollment:
         self._bot = bot_id
         self._clock = clock if clock is not None else time.time
 
+    @property
+    def bot_id(self) -> int:
+        return self._bot
+
     @staticmethod
     def _owner_session(db, proof: AdmittedSession) -> Session:
         session_id = require_admitted_session(proof)
