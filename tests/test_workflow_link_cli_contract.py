@@ -47,3 +47,27 @@ def test_workflow_link_requires_current_exact_read_receipt(monkeypatch, tmp_path
     if "workflow_id" not in payload:
         assert main(["workflows", "runs", "garden", "--json"]) == 0
         assert json.loads(capsys.readouterr().out) == payload
+
+
+@pytest.mark.parametrize("fields", [
+    {"schedule_state": {"status": "active", "next_run": None}},
+    {"workflow_id": "kitchen", "schedule_state": {"status": "paused", "next_run": None}},
+    {"workflow_id": "garden", "schedule_state": {"status": "paused", "next_run": "2090-12-03T21:06:00Z"}},
+    {"workflow_id": "garden", "schedule_state": {"status": "active", "next_run": "2090-13-03T21:06:00Z"}},
+    {"workflow_id": "garden", "schedule_state": {"status": "active"}},
+])
+def test_workflow_cli_refuses_unconfirmed_schedule_state(monkeypatch, tmp_path, capsys, fields):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("MNERYS_TOKEN", "fixture-workflow-token")
+
+    def respond(_request):
+        return httpx.Response(200, json={"runs": [], "has_more": False} | fields)
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token, **kwargs: GatewayClient(
+        endpoint, token, transport=httpx.MockTransport(respond), **kwargs,
+    ))
+    assert main(["workflows", "runs", "garden", "--json"]) != 0
+    actual = capsys.readouterr()
+    assert actual.out == ""
+    assert "invalid workflow view" in actual.err

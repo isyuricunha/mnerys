@@ -543,6 +543,10 @@ def cmd_workflows(args: argparse.Namespace) -> int:
         print(json.dumps(result, ensure_ascii=True, indent=2))
         return 0
     key = "workflows" if args.view == "list" else args.view
+    if schedule := result.get("schedule_state"):
+        print("Schedule: " + (schedule["status"] or "unavailable"))
+        if schedule["next_run"]:
+            print("Next scheduled run: " + schedule["next_run"])
     for row in result[key]:
         values = (
             row.get("id"), row.get("name"), row.get("status"),

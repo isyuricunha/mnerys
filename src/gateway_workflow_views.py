@@ -39,23 +39,28 @@ class GatewayWorkflowViews:
 
     def runs(self, owner, workflow_id, *, limit):
         with self._sessions() as db:
-            if db.query(ScheduledTask.id).filter(ScheduledTask.id == workflow_id, ScheduledTask.owner == owner, legacy_task_scope()).first() is None:
-                return None
-            # Match the live owner on the actual read as well as the existence check.
-            rows = db.query(TaskRun.id, TaskRun.started_at, TaskRun.finished_at, TaskRun.status).join(
-                ScheduledTask, ScheduledTask.id == TaskRun.task_id,
-            ).filter(ScheduledTask.owner == owner, TaskRun.task_id == workflow_id, legacy_task_scope()).order_by(
-                TaskRun.started_at.desc(), TaskRun.id.asc(),
-            ).limit(limit + 1).all()
+            # One owner-scoped read gives the current schedule even with
+            # no saved runs. Do not infer scheduling from run statuses.
+            rows = db.query(
+                ScheduledTask.status, ScheduledTask.next_run, TaskRun.id,
+                TaskRun.started_at, TaskRun.finished_at, TaskRun.status,
+            ).select_from(ScheduledTask).outerjoin(TaskRun, TaskRun.task_id == ScheduledTask.id).filter(
+                ScheduledTask.owner == owner, ScheduledTask.id == workflow_id, legacy_task_scope(),
+            ).order_by(TaskRun.started_at.desc(), TaskRun.id.asc()).limit(limit + 1).all()
+        if not rows:
+            return None
+        task_status, next_run = rows[0][:2]
+        status = task_status if task_status in ("active", "paused", "completed") else None
         return {
+            "schedule_state": {"status": status, "next_run": _timestamp(next_run) if status == "active" else None},
             "runs": [
-                {"id": identifier, "status": status, "started_at": _timestamp(started_at),
+                {"id": identifier, "status": run_status, "started_at": _timestamp(started_at),
                  "finished_at": _timestamp(finished_at)}
-                for identifier, started_at, finished_at, status in rows[:limit]
+                for _, _, identifier, started_at, finished_at, run_status in rows[:limit]
+                if identifier is not None
             ],
             "has_more": len(rows) > limit,
         }
-
 
     def notifications(self, owner, *, limit, epoch=None):
         """Read durable notification summaries without consuming the browser queue."""

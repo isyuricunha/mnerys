@@ -649,7 +649,23 @@ class GatewayClient:
                 raise ValueError
             if key == "runs" and "workflow_id" in payload and payload["workflow_id"] != workflow_id:
                 raise ValueError
-        except ValueError:
+            schedule = None
+            if key == "runs" and "schedule_state" in payload:
+                # Older servers may omit this summary. A supplied status
+                # must belong to the exact confirmed workflow.
+                state = payload["schedule_state"]
+                if payload.get("workflow_id") != workflow_id or not isinstance(state, dict):
+                    raise ValueError
+                status, stamp = state["status"], state["next_run"]
+                if status not in (None, "active", "paused", "completed"):
+                    raise ValueError
+                if stamp is not None:
+                    if (status != "active" or not isinstance(stamp, str)
+                            or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z", stamp)):
+                        raise ValueError
+                    datetime.fromisoformat(stamp)
+                schedule = {"status": status, "next_run": stamp}
+        except (KeyError, ValueError):
             raise MnerysCliError("Gateway returned an invalid workflow view") from None
         columns = {
             "workflows": ("id", "name", "status", "schedule", "trigger_type", "next_run", "last_run"),
@@ -660,6 +676,8 @@ class GatewayClient:
                   "has_more": payload["has_more"]}
         if key == "runs" and "workflow_id" in payload:
             result["workflow_id"] = payload["workflow_id"]
+        if schedule is not None:
+            result["schedule_state"] = schedule
         return result
 
     def list_reminders(self) -> dict:

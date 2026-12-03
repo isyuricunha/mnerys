@@ -74,6 +74,7 @@ try {
       const [response] = await Promise.all([page.waitForNavigation(), page.keyboard.press('Enter')]);
       assert.equal(response.status(), 200);
       await page.getByRole('heading', { name: 'Workflow history' }).waitFor();
+      await page.getByText('Schedule: paused', { exact: true }).waitFor();
       await page.getByText('orchard-run', { exact: true }).waitFor();
       assert.equal(await page.getByText('recipes-run', { exact: true }).count(), 0);
       assert.equal(await page.locator('main time').count(), 2);
@@ -119,7 +120,8 @@ def test_installed_cli_opens_exact_read_only_workflow_run_history(live_env, tmp_
                 ):
                     db.add(ScheduledTask(
                         id=identifier, owner=owner, name=identifier, schedule="once",
-                        next_run=instant, created_at=instant, status="paused",
+                        next_run=instant, created_at=instant,
+                        status="active" if identifier == "seedlings" else "paused",
                         prompt="Private fixture task text",
                     ))
                 db.flush()
@@ -149,8 +151,10 @@ def test_installed_cli_opens_exact_read_only_workflow_run_history(live_env, tmp_
             url = json.loads(cli("workflows", "link", "orchard", "--json"))["url"]
             assert url == endpoint + shared
             assert token not in url
-            exact = json.loads(cli("workflows", "runs", "orchard", "--json"))["runs"]
-            assert exact == [{
+            exact = json.loads(cli("workflows", "runs", "orchard", "--json"))
+            assert exact["schedule_state"] == {"status": "paused", "next_run": None}
+            assert "Schedule: paused" in cli("workflows", "runs", "orchard")
+            assert exact["runs"] == [{
                 "id": "orchard-run", "status": "success", "started_at": "2090-12-03T21:06:00Z",
                 "finished_at": "2090-12-03T21:06:00Z",
             }]
@@ -161,11 +165,16 @@ def test_installed_cli_opens_exact_read_only_workflow_run_history(live_env, tmp_
             assert "<h1" in page.text and "Workflow history" in page.text
             assert "orchard-run" in page.text and "2090-12-03T21:06:00Z" in page.text
             assert "mnerys workflows runs orchard" in page.text
+            assert "Schedule: paused" in page.text
             assert not any(text in page.text for text in (
                 token, "recipes-run", "Private fixture task text", "Private fixture result",
             ))
             empty = web.get("/workflows/seedlings/runs")
             assert empty.status_code == 200 and "No saved runs" in empty.text
+            assert "Schedule: active" in empty.text and "2090-12-03T21:06:00Z" in empty.text
+            assert json.loads(cli("workflows", "runs", "seedlings", "--json"))["schedule_state"] == {
+                "status": "active", "next_run": "2090-12-03T21:06:00Z",
+            }
             if browser_view:
                 result = subprocess.run(
                     [node, "--input-type=module", "--eval", _BROWSER_CASE],
@@ -179,8 +188,9 @@ def test_installed_cli_opens_exact_read_only_workflow_run_history(live_env, tmp_
             with factory() as db:
                 fixture_ids = ("orchard", "seedlings", "recipes")
                 assert db.query(TaskRun).filter(TaskRun.task_id.in_(fixture_ids)).count() == 2
-                assert db.query(ScheduledTask.status).filter(
+                states = dict(db.query(ScheduledTask.id, ScheduledTask.status).filter(
                     ScheduledTask.id.in_(fixture_ids),
-                ).distinct().all() == [("paused",)]
+                ).all())
+                assert states == {"orchard": "paused", "seedlings": "active", "recipes": "paused"}
         finally:
             engine.dispose()

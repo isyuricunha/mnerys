@@ -62,6 +62,12 @@ def workflow_run_history(
         + _time(row["started_at"]) + ' · Finished ' + _time(row["finished_at"]) + '</li>'
         for row in view["runs"]
     ]
+    schedule = view["schedule_state"]
+    schedule_status = escape(schedule["status"] or "unavailable")
+    next_run = schedule["next_run"]
+    next_run_text = (
+        f'<p class="turn-id">Next scheduled run: {_time(next_run)}</p>' if next_run else ""
+    )
     results = "<ol>" + "".join(rows) + "</ol>" if rows else "<p>No saved runs.</p>"
     truncated = f"<p>Showing only the latest {limit} saved runs.</p>" if view["has_more"] else ""
     tasks = escape(with_asgi_root_path(request.scope, "/tasks"), quote=True)
@@ -77,6 +83,7 @@ def workflow_run_history(
 <p>Read only. Viewing saved run status does not start, resume, or cancel work.</p>
 <p class="turn-id">Workflow ID: <code>{workflow_id}</code></p>
 <p class="turn-id">From CLI: <code>mnerys workflows runs {workflow_id} --limit {limit}</code></p>
-{results}{truncated}</main></body></html>""",
+<p class="turn-id">Schedule: {schedule_status}</p>
+{next_run_text}{results}{truncated}</main></body></html>""",
         headers=saved_view_headers(),
     )

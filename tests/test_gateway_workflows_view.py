@@ -54,7 +54,10 @@ def test_workflow_status_history_and_receipts_are_owner_scoped(tmp_path, monkeyp
             assert client.get(view + "/missing/runs", headers=alice).status_code == 404
             assert client.get(view + "?limit=101", headers=alice).status_code == 422
             history = client.get(view + "/reminder/runs", headers=alice)
-            assert history.json() == {"workflow_id": "reminder", "runs": [
+            assert history.json() == {
+                "workflow_id": "reminder",
+                "schedule_state": {"status": "active", "next_run": "2090-12-03T21:06:00Z"},
+                "runs": [
                 {"id": "reminder-run", "status": "error", "started_at": "2090-12-03T21:06:00Z", "finished_at": None},
             ], "has_more": False}
             first = client.get(view + "/notifications", headers=alice)

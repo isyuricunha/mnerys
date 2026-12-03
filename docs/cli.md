@@ -405,8 +405,11 @@ workflow's saved runs. A missing or unconfirmed workflow does not open a
 different one. The URL does not contain a token. The link requires a Gateway
 that confirms the workflow ID; older Gateways may still support `runs`.
 In Web Tasks, open the exact task's **History** and choose **Read-only
-history and CLI command** to reach the same view. The legacy task's full
-result is not included in that shared view.
+history and CLI command** to reach the same view. Both surfaces show the
+current schedule status separately from past runs. The next UTC instant is
+shown only for an active schedule with a recorded time. This does not
+infer a pause reason or change the schedule. The legacy task's full result
+is not included in that shared view.
 
 ## Private Web reminders
 
