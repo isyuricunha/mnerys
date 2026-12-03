@@ -4,7 +4,7 @@ Covers:
   - /etc/shadow, /etc/passwd, /var/log — blocked (outside roots)
   - ~/.ssh/authorized_keys — blocked (sensitive subpath deny list)
   - Symlink that resolves into .ssh — blocked
-  - Relative traversal (~/../../etc/passwd) — blocked
+  - Relative paths resolving outside the configured roots — blocked
   - Shell rc files (.bashrc, .zshrc, .profile) — blocked
   - SSH key filenames (id_rsa, id_ed25519) — blocked regardless of dir
   - Legitimate paths under project data/ and /tmp — allowed
@@ -140,12 +140,21 @@ def test_blocks_symlink_into_ssh(tmp_path, monkeypatch):
         _resolve_tool_path(str(link))
 
 
-def test_blocks_traversal_outside_roots():
-    """~/../../etc/passwd — after tilde expansion and .. resolution the
-    path lands outside every allowed root."""
-    from src.tool_execution import _resolve_tool_path
-    with pytest.raises(ValueError):
-        _resolve_tool_path("~/../../etc/passwd")
+def test_resolved_relative_path_stays_in_configured_workspace(tmp_path, monkeypatch):
+    """Use ordinary fixture paths, independent of the worker's HOME layout."""
+    from src import tool_execution
+
+    allowed = tmp_path / "workspace"
+    outside = tmp_path / "unrelated"
+    for folder in (allowed, outside):
+        folder.mkdir()
+        (folder / "garden.txt").write_text("ordinary test data", encoding="utf-8")
+    monkeypatch.setattr(tool_execution, "_tool_path_roots", lambda: [str(allowed)])
+    monkeypatch.chdir(allowed)
+
+    assert tool_execution._resolve_tool_path("garden.txt") == str((allowed / "garden.txt").resolve())
+    with pytest.raises(ValueError, match="outside the allowed roots"):
+        tool_execution._resolve_tool_path(os.path.relpath(outside / "garden.txt", allowed))
 
 
 def test_blocks_bashrc():
