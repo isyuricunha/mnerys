@@ -66,17 +66,20 @@ async def test_tui_cancel_reaches_the_real_router(fixture_client):
         await _settle(pilot, "turn cancelled")
 
 
-async def test_tui_model_picker_preserves_exact_route_and_refuses_an_old_selection(v1_app, fixture_client):
+async def test_tui_model_picker_preserves_exact_route_and_refuses_an_old_selection(v1_app, fixture_client, monkeypatch):
     from core import database
     from core.database import ModelEndpoint, Session
     from src.gateway_model_catalog import list_gateway_models
 
     v1_app.state.model_discovery = lambda owner: list_gateway_models(database.SessionLocal, owner)
+    monkeypatch.setattr("src.session_model_limits._fetch_provider_limits", lambda base, _key, _model: {
+        "context_length": 65536 if ":9/" in base else 131072,
+    })
     with database.SessionLocal.begin() as db:
-        for endpoint_id in ("one", "two"):
+        for endpoint_id, port in (("one", 9), ("two", 19)):
             db.add(ModelEndpoint(
                 id=endpoint_id, owner="alice", name=endpoint_id, is_enabled=True,
-                base_url="http://127.0.0.1:9/v1", endpoint_kind="api", pinned_models='["m1"]',
+                base_url=f"http://127.0.0.1:{port}/v1", endpoint_kind="api", pinned_models='["m1"]',
             ))
         db.get(Session, "web-1").endpoint_id = "one"
 
@@ -91,7 +94,7 @@ async def test_tui_model_picker_preserves_exact_route_and_refuses_an_old_selecti
         return screen
 
     async with app.run_test(size=(110, 36)) as pilot:
-        await _settle(pilot, "model m1")
+        await _settle(pilot, "model m1 · route one · context 65,536 (provider)")
         await pilot.press("ctrl+s")
         await _settle(pilot, "enter open")
         model_screen = await picker(pilot)
@@ -124,4 +127,4 @@ async def test_tui_model_picker_preserves_exact_route_and_refuses_an_old_selecti
         assert app.screen is not reopened
         saved = await fixture_client.session_settings("web-1")
         assert (saved["model"], saved["endpoint_id"], saved["revision"]) == ("m1", "two", 2)
-        await _settle(pilot, "model m1 · route two")
+        await _settle(pilot, "model m1 · route two · context 131,072 (provider)")

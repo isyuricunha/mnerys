@@ -539,7 +539,9 @@ def cmd_limits(args: argparse.Namespace) -> int:
                 if isinstance(value, int) and not isinstance(value, bool) and value > 0
                 else "Unknown (not unlimited)"
             )
-        print("Model: " + str(result.get("model") or "Unknown"))
+        print(_terminal_text("Model: " + str(result.get("model") or "Unknown")))
+        if isinstance(result.get("endpoint_id"), str) and result["endpoint_id"]:
+            print(_terminal_text("Route: " + result["endpoint_id"]))
         print("Context: " + show("context_length", "context_source"))
         print("Max output: " + show("max_output_tokens", "max_output_source"))
         applied = result.get("max_tokens_override")

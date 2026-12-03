@@ -536,16 +536,25 @@ def conversation_settings(session_id: str, request: Request, response: Response)
 
 
 @router.get("/sessions/{session_id}/limits")
-async def session_model_limits(session_id: str, request: Request) -> dict:
-    """Same owner-scoped provider limits consumed by Web, CLI and TUI."""
-    import asyncio
+async def session_model_limits(session_id: str, request: Request, response: Response) -> dict:
+    """Return model limits labelled with the exact persisted route used for the probe."""
+    from src.gateway_session_store import SessionStoreError, read_session_limits_route
     from src.session_model_limits import limits_for_session
 
     _admission, session = _admit(request, session_id)
-    limits = await asyncio.to_thread(
-        limits_for_session, session, _require_owner(request),
-    )
-    return {"session_id": session_id, "model": session.model, **limits}
+    owner = _require_owner(request)
+    try:
+        route = await run_in_threadpool(
+            read_session_limits_route, session_id, owner=owner, incarnation_id=getattr(session, "incarnation_id", None),
+        )
+    except SessionStoreError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from None
+    limits = await run_in_threadpool(limits_for_session, route, owner)
+    response.headers["Cache-Control"] = "private, no-store"
+    return {
+        **limits, "session_id": session_id, "model": route.model,
+        "endpoint_id": route.endpoint_id, "revision": route.revision,
+    }
 
 
 @router.get("/sessions/{session_id}/approvals")

@@ -77,6 +77,9 @@ limit projection as Web Chat Context and TUI. Context and maximum output are
 labelled by source (provider, models.dev, built-in estimate, override or
 unknown); omitted provider metadata is never shown as unlimited. Model
 switches take effect at the Gateway rather than in the CLI's local files.
+The result identifies the saved model route and revision used for the
+lookup. The TUI omits a limits result if it does not match the route and
+revision currently shown, even when the model name is identical.
 
 ## Interactive TUI
 

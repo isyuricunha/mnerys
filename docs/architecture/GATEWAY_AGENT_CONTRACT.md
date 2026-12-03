@@ -655,6 +655,10 @@ These are candidate routes; retain existing Web chat routes during migration.
   means the durable read succeeded. Successful responses are private and
   non-cacheable.
 - GET /api/v1/sessions/{session_id} — owner-scoped session data.
+- GET /api/v1/sessions/{session_id}/limits — owner- and incarnation-checked.
+  The provider metadata lookup uses a snapshot of the saved route; the
+  response labels the result with its model, endpoint ID and revision.
+  The registered endpoint URL and credentials are not returned.
 - GET /api/v1/approvals/{approval_id}?session_id=ID — read a pending
   review. The full preview's `decision_allowed_here` describes credential
   eligibility for the interactive decision route. It is not a grant or an

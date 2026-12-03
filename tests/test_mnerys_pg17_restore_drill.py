@@ -168,7 +168,7 @@ def test_pg17_custom_archive_restores_exact_gateway_results_without_repeating_re
 
         from core import database
         from src.gateway_session_export import read_session_export
-        from src.gateway_session_store import list_owner_sessions
+        from src.gateway_session_store import list_owner_sessions, read_session_limits_route
 
         with monkeypatch.context() as patch:
             patch.setattr(database, "SessionLocal", restored)
@@ -177,6 +177,8 @@ def test_pg17_custom_archive_restores_exact_gateway_results_without_repeating_re
                 {"id": "conversation", "name": "Restore fixture", "model": "vendor/fixture", "mode": "chat"},
             ]
             assert [row["id"] for row in list_owner_sessions("bob")] == ["other-chat"]
+            limits_route = read_session_limits_route("conversation", owner="alice", incarnation_id="exact-epoch")
+            assert (limits_route.model, limits_route.revision) == ("vendor/fixture", 7)
         assert saved_export["messages"] == [
             {"role": "user", "content": "Saved input."},
             {"role": "assistant", "content": "Saved Web answer."},

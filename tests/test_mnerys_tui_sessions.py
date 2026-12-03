@@ -8,6 +8,7 @@ Everything shown comes from the Gateway mock; nothing is fabricated.
 import json
 
 import httpx
+import pytest
 from textual.app import App
 from textual.widgets import Input, Static
 
@@ -279,18 +280,35 @@ async def test_late_limits_for_same_model_on_old_route_are_discarded():
         if calls == 1:
             old_started.set()
             await old_finish.wait()
-            return {"context_length": 100}
-        return {"context_length": 200}
+            return {"session_id": "s1", "model": "same-model", "endpoint_id": "old-route",
+                    "revision": 1, "context_length": 100}
+        return {"session_id": "s1", "model": "same-model", "endpoint_id": "new-route",
+                "revision": 2, "context_length": 200}
 
     screen = ChatScreen(SimpleNamespace(model_limits=fetch_limits), "s1")
     screen._update_header = lambda: None
-    screen.session_model, screen.session_endpoint_id = "same-model", "old-route"
+    screen.session_model, screen.session_endpoint_id, screen.session_revision = "same-model", "old-route", 1
     old = asyncio.create_task(screen._refresh_model_limits())
     try:
         await asyncio.wait_for(old_started.wait(), timeout=1)
-        screen.session_endpoint_id = "new-route"
+        screen.session_endpoint_id, screen.session_revision = "new-route", 2
         await screen._refresh_model_limits()
     finally:
         old_finish.set()
         await asyncio.wait_for(old, timeout=1)
-    assert screen.model_limits == {"context_length": 200}
+    assert screen.model_limits["context_length"] == 200
+
+
+@pytest.mark.parametrize("endpoint,revision", [("different-route", 9), ("same-route", 8)])
+async def test_limits_for_unreviewed_saved_route_not_displayed(endpoint, revision):
+    from types import SimpleNamespace
+
+    async def fetch_limits(_id):
+        return {"session_id": "s1", "model": "same-model", "endpoint_id": endpoint,
+                "revision": revision, "context_length": 200}
+
+    screen = ChatScreen(SimpleNamespace(model_limits=fetch_limits), "s1")
+    screen._update_header = lambda: None
+    screen.session_model, screen.session_endpoint_id, screen.session_revision = "same-model", "same-route", 9
+    await screen._refresh_model_limits()
+    assert screen.model_limits is None

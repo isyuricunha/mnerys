@@ -176,9 +176,9 @@ class SessionsScreen(ModalScreen[str]):
                 on_chosen=self._apply_model,
             ))
 
-    def _apply_model(self, route: ModelRoute) -> None:
+    def _apply_model(self, route: ModelRoute, revision: int) -> None:
         if self.on_model_changed is not None:
-            self.on_model_changed(route.model, route.endpoint_id)
+            self.on_model_changed(route.model, route.endpoint_id, revision)
         self.run_worker(self.reload(), exclusive=True, group="sessions-reload")
 
     def action_close(self) -> None:
@@ -256,5 +256,5 @@ class ModelScreen(ModalScreen[str]):
             return
         if self.app.screen is self:
             if self.on_chosen is not None:
-                self.on_chosen(route)
+                self.on_chosen(route, saved["revision"])
             self.dismiss(route.model)

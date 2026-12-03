@@ -102,6 +102,24 @@ def read_session_settings(session_id: str, *, owner: str) -> dict:
         return _public_session_metadata(_read_session_metadata(db, session_id, owner))
 
 
+def read_session_limits_route(session_id: str, *, owner: str, incarnation_id: str | None):
+    """Private, immutable projection of the exact route to pass to the probe."""
+    try:
+        with _db() as db:
+            row = db.execute(select(
+                DbSession.model, DbSession.endpoint_id, DbSession.endpoint_url,
+                DbSession.max_tokens_override, DbSession.revision,
+            ).where(
+                DbSession.id == session_id, DbSession.owner == owner,
+                DbSession.incarnation_id == incarnation_id,
+            )).one_or_none()
+    except SQLAlchemyError as exc:
+        raise SessionStoreError("Conversation limits are temporarily unavailable", status_code=503) from exc
+    if row is None:
+        raise SessionStoreError("Session not found", status_code=404)
+    return row
+
+
 def session_history_page(
     session_id: str, *, owner: str, limit: int, offset: int,
 ) -> dict:
