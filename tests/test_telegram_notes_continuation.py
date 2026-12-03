@@ -116,6 +116,7 @@ async def test_browser_transfer_and_real_poll_callback_keep_tool_data_in_mnerys(
 
     from core.database import TelegramPollCursor
     from routes import gateway_api
+    from src import agent_runs
     from src.telegram_bot_api import TelegramBotApi
     from src.telegram_poll import run_telegram_poll_cycle
     from src.telegram_runtime import TelegramRuntime
@@ -175,11 +176,14 @@ async def test_browser_transfer_and_real_poll_callback_keep_tool_data_in_mnerys(
     conn.username = "fixture_notes_bot"
     services.telegram_runtime = conn
     pending, effects = [], []
+    release_response = asyncio.Event()
     await open_pending_note(monkeypatch, pending, session, store)
     try:
         first = await endpoints["/api/chat_stream"](request({"message": "List my notes"}))
         assert '"type":"ask_user"' in "".join([frame async for frame in first.body_iterator])
         original, = pending
+        original_run_id = agent_runs.get_run_id(session.id)
+        assert original_run_id is not None
         assert published == []  # No automatic sharing when the Notes review appears.
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://mnerys.test") as client:
             req = {"session_id": session.id, "approval_id": original.approval_id, "chat_id": CHAT, "link_id": LINK}
@@ -201,6 +205,7 @@ async def test_browser_transfer_and_real_poll_callback_keep_tool_data_in_mnerys(
             assert exact.claim(owner="alice", session_id=session.id, tool_name="manage_notes",
                                content=original.content, workspace=None)
             effects.append("exact")
+            await release_response.wait()
             yield tool_event_frame({"type": "tool_start", "tool": "manage_notes", "round": 1})
             yield tool_event_frame({"type": "tool_output", "tool": "manage_notes", "round": 1, "exit_code": 0,
                                     "output": "Synthetic note value stays private"})
@@ -214,14 +219,23 @@ async def test_browser_transfer_and_real_poll_callback_keep_tool_data_in_mnerys(
         )
         assert cycle.handled == 1 and conn._cursor.read().previous_id == 98
         assert answers == [{"callback_query_id": "poll-callback", "text": "Decision received"}]
+        # The Bot API ACK is a receipt for the click, not completion.
+        # Bind to the exact detached run registered by this callback and
+        # await its terminal work rather than guessing how long persistence takes.
+        run_id = agent_runs.get_run_id(session.id)
+        assert run_id and run_id != original_run_id
+        run = agent_runs.get_matching_run(session.id, run_id, mode="typed")
+        assert run is not None and run.web_native_notes and run.task is not None
+        if decision_index == 0:
+            assert len(session.history) == 1
+            assert not run.task.done()
+            assert fence.status(owner="alice", session_id=session.id, approval_id=original.approval_id).state != "completed"
+        release_response.set()
+        await asyncio.wait_for(asyncio.shield(run.task), timeout=10)
+        assert run.status == "done"
         target_state = "completed" if decision_index == 0 else "denied"
-        for _ in range(100):
-            if (
-                fence.status(owner="alice", session_id=session.id, approval_id=original.approval_id).state == target_state
-                and len(session.history) == 2
-            ):
-                break
-            await asyncio.sleep(0.01)
+        assert fence.status(owner="alice", session_id=session.id, approval_id=original.approval_id).state == target_state
+        assert [message.role for message in session.history] == ["user", "assistant"]
         assert effects == (["exact"] if decision_index == 0 else [])
         expected_text = "Notes response remains in Mnerys." if decision_index == 0 else "The action was denied."
         assert session.history[-1].content == expected_text
