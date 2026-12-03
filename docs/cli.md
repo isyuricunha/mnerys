@@ -135,7 +135,8 @@ mnerys onboarding skip
 ```
 
 The authenticated account keeps its progress on the Gateway, so another
-client using the same owner can resume it. `status` lists the step names;
+client using the same owner can resume it. In Web, open **Setup
+checklist** from the welcome screen or **More tools**. `status` lists the step names;
 use `finish` after reviewing them all or `restart` to clear their marks.
 `--json` prints the server's saved state. Reviewing or skipping a step
 does not edit your models, memory settings, permissions or Telegram

@@ -2935,3 +2935,9 @@ details a:hover {
   padding: 0.35rem 0.6rem;
   font: inherit;
 }
+
+.onboarding-dialog ol { padding-inline-start: 1.55rem; }
+.onboarding-dialog li { margin-block: 0.3rem; overflow-wrap: anywhere; }
+.onboarding-dialog .is-reviewed { font-weight: 600; }
+#onboarding-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+#onboarding-actions button[hidden] { display: none; }

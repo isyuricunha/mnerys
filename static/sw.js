@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'mnerys-v10-telegram-review';
+const CACHE_NAME = 'mnerys-v11-onboarding';
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -43,7 +43,7 @@ const PRECACHE = [
   '/static/css/00-tokens.css?v=20260929csssplit',
   '/static/css/01-agent-chat.css?v=20260929csssplit',
   '/static/css/02-compare.css?v=20260929csssplit',
-  '/static/css/03-agent-chat.css?v=20261203telegram2',
+  '/static/css/03-agent-chat.css?v=20261203onboarding1',
   '/static/css/04-memory.css?v=20260929csssplit',
   '/static/css/05-documents.css?v=20260929csssplit',
   '/static/css/06-admin-settings.css?v=20260929csssplit',
@@ -87,8 +87,9 @@ const PRECACHE = [
   '/static/js/chatRenderer.js?v=20260914metricssummary1',
   '/static/js/codeRunner.js?v=20260831richtexttools91',
   '/static/js/chatStream.js?v=20260914pdfstrip1',
-  '/static/js/chat.js?v=20261203telegram2',
+  '/static/js/chat.js?v=20261203onboarding1',
   '/static/js/telegramLink.js?v=20261203telegram2',
+  '/static/js/onboarding.js?v=20261203onboarding1',
   '/static/js/agentProfiles.js?v=20261203profilememory2',
   '/static/js/cookbook.js',
   '/static/js/search-chat.js',
