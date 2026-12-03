@@ -1,6 +1,5 @@
 """Owner-scoped passive capability discovery for Gateway clients."""
 
-import json
 from urllib.parse import urlsplit
 
 from core.database import ModelEndpoint
@@ -10,24 +9,31 @@ def list_gateway_models(sessions, owner: str) -> list[dict]:
     """Project enabled, visible IDs without probing providers or loading keys."""
     if not isinstance(owner, str) or not owner:
         raise ValueError("Model discovery needs an authenticated owner")
+    from routes.model_routes import registered_picker_model_ids
+    from src.chatgpt_subscription import is_chatgpt_subscription_base
+
+    # Query only the public projection. The presence flag is enough to
+    # classify legacy keyed proxy endpoints in exactly the same way as Web.
     with sessions() as db:
-        rows = db.query(ModelEndpoint.id, ModelEndpoint.base_url, ModelEndpoint.cached_models).filter(
+        rows = db.query(
+            ModelEndpoint.id, ModelEndpoint.base_url, ModelEndpoint.owner, ModelEndpoint.endpoint_kind,
+            ModelEndpoint.cached_models, ModelEndpoint.hidden_models, ModelEndpoint.pinned_models,
+            (ModelEndpoint.api_key.isnot(None) & (ModelEndpoint.api_key != "")).label("has_api_key"),
+        ).filter(
             ModelEndpoint.is_enabled.is_(True),
             (ModelEndpoint.owner.is_(None)) | (ModelEndpoint.owner == owner),
         ).order_by(ModelEndpoint.id).all()
 
     items = []
-    for endpoint_id, base_url, cached in rows:
+    for endpoint in rows:
+        if is_chatgpt_subscription_base(endpoint.base_url or "") and endpoint.owner != owner:
+            continue
         try:
-            host = urlsplit(base_url or "").hostname or ""
+            host = urlsplit(endpoint.base_url or "").hostname or ""
         except ValueError:
             host = ""
-        if isinstance(cached, str):
-            try:
-                cached = json.loads(cached)
-            except ValueError:
-                continue
-        if isinstance(cached, list):
-            items.extend({"id": name, "host": host, "endpoint_id": endpoint_id}
-                         for name in cached if isinstance(name, str) and name.strip())
+        items.extend(
+            {"id": name, "host": host, "endpoint_id": endpoint.id}
+            for name in registered_picker_model_ids(endpoint, has_api_key=bool(endpoint.has_api_key))
+        )
     return items

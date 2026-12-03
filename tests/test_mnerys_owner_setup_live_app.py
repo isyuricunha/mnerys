@@ -68,6 +68,11 @@ _SCENARIO = textwrap.dedent("""
                                  base_url="https://pinned.invalid/v1", endpoint_kind="api",
                                  cached_models='["vendor/cached"]', pinned_models='["vendor/pinned"]',
                                  is_enabled=True))
+        current_models = http.get("/api/v1/models")
+        assert current_models.status_code == 200, current_models.status_code
+        assert current_models.json()["models"] == [
+            {"id": "vendor/pinned", "host": "pinned.invalid", "endpoint_id": "settings-registry"},
+        ]
         route = {"model": "vendor/pinned", "endpoint_id": "settings-registry",
                  "endpoint_url": "https://ignored.invalid/v1", "expected_revision": "1"}
         hidden_pick = http.patch(web, headers=headers, data={

@@ -854,14 +854,17 @@ def _classify_endpoint(base_url: str, endpoint_kind: str = "auto") -> str:
     return "api"
 
 
-def _effective_endpoint_kind(ep: Any, base_url: str) -> str:
+def _effective_endpoint_kind(
+    ep: Any, base_url: str, *, has_api_key: bool | None = None,
+) -> str:
     """Return explicit kind, with a legacy proxy heuristic for keyed /v1 URLs."""
     kind = _endpoint_kind(ep)
     if kind != "auto":
         return kind
     if _host_match(base_url, "featherless.ai"):
         return "api"
-    if getattr(ep, "api_key", None) and not _is_ollama_base(base_url):
+    keyed = bool(getattr(ep, "api_key", None)) if has_api_key is None else has_api_key
+    if keyed and not _is_ollama_base(base_url):
         try:
             path = (urlparse(base_url).path or "").rstrip("/")
             if path.endswith("/v1") or "/openai" in path:
@@ -1449,10 +1452,13 @@ def _picker_models_for_endpoint(ep, base_url: str, kind: str):
     ), pinned
 
 
-def registered_picker_model_ids(endpoint: ModelEndpoint) -> List[str]:
+def registered_picker_model_ids(
+    endpoint: Any, *, has_api_key: bool | None = None,
+) -> List[str]:
     """Read the visible IDs for one registered endpoint without a provider request."""
     base = _normalize_base(endpoint.base_url)
-    ids, _ = _picker_models_for_endpoint(endpoint, base, _effective_endpoint_kind(endpoint, base))
+    kind = _effective_endpoint_kind(endpoint, base, has_api_key=has_api_key)
+    ids, _ = _picker_models_for_endpoint(endpoint, base, kind)
     return ids
 
 

@@ -60,3 +60,33 @@ def test_catalog_read_failure_is_not_reported_as_an_empty_verified_catalog(monke
         response = client.get("/api/v1/models")
     assert response.status_code == 503
     assert response.json() == {"detail": "Model discovery unavailable"}
+
+
+def test_gateway_catalog_matches_pins_and_hides_without_contacting_provider(monkeypatch, tmp_path):
+    from src import llm_core
+
+    def unexpected_probe(*_args, **_kwargs):
+        raise AssertionError("passive discovery must not call a provider")
+
+    monkeypatch.setattr(llm_core, "list_model_ids", unexpected_probe)
+    engine = create_engine(f"sqlite:///{tmp_path / 'picker-models.db'}")
+    ModelEndpoint.__table__.create(bind=engine)
+    sessions = sessionmaker(bind=engine)
+    endpoints = [
+        ("pinned", "https://pinned.invalid/v1", "api", '["old"]', '["vendor/new"]', None, "alice"),
+        ("empty", "https://empty.invalid/v1", "api", '["hidden"]', "[]", None, "alice"),
+        ("local", "http://localhost:5191", "local", '["a","b"]', '["c"]', '["b"]', None),
+        ("subscription", "https://chatgpt.com/backend-api/codex", "api", '["owned-model"]', None, None, None),
+    ]
+    try:
+        with sessions.begin() as db:
+            for label, url, kind, cached, pinned, hidden, owner in endpoints:
+                db.add(ModelEndpoint(
+                    id=label, name=label, base_url=url, endpoint_kind=kind, is_enabled=True,
+                    cached_models=cached, pinned_models=pinned, hidden_models=hidden, owner=owner,
+                ))
+        assert [(row["endpoint_id"], row["id"]) for row in list_gateway_models(sessions, "alice")] == [
+            ("local", "a"), ("local", "c"), ("pinned", "vendor/new"),
+        ]
+    finally:
+        engine.dispose()
