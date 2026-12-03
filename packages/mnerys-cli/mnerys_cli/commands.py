@@ -11,6 +11,8 @@ import os
 import re
 import subprocess
 import sys
+import stat
+from pathlib import Path
 
 import httpx
 
@@ -386,9 +388,47 @@ def cmd_limits(args: argparse.Namespace) -> int:
 # chat
 # ---------------------------------------------------------------------------
 
+def _read_text_attachments(paths, mode: str) -> list[tuple[str, bytes]]:
+    """Read only the explicitly selected files, without logging names or bytes."""
+    if not paths:
+        return []
+    if mode != "chat" or len(paths) > 4:
+        raise UsageError("Attach at most four text files in read-only chat mode")
+    files = []
+    for value in paths:
+        path = Path(value)
+        suffix = path.suffix.lower()
+        if suffix not in {".txt", ".md"}:
+            raise UsageError("Attachments must be UTF-8 .txt or .md files")
+        try:
+            if not stat.S_ISREG(path.lstat().st_mode):
+                raise OSError
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+            flags |= getattr(os, "O_NONBLOCK", 0)
+            with os.fdopen(os.open(path, flags), "rb") as handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    raise OSError
+                body = handle.read(32769)
+        except (OSError, ValueError):
+            raise UsageError("Could not read a selected regular text file") from None
+        if len(body) > 32768:
+            raise UsageError("Each attachment must be at most 32 KiB")
+        try:
+            decoded = body.decode("utf-8")
+        except UnicodeDecodeError:
+            raise UsageError("Attachments must contain valid UTF-8") from None
+        if not decoded.strip() or "\x00" in decoded:
+            raise UsageError("Each attachment must be nonblank UTF-8 text up to 32 KiB")
+        files.append((suffix[1:], body))
+    if len({body for _, body in files}) != len(files):
+        raise UsageError("Attach each document once")
+    return files
+
+
 def cmd_chat(args: argparse.Namespace) -> int:
     if not args.message:
         raise UsageError("chat requires a message (quote it) or --json input")
+    files = _read_text_attachments(getattr(args, "attach", []), args.mode)
     profiles = load_profiles()
     endpoint, token = resolve_endpoint(profiles, args.profile)
     client = GatewayClient(endpoint, token)
@@ -406,10 +446,14 @@ def cmd_chat(args: argparse.Namespace) -> int:
     turn_id: str | None = None
     session_id: str | None = None
     try:
+        if files and args.session:
+            client.session_settings(args.session)
+        attachment_ids = tuple(client.upload_text_attachment(suffix, body) for suffix, body in files)
         session_id = args.session or _pick_or_create_session(client, endpoint)
         created = client.create_turn(
             session_id, args.message, mode=args.mode,
             idempotency_key=args.idempotency_key,
+            **({"attachment_ids": attachment_ids} if attachment_ids else {}),
         )
         turn_id = created["turn_id"]
         _stream_turn(client, turn_id, session_id, args)

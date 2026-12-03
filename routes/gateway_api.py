@@ -8,6 +8,7 @@ Gateway facade (GatewayTurns), the detached run manager and the durable
 turn records. Capability discovery never grants execution rights.
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -45,6 +46,7 @@ class TurnCreateBody(BaseModel):
     message: str = Field(min_length=1, max_length=200_000)
     idempotency_key: Optional[str] = Field(default=None, max_length=128)
     profile_id: str | None = Field(default=None, pattern=PROFILE_ID_PATTERN)
+    attachment_ids: list[str] = Field(default_factory=list, max_length=4)
 
 
 class ApprovalDecisionBody(BaseModel):
@@ -120,6 +122,39 @@ def _resolve_run(
     return None, None
 
 
+@router.post("/attachments/text", status_code=201)
+async def import_text_attachment(
+    request: Request, response: Response, format: Literal["txt", "md"],
+) -> dict:
+    from src.gateway_owned_text_upload import MAX_IMPORTED_TEXT_BYTES, import_text_mime, store_owned_text_document
+
+    owner, _epoch = _private_gateway_account(request, write=True)
+    # A local filename is not needed in the upload or access logs.
+    name = "text-attachment." + format
+    try:
+        mime = import_text_mime(name)
+        if (request.headers.get("content-type") != mime
+                or request.headers.get("content-encoding", "identity").lower() != "identity"):
+            raise AdmissionDenied(415, "Submit the corresponding plain text or Markdown type")
+        length = request.headers.get("content-length")
+        if length is not None and (not length.isascii() or not length.isdecimal() or len(length) > 10
+                                   or int(length) > MAX_IMPORTED_TEXT_BYTES):
+            raise AdmissionDenied(413, "Text imports may not exceed 32 KiB")
+        payload = bytearray()
+        async for chunk in request.stream():
+            if len(payload) + len(chunk) > MAX_IMPORTED_TEXT_BYTES:
+                raise AdmissionDenied(413, "Text imports may not exceed 32 KiB")
+            payload.extend(chunk)
+        attachment_id = await asyncio.to_thread(
+            store_owned_text_document, request.app.state, owner=owner,
+            origin="gateway-text:" + owner, name=name, payload=bytes(payload),
+        )
+    except AdmissionDenied as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    response.headers["Cache-Control"] = "no-store"
+    return {"attachment_id": attachment_id}
+
+
 @router.post("/turns", status_code=201)
 async def create_turn(body: TurnCreateBody, request: Request) -> dict:
     """Create one admitted turn with an idempotency key and start it detached.
@@ -131,6 +166,19 @@ async def create_turn(body: TurnCreateBody, request: Request) -> dict:
     if getattr(session, "incognito", False):
         raise HTTPException(status_code=403, detail="Incognito sessions are not gateway-turn eligible")
     try:
+        auth = getattr(request.app.state, "auth_manager", None)
+        if auth is not None:
+            from routes.chat_helpers import enforce_owner_chat_limits
+
+            owner = admission.principal.owner_id
+            if not owner or owner not in auth.users:
+                raise HTTPException(403, "An active account is required to start a turn")
+            await asyncio.to_thread(enforce_owner_chat_limits, auth, owner, session)
+        from src.gateway_attachment_context import validate_text_attachment_ids
+
+        attachments = validate_text_attachment_ids(tuple(body.attachment_ids))
+        if attachments and body.mode != "chat":
+            raise AdmissionDenied(422, "Text attachments are available only in read-only chat mode")
         profile_context = load_admitted_profile_context(
             admission, session, body.session_id,
             profile_id=body.profile_id, use_default="profile_id" not in body.model_fields_set,
@@ -138,6 +186,7 @@ async def create_turn(body: TurnCreateBody, request: Request) -> dict:
         return start_admitted_text_turn(
             request.app.state, admission, session, body.message,
             mode=body.mode, idempotency_key=body.idempotency_key, profile_context=profile_context,
+            **({"attachment_ids": attachments} if attachments else {}),
         )
     except AdmissionDenied as exc:
         raise HTTPException(status_code=int(exc.status_code or 403), detail=str(exc)) from exc

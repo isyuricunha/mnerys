@@ -1063,7 +1063,8 @@ to make the two clients look the same.
 | --- | --- |
 | Setup checklist | Shared progress, skip/resume, a stale revision check, and restart verified. Full configuration and provider testing are still separate. |
 | Private Web reminders | Shared create/list/cancel and the same committed receipt. Web renders the notice; CLI can inspect its receipt metadata. Telegram delivery is not part of this proof. |
-| Saved conversations | CLI list/history read persisted Gateway data. Signed-in Web name and reasoning edits and noninteractive CLI edits share revision-checked storage; authenticated application and installed CLI tests cover rejection without partial changes. Other model-picker paths, attachments and recovery remain separate. |
+| Saved conversations | CLI list/history read persisted Gateway data. Signed-in Web name and reasoning edits and noninteractive CLI edits share revision-checked storage; authenticated application and installed CLI tests cover rejection without partial changes. Other model-picker paths and recovery remain separate. |
+| Text attachments | Noninteractive CLI text imports and Web history use the same owner-checked upload and persisted chat flow. Synthetic provider plus real SQLite/PostgreSQL 17 verified ordinary message and attachment remain separate and tools stay blocked. Broader media parity is not verified. |
 | Models, agent profiles, permissions and approvals | CLI can inspect approval history and a pending-action summary. A regular bearer token does not gain decision authority. Continue validating setup, configuration and the interactive review path. |
 | General workflows and resume | Existing Web scheduler functionality and CLI summaries are not the same lifecycle. The one-time reminder is the proven subset. |
 

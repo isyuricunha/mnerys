@@ -126,6 +126,19 @@ def start_admitted_text_turn(
             return previous
         require_idle_transport_session(session_id)
 
+    ports = getattr(services, "chat_context_ports", None)
+    if not callable(getattr(ports, "extract_preset", None)):
+        ports = LegacyChatContextPorts()
+    if attachment_ids:
+        from src.gateway_attachment_context import resolve_admitted_attachments, validate_text_attachment_ids
+
+        if mode != "chat":
+            raise AdmissionDenied(422, "Text attachments are available only in read-only chat mode")
+        resolve_admitted_attachments(
+            attachment_ids=validate_text_attachment_ids(attachment_ids), owner=owner,
+            upload_handler=getattr(services.chat_handler, "upload_handler", None), ports=ports,
+        )
+
     if records is not None:
         try:
             records.open_turn(
@@ -141,9 +154,6 @@ def start_admitted_text_turn(
                 raise AdmissionDenied(409, "This transport update can no longer be delivered") from None
             return previous
 
-    ports = getattr(services, "chat_context_ports", None)
-    if not callable(getattr(ports, "extract_preset", None)):
-        ports = LegacyChatContextPorts()
     delivered = services.gateway_turns.open_composed_text_events(
         admission, session, context_owner=owner, request=TextTurnRequest(message, attachment_ids=attachment_ids),
         ports=ports, chat_handler=services.chat_handler, chat_processor=services.chat_processor,

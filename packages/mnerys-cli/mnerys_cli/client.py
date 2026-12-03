@@ -5,6 +5,7 @@ agent loop, and it never renders decisions for approvals.
 """
 
 import json
+import re
 from typing import Any, Self
 from urllib.parse import quote
 
@@ -38,12 +39,17 @@ class GatewayClient:
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.token}"} if self.token else {}
 
-    def _request(self, method: str, path: str, *, json_body=None, params=None) -> httpx.Response:
+    def _request(
+        self, method: str, path: str, *, json_body=None, params=None,
+        content: bytes | None = None, content_type: str | None = None,
+    ) -> httpx.Response:
+        headers = self._headers()
+        options: dict[str, Any] = {"json": json_body, "params": params}
+        if content_type:
+            headers["Content-Type"] = content_type
+            options["content"] = content
         try:
-            response = self._client.request(
-                method, self.endpoint + path, headers=self._headers(),
-                json=json_body, params=params,
-            )
+            response = self._client.request(method, self.endpoint + path, headers=headers, **options)
         except httpx.TransportError as exc:
             raise MnerysCliError(f"Could not reach {self.endpoint}: {exc}") from exc
         if response.status_code in (401, 403):
@@ -90,15 +96,33 @@ class GatewayClient:
 
     def create_turn(
         self, session_id: str, message: str, *, mode: str = "chat",
-        idempotency_key: str | None = None,
+        idempotency_key: str | None = None, attachment_ids: tuple[str, ...] = (),
     ) -> dict:
         body: dict[str, Any] = {
             "session_id": session_id, "message": message, "mode": mode,
         }
         if idempotency_key:
             body["idempotency_key"] = idempotency_key
+        if attachment_ids:
+            body["attachment_ids"] = list(attachment_ids)
         response = self._request("POST", "/api/v1/turns", json_body=body)
         return response.json()
+
+    def upload_text_attachment(self, format: str, body: bytes) -> str:
+        mime = {"txt": "text/plain", "md": "text/markdown"}.get(format)
+        if not mime:
+            raise MnerysCliError("Only plain text and Markdown can be attached")
+        response = self._request("POST", "/api/v1/attachments/text",
+                                 params={"format": format}, content=body, content_type=mime)
+        try:
+            data = response.json()
+            identifier = data.get("attachment_id") if isinstance(data, dict) else None
+            if (response.status_code != 201 or not isinstance(identifier, str)
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,255}", identifier)):
+                raise ValueError
+        except ValueError:
+            raise MnerysCliError("Gateway did not confirm the attachment") from None
+        return identifier
 
     def turn_snapshot(self, turn_id: str) -> dict:
         response = self._request("GET", f"/api/v1/turns/{turn_id}")

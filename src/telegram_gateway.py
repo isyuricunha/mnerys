@@ -138,26 +138,17 @@ def start_linked_telegram_text(
 
 
 def _store_owned_text_document(services, *, owner: str, bot_id: int, actor: int, suffix: str, payload: bytes) -> str:
-    from io import BytesIO
-    from fastapi import HTTPException
-    from starlette.datastructures import Headers, UploadFile
+    from src.gateway_owned_text_upload import store_owned_text_document
 
-    handler = getattr(getattr(services, "chat_handler", None), "upload_handler", None)
-    if not callable(getattr(handler, "save_upload", None)) or not callable(getattr(handler, "resolve_upload", None)):
-        raise AdmissionDenied(503, "The owner upload service is unavailable")
-    mime = "text/markdown" if suffix == ".md" else "text/plain"
-    with BytesIO(payload) as source:
-        uploaded = UploadFile(source, filename="telegram-attachment" + suffix, headers=Headers({"content-type": mime}))
-        try:
-            accepted = handler.save_upload(uploaded, f"telegram:{bot_id}:{actor}", owner=owner)
-        except HTTPException as exc:
-            status = 503 if exc.status_code == 429 else 422
-            raise AdmissionDenied(status, "The text document did not pass owner upload checks") from None
-    attachment_id = accepted.get("id") if isinstance(accepted, dict) else None
-    meta = handler.resolve_upload(attachment_id, owner=owner) if isinstance(attachment_id, str) else None
-    if not isinstance(meta, dict) or meta.get("owner") != owner:
-        raise AdmissionDenied(409, "Text upload ownership could not be confirmed")
-    return attachment_id
+    try:
+        return store_owned_text_document(
+            services, owner=owner, origin=f"telegram:{bot_id}:{actor}",
+            name="telegram-attachment" + suffix, payload=payload,
+        )
+    except AdmissionDenied as exc:
+        if exc.status_code == 429:
+            raise AdmissionDenied(503, "The owner upload service is temporarily rate-limited") from None
+        raise
 
 
 async def start_linked_telegram_document(

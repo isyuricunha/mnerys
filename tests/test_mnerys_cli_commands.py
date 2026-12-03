@@ -317,3 +317,59 @@ def test_cli_approvals_display_without_exposing_or_sending_actions(monkeypatch, 
     assert json.loads(visible)["decision_channel"] == "interactive_owner"
     assert dict(requests[-1].url.params) == {"session_id": "chat-1", "summary": "true"}
     assert all(request.method == "GET" for request in requests)
+
+
+def test_chat_uploads_only_explicit_text_and_forwards_the_confirmed_reference(
+    monkeypatch, tmp_path, capsys,
+):
+    import signal
+    from mnerys_cli.cli import main
+
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(signal, "signal", lambda *_args: None)
+    file = tmp_path / "local-private-name.md"
+    content = "Fixture text from the local file."
+    file.write_text(content, encoding="utf-8")
+    calls = []
+    streamed = []
+
+    def respond(request):
+        calls.append(request)
+        if request.url.path == "/api/v1/sessions/chat-1/settings":
+            return _ok_json({"id": "chat-1", "revision": 0})
+        if request.url.path == "/api/v1/attachments/text":
+            assert request.content.decode() == content
+            assert request.headers["Content-Type"] == "text/markdown"
+            assert dict(request.url.params) == {"format": "md"}
+            return _ok_json({"attachment_id": "upload-123.md"}, 201)
+        assert request.url.path == "/api/v1/turns"
+        assert json.loads(request.content) == {
+            "session_id": "chat-1", "message": "Summary please", "mode": "chat",
+            "attachment_ids": ["upload-123.md"],
+        }
+        return _ok_json({"turn_id": "test-turn"}, 201)
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token, **kw: GatewayClient(
+        endpoint, token, transport=_transport(respond), **kw,
+    ))
+    monkeypatch.setattr(commands, "_stream_turn", lambda _client, turn, session, _args: streamed.append((turn, session)))
+    assert main(["chat", "--mode", "agent", "--session", "chat-1", "--attach", str(file), "check"]) == 2
+    assert not calls
+    assert main(["chat", "--session", "chat-1", "--attach", str(file), "Summary please"]) == 0
+    assert streamed == [("test-turn", "chat-1")]
+    assert [request.url.path for request in calls] == [
+        "/api/v1/sessions/chat-1/settings", "/api/v1/attachments/text", "/api/v1/turns",
+    ]
+    assert str(file) not in str(calls) and content not in capsys.readouterr().out
+
+
+def test_invalid_local_file_prevents_all_network_calls(tmp_path):
+    file = tmp_path / "binary.txt"
+    file.write_bytes(b"\x00\xff")
+    with pytest.raises(MnerysCliError, match="UTF-8"):
+        commands._read_text_attachments([str(file)], "chat")
+    summary = tmp_path / "oversized.md"
+    summary.write_bytes(b"a" * 32769)
+    with pytest.raises(MnerysCliError, match="32 KiB"):
+        commands._read_text_attachments([str(summary)], "chat")

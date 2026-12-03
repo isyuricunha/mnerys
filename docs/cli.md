@@ -177,6 +177,19 @@ The noninteractive CLI shows approval status and effects only. It does
 not print the raw action or allow a delegated token to approve it.
 Review the full action and decide in the signed-in Web conversation.
 
+## Text attachments
+
+```bash
+mnerys chat --session SESSION_ID --attach notes.md 'Summarize the attachment.'
+```
+
+Use up to four distinct, regular UTF-8 `.txt` or `.md` files, at most
+32 KiB each. This is a read-only chat turn, not an agent tool or a
+filesystem grant. The selected file bytes go to your Gateway for the
+reply; local filenames are not sent. Web sees the saved message and
+an owner-scoped attachment reference. Images and other non-text
+formats are not supported by this CLI path.
+
 ## Workflow history
 
 ```bash

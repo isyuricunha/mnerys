@@ -196,7 +196,7 @@ if prefs_path := os.environ.get("MNERYS_TEST_FIXTURE_PREFS_PATH"):
     from routes import prefs_routes
 
     prefs_routes.PREFS_FILE = prefs_path
-    app.state.auth_manager = SimpleNamespace(users={"alice": {"created": 100.0}})
+    app.state.auth_manager = SimpleNamespace(users={"alice": {"created": 100.0}}, get_privileges=lambda _owner: {})
     app.state.gateway_reminders = GatewayReminders(factory, {"alice": 100.0}.get)
 app.state.session_manager = FixtureManager(factory)
 app.state.gateway_turns = FakeComposer()

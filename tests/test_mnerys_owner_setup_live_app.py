@@ -63,6 +63,14 @@ _SCENARIO = textwrap.dedent("""
         stale = http.patch(web, headers=headers, data={"name": "Stale rename", "expected_revision": "0"})
         assert stale.status_code == 409
         assert http.get(shared + "/settings").json()["revision"] == 1
+        text_import = http.post("/api/v1/attachments/text?format=md",
+                                headers={**headers, "Content-Type": "text/markdown"},
+                                content=b"Fixture text. No outbound model called.")
+        assert text_import.status_code == 201, text_import.status_code
+        assert set(text_import.json()) == {"attachment_id"}
+        assert app.state.chat_handler.upload_handler.resolve_upload(
+            text_import.json()["attachment_id"], owner=creds["username"],
+        )["name"] == "text-attachment.md"
         progress = http.patch(checklist, headers=headers, json={"action": "resume", "revision": 0})
         assert progress.status_code == 200, progress.status_code
         review = http.patch(checklist, headers=headers,
