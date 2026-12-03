@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from core.database import TelegramReplyTarget
+from core.database import GatewayTurn, TelegramReplyTarget
 from src.telegram_ingress import TelegramInbound, require_telegram_inbound
 
 
@@ -33,6 +33,9 @@ def project_telegram_reply_target(update: TelegramInbound, turn_id: str):
     return project
 
 
+_FINISHED = {"sent", "not_deliverable", "unknown", "rejected"}
+
+
 class SqlTelegramReplyTargets:
     def __init__(self, sessions: Callable):
         self._sessions = sessions
@@ -45,3 +48,27 @@ class SqlTelegramReplyTargets:
             return SavedTelegramTarget(
                 row.turn_id, row.bot_id, row.update_id, row.chat_id, row.message_date, row.link_id,
             )
+
+
+    def ready_turn_ids(self, *, bot_id: int, limit: int = 8) -> list[str]:
+        """Select only final (not awaiting approval) targets for this bot."""
+        if type(limit) is not int or not 1 <= limit <= 32:
+            raise ValueError("Invalid Telegram reply batch size")
+        with self._sessions() as db:
+            rows = db.query(TelegramReplyTarget.turn_id).join(
+                GatewayTurn, GatewayTurn.id == TelegramReplyTarget.turn_id,
+            ).filter(
+                TelegramReplyTarget.bot_id == bot_id,
+                TelegramReplyTarget.delivery_status == "pending",
+                GatewayTurn.status.in_(("completed", "failed", "cancelled", "interrupted")),
+            ).order_by(TelegramReplyTarget.message_date, TelegramReplyTarget.turn_id).limit(limit)
+            return [row.turn_id for row in rows]
+
+    def finish(self, *, bot_id: int, turn_id: str, status: str) -> bool:
+        if status not in _FINISHED:
+            raise ValueError("Invalid Telegram reply outcome")
+        with self._sessions.begin() as db:
+            return db.query(TelegramReplyTarget).filter(
+                TelegramReplyTarget.bot_id == bot_id, TelegramReplyTarget.turn_id == turn_id,
+                TelegramReplyTarget.delivery_status == "pending",
+            ).update({"delivery_status": status}, synchronize_session=False) == 1

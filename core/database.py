@@ -405,6 +405,7 @@ class TelegramReplyDelivery(Base):
     link_id = Column(String(32), nullable=False)
     chat_id = Column(BigInteger, nullable=False)
     sent_message_id = Column(BigInteger, nullable=True)
+    reserved_at = Column(BigInteger, nullable=False)
     status = Column(String(16), nullable=False)
 
 
@@ -440,6 +441,8 @@ class TelegramReplyTarget(Base):
     chat_id = Column(BigInteger, nullable=False)
     message_date = Column(BigInteger, nullable=False)
     link_id = Column(String(32), nullable=False)
+    delivery_status = Column(String(16), nullable=False, default="pending")
+    __table_args__ = (Index("ix_telegram_reply_targets_pending", "bot_id", "delivery_status", "message_date"),)
 
 
 class GatewayTurnEvent(Base):

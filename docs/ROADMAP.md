@@ -907,7 +907,9 @@ and real SQLite, not a live bot. Native long polling can receive
 updates without a public inbound endpoint. One tested poll cycle saves
 the handled prefix as a SQL cursor and does not acknowledge a message
 that is still blocked by a busy session. It does not remove configured
-webhooks. Startup/lifecycle wiring, progress edits, approvals, group
+webhooks. A separate bounded delivery pass recovers completed replies
+from SQLite after restart and does not export running or pending-approval
+contents. Startup/lifecycle wiring, progress edits, approvals, group
 links, browser onboarding and live acceptance remain open. Keep turn and reply receipts at least as long as the
 24-hour Telegram update window. The active-turn
 guard is in-process; a multi-worker deployment needs a shared session

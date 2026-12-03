@@ -35,9 +35,9 @@ def transport(tmp_path):
         engine.dispose()
 
 
-def _update(*, generation="a" * 32):
+def _update(*, generation="a" * 32, update_id=1):
     bindings = {(CHAT, CHAT, None): TelegramBinding("alice", "chat", "epoch", NOW - 10, generation)}
-    raw = {"update_id": 1, "message": {
+    raw = {"update_id": update_id, "message": {
         "message_id": 2, "date": NOW - 1, "from": {"id": CHAT, "is_bot": False},
         "chat": {"id": CHAT, "type": "private"}, "text": "Synthetic question",
     }}
@@ -151,7 +151,7 @@ def test_reserved_before_process_loss_is_not_permitted_a_second_attempt(transpor
     update, bindings = _update()
     turn = _record(records, update, "Reply after loss")
     state = SqlTelegramReplyDelivery(factory)
-    assert state.reserve((BOT, turn, 0), update.binding.link_id, CHAT) is None
+    assert state.reserve((BOT, turn, 0), update.binding.link_id, CHAT, now=NOW - 61) is None
     api = TelegramBotApi(f"{BOT}:synthetic", transport=lambda *_: pytest.fail("Attempt already reserved"))
     assert deliver_completed_telegram_reply(
         turn, api=api, bindings=bindings, records=records, targets=SqlTelegramReplyTargets(factory),
@@ -185,3 +185,47 @@ def test_turn_and_reply_target_are_atomic_and_no_raw_message_is_saved(transport)
     assert restored.link_id == update.binding.link_id
     assert set(vars(restored)) == {"turn_id", "bot_id", "update_id", "chat_id", "message_date", "link_id"}
     assert update.content not in repr(restored)
+
+
+@pytest.mark.asyncio
+async def test_background_pass_resumes_only_ready_unsettled_replies(transport):
+    from src.telegram_reply_worker import TelegramReplyBatch, run_telegram_reply_batch
+
+    factory, records = transport
+    running, bindings = _update(update_id=1)
+    ready, _ = _update(update_id=2)
+    awaiting, _ = _update(update_id=3)
+    running_id = _record(records, running, "still running", status="running")
+    ready_id = _record(records, ready, "finished response")
+    _record(records, awaiting, "not approved", status="awaiting_approval")
+    sent = []
+
+    def post(path, body):
+        sent.append(json.loads(body)["text"])
+        return _response(len(sent))
+
+    api = TelegramBotApi(f"{BOT}:synthetic", transport=post)
+    targets = SqlTelegramReplyTargets(factory)
+    receipts = SqlTelegramReplyDelivery(factory)
+    assert receipts.reserve((BOT, ready_id, 0), ready.binding.link_id, CHAT, now=NOW) is None
+
+    async def pass_at(now):
+        return await run_telegram_reply_batch(
+            api=api, bindings=bindings, records=records, targets=SqlTelegramReplyTargets(factory),
+            receipts=SqlTelegramReplyDelivery(factory), clock=lambda: now,
+        )
+
+    # A second dispatcher will not mark an actively reserved send terminal.
+    assert await pass_at(NOW + 20) == TelegramReplyBatch(0, 0)
+    assert targets.ready_turn_ids(bot_id=BOT) == [ready_id]
+    # After process loss, mark the old send unknown; never duplicate it.
+    assert await pass_at(NOW + 61) == TelegramReplyBatch(1, 0)
+    assert targets.ready_turn_ids(bot_id=BOT) == []
+    assert sent == []
+    records.finalize_turn(turn_id=running_id, owner="alice", status="completed")
+    assert await pass_at(NOW + 62) == TelegramReplyBatch(1, 1)
+    assert await pass_at(NOW + 63) == TelegramReplyBatch(0, 0)
+    assert sent == ["still running"]
+    with factory() as db:
+        assert db.get(TelegramReplyTarget, ready_id).delivery_status == "unknown"
+        assert db.get(TelegramReplyTarget, running_id).delivery_status == "sent"
