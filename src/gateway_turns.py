@@ -293,13 +293,19 @@ def _require_persisted_notes_web_profile(
             "allow_once", "approve", "approve_task", "deny",
         }:
             raise AdmissionDenied(403, "Invalid persisted review decision")
-        if admission.principal.delegated:
-            raise AdmissionDenied(403, "A delegated token cannot approve an action")
-        read_admitted_pending_review(
-            admission, session, store, request.approval_id,
-            context_owner=context_owner,
-        )
-        pending = store.peek(request.approval_id)
+        if settings.telegram_decision is None:
+            if admission.principal.delegated:
+                raise AdmissionDenied(403, "A delegated token cannot approve an action")
+            read_admitted_pending_review(
+                admission, session, store, request.approval_id, context_owner=context_owner,
+            )
+            pending = store.peek(request.approval_id)
+        else:
+            pending, _ = inspect_admitted_tool_approval(
+                admission, request.approval_id, request.decision, plan_mode=False,
+                internal_tool_request=False, store=store, session=session,
+                telegram_decision=settings.telegram_decision,
+            )
         if pending is None:
             raise AdmissionDenied(409, "Pending review no longer exists")
         require_persisted_native_review_origin(session, pending)

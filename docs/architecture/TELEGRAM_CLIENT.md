@@ -62,6 +62,7 @@ the note contents, model text, approval digest or tool input. A confirmed
 Bot API card supplies the exact message identity. Only that private chat's
 authorized sender can resolve the matching control once before expiry.
 The resolved proof permits only one specific action or denial; it is not
-a browser credential. The durable Notes decision fence and a continuation
-through the shared Gateway are still required before this feature is
-exposed. Connecting Telegram text does not enable approvals.
+a browser credential. Local fixtures verify the same fenced Notes
+Gateway continuation for an exact allow-once or denial. The connector
+does not yet expose the review handoff or invoke that continuation
+from runtime callbacks. Connecting Telegram text does not enable approvals.

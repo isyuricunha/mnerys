@@ -152,6 +152,8 @@ class TrustedTextTurnSettings:
     # plan/compare modifiers. The adapter owns parsing/normalization; these
     # are never deserialized from raw request fields by the composer.
     preset_id: str | None = None
+    # One exact server-issued approval callback, never deserialized from input.
+    telegram_decision: Any = field(default=None, repr=False)
     profile_context: AdmittedProfileContext | None = field(default=None, repr=False)
     recall_profile_memory: bool = False
     thinking_mode: str | None = None
@@ -427,6 +429,14 @@ async def stream_composed_text_turn(
     native_tool_persistence = bool(
         persistence is not None and settings.persist_verified_native_tools
     )
+    if settings.telegram_decision is not None and (
+        not continuation or not native_tool_persistence
+        or settings.offered_tools != frozenset({"manage_notes"})
+        or settings.max_tool_calls != 1 or persistence.before_approval_consume is None
+        or settings.incognito or settings.compare_mode or settings.plan_mode
+        or settings.active_document_id is not None or settings.workspace is not None
+    ):
+        raise AdmissionDenied(403, "Telegram approvals require the fenced native Notes continuation")
     if settings.persist_verified_native_tools and (
         not native_tool_persistence
         or not settings.offered_tools
@@ -453,12 +463,16 @@ async def stream_composed_text_turn(
         raise AdmissionDenied(403, "Trusted approval store is required")
     pending = None
     decision = None
+    telegram_review = (
+        {"session": session, "telegram_decision": settings.telegram_decision}
+        if settings.telegram_decision is not None else {}
+    )
     document_bound = False
     filesystem_bound = False
     if continuation:
         pending, decision = inspect_admitted_tool_approval(
             admission, request.approval_id, request.decision,
-            plan_mode=False, internal_tool_request=False, store=store,
+            plan_mode=False, internal_tool_request=False, store=store, **telegram_review,
         )
         origin_receipt = None
         if native_tool_persistence:
@@ -471,7 +485,7 @@ async def stream_composed_text_turn(
                 persistence.before_approval_consume(pending, origin_receipt, decision)
             resolution = consume_admitted_tool_approval(
                 admission, request.approval_id, decision,
-                plan_mode=False, internal_tool_request=False, store=store,
+                plan_mode=False, internal_tool_request=False, store=store, **telegram_review,
             )
             yield _approval_decision_frame(resolution, native_tool_events)
             yield 'data: ' + json.dumps({"type": "final_response", "content": "The action was denied."}) + '\n\n'
@@ -629,7 +643,7 @@ async def stream_composed_text_turn(
         # button label or the restored retrieval query.
         original_authority = authority_for_admitted_turn(
             admission, message, workspace=workspace, history=[], policy=policy,
-            internal_tool_request=False, exact_approval=ExactToolApproval(pending),
+            internal_tool_request=False, exact_approval=ExactToolApproval(pending), **telegram_review,
         )
         try:
             operation = ExactOperation.normalize(pending.tool_name, pending.content)
@@ -801,6 +815,7 @@ async def stream_composed_text_turn(
         active_document=active_document is not None,
         internal_tool_request=False,
         exact_approval=ExactToolApproval(pending) if pending is not None else None,
+        **telegram_review,
     )
 
     if tools_enabled:
@@ -902,7 +917,7 @@ async def stream_composed_text_turn(
         # yielding the decision and handing off to the existing Agent Loop.
         resolution = consume_admitted_tool_approval(
             admission, request.approval_id, decision,
-            plan_mode=False, internal_tool_request=False, store=store,
+            plan_mode=False, internal_tool_request=False, store=store, **telegram_review,
         )
         if resolution.pending is not pending:
             raise AdmissionDenied(409, "Approval changed while preparing its continuation")
