@@ -43,7 +43,7 @@ from routes.gateway_text_adapter import (
     start_strict_text_web_response, resume_strict_text_web_response,
 )
 from src.agent_profiles import PROFILE_ID_PATTERN
-from src.gateway_admission import AdmissionDenied
+from src.gateway_admission import AdmissionDenied, require_active_input_session
 from src.gateway_agent_profile_context import load_admitted_profile_context
 from src.gateway_web_notes_profile import select_restricted_notes_web_input
 from src.gateway_turn_composer import ToolApprovalTurnRequest
@@ -2107,6 +2107,13 @@ def _resolve_prompt_thinking_mode(explicit_mode, preset_id, preset_manager):
     return None
 
 
+def _require_active_web_chat_input(session) -> None:
+    try:
+        require_active_input_session(session)
+    except AdmissionDenied as denied:
+        raise HTTPException(denied.status_code, denied.detail) from None
+
+
 def setup_chat_routes(
     session_manager,
     chat_handler,
@@ -2148,6 +2155,7 @@ def setup_chat_routes(
             sess = session_manager.get_session(session)
         except KeyError:
             raise HTTPException(404, f"Session '{session}' not found")
+        _require_active_web_chat_input(sess)
         session_mode = str(getattr(sess, "thinking_mode", "") or "off").lower()
         if session_mode in {"on", "off"}:
             thinking_mode = session_mode
@@ -2465,6 +2473,8 @@ def setup_chat_routes(
             )
             if _native_input is None:
                 raise HTTPException(400, "Unsupported native notes Web request")
+            if not isinstance(_native_input, ToolApprovalTurnRequest):
+                _require_active_web_chat_input(_native_session)
             if isinstance(_native_input, ToolApprovalTurnRequest):
                 # An opaque button label is never authority. Match the
                 # existing Web-only interactive approval checks *before*
@@ -2827,6 +2837,8 @@ def setup_chat_routes(
             # but BEFORE loading. Prevents cross-user session hijack.
             _admitted_session = _verify_session_owner(request, session)
             sess = session_manager.get_session(session)
+            if not tool_approval_id:
+                _require_active_web_chat_input(sess)
             if chat_mode == "agent":
                 # Search/Shell are native server-governed tool capabilities,
                 # not mutable Web composer opt-ins. Never auto-prefetch Web.

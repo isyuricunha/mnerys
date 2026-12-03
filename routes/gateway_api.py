@@ -25,7 +25,7 @@ from src.agent_profiles import PROFILE_ID_PATTERN, public_profile
 from src.onboarding_progress import STEPS, OnboardingAction, OnboardingConflict, OnboardingStep
 from src.gateway_agent_profile_context import load_admitted_profile_context
 from src.gateway_admission import (
-    AdmissionDenied, GatewayAdmission, SessionOwnership,
+    AdmissionDenied, GatewayAdmission, SessionOwnership, require_active_input_session,
 )
 from src.gateway_text_launch import start_admitted_text_turn
 from src.gateway_turn_records import TurnRecordError
@@ -208,6 +208,7 @@ async def create_turn(body: TurnCreateBody, request: Request) -> dict:
     if getattr(session, "incognito", False):
         raise HTTPException(status_code=403, detail="Incognito sessions are not gateway-turn eligible")
     try:
+        require_active_input_session(session)
         await asyncio.to_thread(_enforce_gateway_turn_limits, request, admission, session)
         from src.gateway_attachment_context import validate_text_attachment_ids
 

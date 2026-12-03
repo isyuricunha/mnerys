@@ -97,6 +97,12 @@ class GatewayAdmission:
         )
 
 
+def require_active_input_session(session: object) -> None:
+    """Archiving allows historical inspection, not a new chat turn."""
+    if getattr(session, "archived", False) is True:
+        raise AdmissionDenied(409, "Restore the conversation before starting a new turn")
+
+
 def _valid_owner(value: object) -> bool:
     return isinstance(value, str) and bool(value.strip())
 

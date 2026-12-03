@@ -7,7 +7,7 @@ from typing import Any
 import uuid
 
 from src import agent_runs
-from src.gateway_admission import AdmissionDenied, AdmittedSession
+from src.gateway_admission import AdmissionDenied, AdmittedSession, require_active_input_session
 from src.gateway_agent_profile_context import AdmittedProfileContext
 from src.gateway_context_admission import owner_for_admitted_context
 from src.gateway_turn_composer import TextTurnRequest, TrustedTextTurnSettings
@@ -102,6 +102,7 @@ def start_admitted_text_turn(
     owner = owner_for_admitted_context(admission, session, session_id)
     if not owner:
         raise AdmissionDenied(403, "An authenticated owner is required to start a turn")
+    require_active_input_session(session)
     if getattr(session, "incognito", False):
         raise AdmissionDenied(403, "Incognito sessions are not gateway-turn eligible")
     records = getattr(services, "gateway_turn_records", None)
