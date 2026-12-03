@@ -2,6 +2,8 @@ import re
 from pathlib import Path
 
 
+from tests.helpers.stylesheets import stylesheet_cache_version, stylesheet_urls
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -61,3 +63,15 @@ def test_local_modules_have_one_identity_across_imports_html_and_cache():
         if len(versions) > 1
     }
     assert not conflicts, f"local modules loaded under multiple URL identities: {conflicts}"
+
+
+def test_app_shell_and_offline_precache_use_one_cascade_revision():
+    revision = stylesheet_cache_version()
+    index = (ROOT / "static/index.html").read_text(encoding="utf-8")
+    service_worker = (ROOT / "static/sw.js").read_text(encoding="utf-8")
+    preload = f"/static/app.js?v={revision}"
+    assert index.count(f'"{preload}"') == 2  # Preload and executable module.
+    assert f"'/static/sw.js?v={revision}'" in index
+    precached_styles = set(re.findall(r"'(/static/css/[^']+)'", service_worker))
+    assert precached_styles == set(stylesheet_urls())
+    assert f"'{preload}'" in service_worker
