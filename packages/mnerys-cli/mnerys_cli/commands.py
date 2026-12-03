@@ -11,6 +11,8 @@ import os
 import subprocess
 import sys
 
+import httpx
+
 from mnerys_cli.version import distribution_version
 from mnerys_cli.client import GatewayClient
 from mnerys_cli.config import (
@@ -37,6 +39,14 @@ def cmd_connect(args: argparse.Namespace) -> int:
     endpoint = args.endpoint or os.environ.get("MNERYS_ENDPOINT")
     if not endpoint:
         raise UsageError("connect requires --endpoint (or MNERYS_ENDPOINT)")
+    try:
+        parsed = httpx.URL(endpoint)
+        if (parsed.scheme not in {"http", "https"} or not parsed.host
+                or parsed.userinfo or parsed.query or parsed.fragment):
+            raise ValueError
+        endpoint = str(parsed).rstrip("/")
+    except (httpx.InvalidURL, ValueError):
+        raise UsageError("Provide an HTTP(S) Gateway base URL without credentials, query or fragment") from None
     token: str | None = os.environ.get("MNERYS_TOKEN")
     if not token:
         if args.token_stdin:
@@ -50,8 +60,14 @@ def cmd_connect(args: argparse.Namespace) -> int:
                 raise Cancelled("interrupted") from None
         else:
             token = None
+    count = None
+    if args.verify:
+        with GatewayClient(endpoint, token, timeout=10) as client:
+            count = client.verify_connection()
     save_profile(args.profile, endpoint, token)
-    print(f"Profile '{args.profile}' configured for {endpoint.rstrip('/')}")
+    print(f"Profile '{args.profile}' configured for {endpoint}")
+    if count is not None:
+        print(f"Gateway v1 connection verified ({count} models visible); no inference run.")
     return 0
 
 

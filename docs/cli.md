@@ -118,6 +118,13 @@ server conversations, models or preferences. An empty token replaces the
 saved credential rather than sending a previous token to the new endpoint.
 Existing unambiguous legacy profiles keep working until reconfigured.
 
+Add `--verify` to check the endpoint and supplied credential against
+the authenticated Gateway v1 model catalog before saving. A failed
+check leaves the old profile unchanged. The check does not send a
+prompt or run inference; zero visible models is a valid connection
+that still needs a model configured. Omit the flag to configure a
+profile offline and test it later with `mnerys doctor`.
+
 ## Remote mode
 
 Remote mode points `chat`, `agents`, `models`, `tools` and `doctor` at an

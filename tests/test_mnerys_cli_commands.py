@@ -215,3 +215,47 @@ def test_new_profile_spelling_does_not_alias_another_credential(tmp_path, monkey
     reread = load_profiles()
     assert config.resolve_endpoint(reread, "test/work") == ("https://first.invalid", "first-fixture")
     assert config.resolve_endpoint(reread, "test_work") == ("https://second.invalid", "second-fixture")
+
+
+@pytest.mark.parametrize("status,body,exit_code", [
+    (200, {"models": []}, 0),
+    (200, {"healthy": True}, 1),
+    (302, {"models": []}, 1),
+    (401, {"detail": "fixture-body-must-not-be-printed"}, 4),
+])
+def test_connect_verify_checks_v1_before_replacing_profile(
+    tmp_path, monkeypatch, capsys, status, body, exit_code,
+):
+    from mnerys_cli.cli import main
+    from mnerys_cli.config import resolve_endpoint
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.delenv("MNERYS_ENDPOINT", raising=False)
+    monkeypatch.delenv("MNERYS_TOKEN", raising=False)
+    save_profile("work", "https://original.invalid", "old-fixture")
+    attempts = []
+
+    def respond(request):
+        attempts.append(request)
+        return _ok_json(body, status)
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token, **kw: GatewayClient(
+        endpoint, token, transport=_transport(respond), **kw,
+    ))
+    assert main([
+        "connect", "--profile", "work", "--verify",
+        "--endpoint", "https://replacement.invalid", "--token", "new-fixture",
+    ]) == exit_code
+
+    assert len(attempts) == 1
+    assert attempts[0].method == "GET"
+    assert attempts[0].url.path == "/api/v1/models"
+    assert attempts[0].headers["authorization"] == "Bearer new-fixture"
+    output = capsys.readouterr()
+    assert "new-fixture" not in output.out + output.err
+    assert "fixture-body-must-not-be-printed" not in output.err
+    if exit_code == 0:
+        assert resolve_endpoint(load_profiles(), "work") == ("https://replacement.invalid", "new-fixture")
+        assert "no inference run" in output.out
+    else:
+        assert resolve_endpoint(load_profiles(), "work") == ("https://original.invalid", "old-fixture")

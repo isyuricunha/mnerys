@@ -70,6 +70,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="read the API token from stdin (avoid shell history)",
     )
 
+    connect.add_argument(
+        "--verify", action="store_true",
+        help="check authenticated Gateway access before replacing the saved profile",
+    )
+
     chat = subparsers.add_parser(
         "chat", help="run a non-interactive chat/agent turn",
     )

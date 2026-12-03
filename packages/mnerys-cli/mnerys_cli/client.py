@@ -57,6 +57,24 @@ class GatewayClient:
             )
         return response
 
+    def verify_connection(self) -> int:
+        """Check exact v1 discovery, not a health page or provider inference."""
+        try:
+            response = self._request("GET", "/api/v1/models")
+            if response.status_code != 200:
+                raise ValueError("unexpected status")
+            payload = response.json()
+            models = payload.get("models") if isinstance(payload, dict) else None
+            if not isinstance(models, list) or any(not isinstance(item, dict) for item in models):
+                raise ValueError("unexpected model catalog")
+        except AuthError:
+            # Endpoint-controlled text is not appropriate for onboarding;
+            # misconfigured proxies can echo request headers in error bodies.
+            raise AuthError("Gateway rejected the supplied credential; profile unchanged") from None
+        except (MnerysCliError, ValueError):
+            raise MnerysCliError("Could not verify the Gateway v1 connection; profile unchanged") from None
+        return len(models)
+
     def health(self) -> tuple[int, str]:
         """Plain health check; returns (status_code, body prefix)."""
         try:

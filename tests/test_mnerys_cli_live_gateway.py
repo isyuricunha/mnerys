@@ -239,3 +239,24 @@ def test_serve_refuses_without_a_local_runtime(live_env):
     )
     assert result.returncode == 3
     assert "MNERYS_APP_DIR" in result.stderr
+
+def test_live_verified_connect_preserves_saved_profile_on_denial(live_env):
+    profile = "verified-connection"
+    saved = _cli(live_env, "connect", "--profile", profile, "--verify", check=False)
+    assert saved.returncode == 0, saved.stderr
+    assert "Gateway v1 connection verified" in saved.stdout
+    assert "no inference run" in saved.stdout
+
+    refused = _cli(
+        live_env, "connect", "--profile", profile, "--verify",
+        token="wrong-token", check=False,
+    )
+    assert refused.returncode == 4
+    assert "profile unchanged" in refused.stderr
+    assert "wrong-token" not in refused.stderr
+
+    stored = _cli(
+        live_env, "models", "--profile", profile,
+        env={"MNERYS_ENDPOINT": "", "MNERYS_TOKEN": ""},
+    )
+    assert stored.returncode == 0

@@ -941,6 +941,13 @@ isolation and restart tests.
 
 #### M5.8 — Onboarding and configuration lifecycle
 
+The CLI can replace a named profile without sending an old credential to
+the replacement endpoint. Optional `connect --verify` checks v1 model
+discovery before saving; an unsuccessful check preserves the previous
+profile. An installed wheel was tested against the loopback Gateway
+router. This verifies Gateway access, not provider inference or the
+shared Web/CLI onboarding exit gate.
+
 - Introduce incremental Web/CLI onboarding for user/agent identity,
   language, provider/model, credential mode, memory backend, tool
   permissions, optional Telegram and a real connection test.
