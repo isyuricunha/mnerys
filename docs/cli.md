@@ -320,9 +320,14 @@ The opaque account labels are local to that account and Gateway process.
 When switching models, use the full model ID shown there; an ambiguous
 short name is rejected. A model-only edit keeps the current registered
 endpoint. To also change the endpoint, pass `--endpoint-id` explicitly.
-`--cwd`
-refers to the Gateway host, not the terminal's computer. On a revisioned
-session, `edit` checks the revision before saving; use
+`--cwd` refers to a directory on the Gateway host, not the terminal's
+computer. Use `--clear-cwd`, not an empty path, to remove the saved
+directory. `settings` distinguishes a saved Gateway directory from no
+saved selection and from a Gateway that does not report it. In JSON,
+these are a path string, `null`, and an omitted `cwd` field respectively.
+This shows saved metadata, not access to the directory or confirmation
+of where a particular turn will run. On a revisioned session, `edit`
+checks the revision before saving; use
 `--expected-revision` to apply an edit to the exact state you previously
 reviewed. A conflict leaves the session unchanged.
 

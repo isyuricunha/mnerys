@@ -464,9 +464,19 @@ class GatewayClient:
             {key: message[key] for key in ("role", "content")} for message in messages
         ]}
 
+    @staticmethod
+    def _is_reported_session_cwd(value: Any) -> bool:
+        # This is metadata from the Gateway, not a local filesystem path.
+        return isinstance(value, str) and bool(value.strip()) and not any(
+            ord(char) < 32 for char in value
+        )
+
     def session_settings(self, session_id: str) -> dict:
         path = "/api/v1/sessions/" + quote(session_id, safe="") + "/settings"
-        return self._require_session_settings(self._request("GET", path), session_id)
+        result = self._require_session_settings(self._request("GET", path), session_id)
+        if result.get("cwd") is not None and not self._is_reported_session_cwd(result["cwd"]):
+            raise MnerysCliError("Gateway returned invalid conversation settings")
+        return result
 
     def set_session_archived(self, session_id: str, *, archived: bool, expected_revision: int | None) -> dict:
         path = "/api/v1/sessions/" + quote(session_id, safe="") + "/archive"
@@ -505,9 +515,12 @@ class GatewayClient:
             confirmed["reasoning_effort"] = patch["reasoning_effort"].strip().lower() or None
         if patch.get("cwd") == "":
             confirmed["cwd"] = None
+        reported_cwd = result.get("cwd")
         if (
             (revision is not None and result.get("revision") != revision + 1)
             or any(key not in result or result[key] != value for key, value in confirmed.items())
+            or ((patch.get("cwd") or reported_cwd is not None)
+                and not self._is_reported_session_cwd(reported_cwd))
         ):
             raise MnerysCliError(
                 "Gateway did not confirm the conversation edit. Check its settings before retrying."
@@ -559,6 +572,8 @@ class GatewayClient:
                 response.status_code != 201 or not isinstance(identifier, str)
                 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", identifier)
                 or data.get("session_id") != identifier
+                or ((cwd is not None or data.get("cwd") is not None)
+                    and not self._is_reported_session_cwd(data.get("cwd")))
             ):
                 raise ValueError
             fields = ("id", "session_id", "name", "model", "mode", "cwd")

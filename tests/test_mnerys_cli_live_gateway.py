@@ -449,6 +449,47 @@ def test_live_installed_cli_settings_edit_is_revision_guarded(live_env):
     assert reread == again | {"revision": 2}
 
 
+def test_native_cli_and_web_share_the_confirmed_saved_directory(live_env, tmp_path):
+    import json
+
+    from tests.helpers.accounts import new_fixture_password
+    from tests.test_mcp_native_live import _native_app
+
+    owner = {"username": "cwd-fixture-owner", "password": new_fixture_password()}
+    workspace = tmp_path / "project with spaces"
+    workspace.mkdir()
+    requested = str(workspace) + "/."
+
+    with _native_app(live_env["entry"], tmp_path / "gateway") as (web, cli, endpoint):
+        assert web.post("/api/auth/setup", json=owner).status_code == 200
+        assert web.post("/api/auth/login", json=owner).status_code == 200
+        credential = web.post("/api/tokens", data={"name": "Fixture CLI", "profile": "chat"})
+        assert credential.status_code == 200
+        cli("connect", "--endpoint", endpoint, "--token-stdin", secret=credential.json()["token"])
+        registered = web.post("/api/model-endpoints", data={
+            "name": "Inert CWD fixture", "base_url": "http://127.0.0.1:9/v1",
+            "endpoint_kind": "local", "skip_probe": "true", "container_local": "true",
+            "shared": "false", "pinned_models": '["cwd-fixture-model"]',
+        })
+        assert registered.status_code == 200
+        created = json.loads(cli("sessions", "new", "--model", "cwd-fixture-model",
+                                 "--endpoint-id", registered.json()["id"], "--cwd", requested, "--json"))
+        sid = created["id"]
+        assert created["cwd"] == str(workspace.resolve())
+        settings = f"/api/v1/sessions/{sid}/settings"
+        assert web.get(settings).json()["cwd"] == created["cwd"]
+        assert f"cwd (Gateway): {created['cwd']}" in cli("sessions", "settings", sid).splitlines()
+
+        cleared = json.loads(cli("sessions", "edit", sid, "--clear-cwd", "--json"))
+        assert cleared["cwd"] is None
+        assert web.get(settings).json()["cwd"] is None
+        assert "cwd (Gateway): no saved directory selected" in cli("sessions", "settings", sid)
+
+        saved = json.loads(cli("sessions", "edit", sid, "--cwd", requested, "--json"))
+        assert saved["cwd"] == web.get(settings).json()["cwd"] == created["cwd"]
+        assert saved["revision"] == cleared["revision"] + 1
+
+
 def test_live_installed_cli_can_reopen_a_finished_turn_without_starting_another(live_env):
     import json
     import re

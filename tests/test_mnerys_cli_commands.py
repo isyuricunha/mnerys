@@ -433,6 +433,73 @@ def test_cli_session_edit_rejects_blank_values_before_connecting(option, monkeyp
     assert option + " requires a nonblank value" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("cwd", ["", " ", "\n", "before\nafter", "x" * 4097])
+def test_cli_session_edit_requires_explicit_clear_for_blank_cwd(cwd, monkeypatch, capsys):
+    from mnerys_cli.cli import main
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda *_, **__: pytest.fail("Opened a Gateway client"))
+    assert main(["sessions", "edit", "saved-chat", "--cwd", cwd]) == 2
+    assert "Use --clear-cwd" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("receipt", [{}, {"cwd": None}, {"cwd": ""}, {"cwd": {"path": "/other"}}])
+@pytest.mark.parametrize("write", ["create", "edit"])
+def test_cwd_write_requires_a_saved_directory_receipt(receipt, write):
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        body = {"id": "saved-chat", "revision": 4} | receipt
+        if write == "create":
+            return _ok_json(body | {"session_id": "saved-chat"}, 201)
+        return _ok_json(body)
+
+    with GatewayClient("https://fixture.invalid", None, transport=_transport(respond)) as client:
+        with pytest.raises(MnerysCliError, match="before retrying"):
+            if write == "create":
+                client.create_session(cwd="~/project")
+            else:
+                client.edit_session("saved-chat", cwd="~/project", expected_revision=3)
+    assert len(requests) == 1
+    assert json.loads(requests[0].content)["cwd"] == "~/project"
+
+
+@pytest.mark.parametrize(("receipt", "expected"), [
+    ({}, "cwd (Gateway): not reported"),
+    ({"cwd": None}, "cwd (Gateway): no saved directory selected"),
+    ({"cwd": "/gateway/confirmed"}, "cwd (Gateway): /gateway/confirmed"),
+])
+def test_cli_distinguishes_cwd_settings_without_changing_json(receipt, expected, monkeypatch, capsys, tmp_path):
+    from mnerys_cli.cli import main
+
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    requests = []
+    row = {"id": "saved-chat", "revision": 3} | receipt
+
+    def respond(request):
+        requests.append((request.method, request.url.path))
+        return _ok_json(row)
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token, **kwargs: GatewayClient(
+        endpoint, token, transport=_transport(respond), **kwargs,
+    ))
+    args = ["sessions", "settings", "saved-chat"]
+    assert main(args) == 0
+    assert expected in capsys.readouterr().out.splitlines()
+    assert main(args + ["--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == row
+    assert requests == [("GET", "/api/v1/sessions/saved-chat/settings")] * 2
+
+
+@pytest.mark.parametrize("cwd", ["", " ", ["/other"], "/tmp/first\nsecond"])
+def test_cli_rejects_invalid_saved_cwd_shape(cwd):
+    with GatewayClient("https://fixture.invalid", None, transport=_transport(
+        lambda _request: _ok_json({"id": "saved-chat", "cwd": cwd}),
+    )) as client, pytest.raises(MnerysCliError, match="invalid conversation settings"):
+        client.session_settings("saved-chat")
+
+
 @pytest.mark.parametrize(("expected", "receipt"), [(3, 4), (None, None)])
 def test_cli_session_edit_preserves_confirmed_and_legacy_receipts(expected, receipt):
     def respond(request):
@@ -456,7 +523,7 @@ def test_explicit_conversation_creation_uses_one_gateway_request(monkeypatch, ca
     requests = []
     public = {
         "id": "new-chat", "session_id": "new-chat", "name": "New plan",
-        "model": "vendor/model", "mode": "chat", "cwd": None,
+        "model": "vendor/model", "mode": "chat", "cwd": "/srv/canonical-project",
     }
 
     def respond(request):

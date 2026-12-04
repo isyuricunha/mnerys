@@ -284,6 +284,11 @@ def cmd_sessions(args: argparse.Namespace) -> int:
         for option, value in (("--name", args.name), ("--model", args.model), ("--endpoint-id", args.endpoint_id)):
             if value is not None and not value.strip():
                 raise UsageError(f"{option} requires a nonblank value")
+        if args.cwd is not None and (
+            not args.cwd.strip() or len(args.cwd) > 4096 or any(ord(char) < 32 for char in args.cwd)
+        ):
+            raise UsageError("--cwd requires a nonblank directory without control characters (at most 4096 characters). "
+                             "Use --clear-cwd to remove the saved directory.")
     _require_profile(args)
     with _client_for(args) as client:
         if args.view == "new":
@@ -336,7 +341,10 @@ def cmd_sessions(args: argparse.Namespace) -> int:
         print(("Archived conversation: " if result["archived"] else "Restored conversation: ") + result["id"])
     elif args.view in {"settings", "edit"}:
         for key, value in result.items():
-            print(_terminal_text(f"{key}: {value if value is not None else 'not set'}"))
+            if key != "cwd":
+                print(_terminal_text(f"{key}: {value if value is not None else 'not set'}"))
+        directory = result.get("cwd", "not reported")
+        print(_terminal_text(f"cwd (Gateway): {directory if directory is not None else 'no saved directory selected'}"))
     elif args.view == "show":
         entry = result["session"]
         title = _terminal_text(str(entry.get("name") or entry.get("id")))
