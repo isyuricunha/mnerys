@@ -971,8 +971,9 @@ internal IDs, watch activity, or repeat work. Legacy Telegram messages
 without an origin ID cannot be looked up by this command. A completed turn alone
 does not prove Telegram received the reply. For that exact linked turn,
 the command distinguishes a Bot API acknowledgment for all saved reply
-parts from an unconfirmed delivery. An acknowledgment does not prove
-a person received or read the reply. Scheduled notification history
+parts, a definitive failure to send the full reply, and an unconfirmed
+delivery. If sending failed, read the saved answer in Mnerys. An
+acknowledgment does not prove a person received or read the reply. Scheduled notification history
 is owner-scoped in Web/CLI/TUI; Telegram push delivery is not implemented. Conversation pairing is
 not permission to export account-wide notifications or private turn links.
 See [scheduled notification behavior and limits](architecture/TELEGRAM_CLIENT.md#scheduled-notifications).
@@ -1207,6 +1208,13 @@ to make the two clients look the same.
 | Turn recovery | Web and the noninteractive CLI can find recent turn IDs for the exact current conversation. The CLI can also check or replay a turn without another model call. Cancellation that cannot be confirmed by the matching worker is refused. A CLI turn link opens the same saved status and completed response in a signed-in Web view without rerunning it; installed CLI and browser checks cover this read-only path. Web and CLI can explicitly watch the same saved status with bounded read-only requests; stopping the watcher does not cancel the turn. For Gateway turns they can also display the same bounded preview of already-recorded assistant text, ordered by cursor, with the saved final response kept separate. The opt-in Web HTTP strict text profile shares the same run ID and records confirmed assistant text for CLI lookup. The installed CLI followed an actual Web request over loopback through a simulated provider and read the same final after native restart and SQLite archive restore. Neither client showed buffered provider text before the completion gate released it. With the existing Web Core recovery switch enabled, a completed ordinary Web composer turn can also reference its confirmed assistant message. The Web and CLI read that exact, still-visible conversation row. Edits show up on the next read; hiding or deleting the message removes the text from the turn view. The composer offers a saved-turn link only when the authenticated server advertises an exact durable turn. That page includes the CLI watch command. The journal does not copy the text or expose live provider frames. This does not enable recovery by default or migrate unsupported rich Web turns. |
 | General workflows and resume | Web and the installed CLI share a read-only view of exact persisted run summaries. The signed-in Tasks history links to that same private view and the exact CLI command without starting a run. The installed CLI shows both history timestamps in text mode. Saved notification history uses the same owner-scoped ordering and receipt timestamps in the existing Web log and CLI; the CLI never receives message bodies. Neither history consumes pending Web notices. Existing Web scheduler controls and CLI summaries are not the same lifecycle. The one-time reminder is the proven writable subset. |
 
+In the TUI, reselecting the current conversation keeps the unsent draft.
+A conversation that disappeared after listing does not replace the current
+one. In the Web workspace picker, typing a path does not allow saving it
+until it has been browsed and confirmed; older browse responses cannot
+overwrite newer input. The installed CLI verified the persisted folder in
+local desktop and phone-viewport Chromium tests.
+
 The keyboard TUI can list the exact conversation's recent saved turns
 and open a selected turn through the same read-only Gateway projection
 as Web and CLI. A packaged TUI witness reads a reply created by the
@@ -1283,6 +1291,11 @@ Docker Compose v5.7.0 rendered the base, AMD and NVIDIA configurations
 with default and explicit settings. The standalone GPU configurations
 matched the corresponding overlays. Config rendering did not require a
 daemon and does not verify startup, drivers or hardware.
+
+The local CLI wheel, source archive and wheel rebuilt from that archive
+without Git include the same AGPL license as the source tree. A fresh
+remote-client install does not pull in the server stack or the optional
+TUI. This verifies local artifacts, not a published release.
 
 - Maintain the distinct [installation profiles](deployment/INSTALLATION_PROFILES.md) for the **lightweight remote CLI/TUI client**, **native full server**, and **optional Docker Compose**. Validate each profile on a clean machine before closing M7.
 - Maintain a persistent private preview over Tailscale with a stable endpoint, real checks, controlled restarts and verified rollback. **Strict zero downtime is not a requirement.**
