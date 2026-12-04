@@ -36,7 +36,9 @@ def _sse(items):
     )
 
 
-def _gateway(events, decision_status=200, decision_body=None, *, decision_allowed_here=True) -> tuple[AsyncGatewayClient, dict]:
+def _gateway(
+    events, decision_status=200, decision_body=None, *, decision_allowed_here=True, preview_response=None,
+) -> tuple[AsyncGatewayClient, dict]:
     state: dict = {"decisions": [], "previews": 0}
 
     def handler(request):
@@ -55,6 +57,8 @@ def _gateway(events, decision_status=200, decision_body=None, *, decision_allowe
             )
         if path.endswith(f"/approvals/{APPROVAL_ID}"):
             state["previews"] += 1
+            if preview_response is not None:
+                return preview_response
             return _ok({
                 "kind": "tool_approval",
                 "approval_id": APPROVAL_ID,
@@ -202,6 +206,39 @@ async def test_tui_does_not_offer_or_submit_decisions_without_confirmed_authorit
             assert composer.text == "ad"
             await screen.action_approve()
             await screen.action_deny()
+            assert state["decisions"] == []
+    finally:
+        await client.close()
+
+
+@pytest.mark.parametrize("preview_response", [
+    httpx.Response(503, json={"detail": "private diagnostic"}),
+    httpx.Response(200, text="{invalid json"),
+    httpx.Response(200, json={
+        "approval_id": APPROVAL_ID, "session_id": "other",
+        "question": "wrong conversation question", "decision_allowed_here": True,
+    }),
+])
+async def test_unconfirmed_approval_preserves_draft_and_never_accepts_keyboard_decision(preview_response):
+    client, state = _gateway(APPROVAL_EVENTS, preview_response=preview_response)
+    app = _Harness(client)
+    try:
+        async with app.run_test(size=(110, 40)) as pilot:
+            await pilot.pause(0.2)
+            screen = app.screen
+            composer = screen.query_one(ChatInput)
+            composer.focus()
+            screen.post_message(ChatInput.Submitted("run tool"))
+            composer.load_text("draft")
+            texts = await _settle(pilot, "Approval not confirmed")
+            assert "Check the saved state in Web" in texts
+            assert "Approval required" not in texts
+            assert "a approve" not in texts and "d deny" not in texts
+            assert "private diagnostic" not in texts and "wrong conversation question" not in texts
+            assert screen.focused is composer
+            await pilot.press("end", "a", "d")
+            assert composer.text == "draftad"
+            assert state["previews"] == 1
             assert state["decisions"] == []
     finally:
         await client.close()

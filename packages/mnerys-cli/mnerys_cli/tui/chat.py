@@ -758,7 +758,7 @@ class ChatScreen(Screen[None]):
         self.conversation.scroll_end(animate=False, force=True)
         try:
             payload = await self.client.approval_preview(approval_id, self.session_id)
-        except MnerysCliError:
+        except (MnerysCliError, ValueError, RecursionError):
             payload = None
         if self._approval_bar is not bar or self.pending_approval_id != approval_id:
             return
@@ -766,8 +766,11 @@ class ChatScreen(Screen[None]):
             isinstance(payload, dict) and payload.get("approval_id") == approval_id
             and payload.get("session_id") == self.session_id
         )
-        question = payload.get("question") if valid else None
-        self._decision_allowed_here = valid and payload.get("decision_allowed_here") is True
+        if not valid:
+            bar.set_outcome("not confirmed. Check the saved state in Web.")
+            return
+        question = payload.get("question")
+        self._decision_allowed_here = payload.get("decision_allowed_here") is True
         bar.set_pending(
             question if isinstance(question, str) and question else "The Gateway needs a decision.",
             can_decide=self._decision_allowed_here,
