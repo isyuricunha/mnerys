@@ -91,8 +91,10 @@ turn. `/turnstatus` reports running, completed, failed, cancelled, or
 interrupted. Completion alone does not confirm delivery. The command
 reports a separate acknowledgement only if Telegram acknowledged every
 part of the reply; this does not mean the recipient read it. If delivery
-was unconfirmed, check the conversation in Mnerys. An unsupported or missing
-record, including older messages without a stored origin, is not matched
+was unconfirmed or the full reply could not be sent, check the saved
+answer in Mnerys. A definitive delivery failure can still leave a partial
+reply in Telegram. An unsupported or missing record, including older
+messages without a stored origin, is not matched
 to another turn. Check the conversation in Mnerys for review states or
 anything the command cannot confirm. No turn IDs, private links, text, or tool events are sent, and
 checking does not run, approve, stop, or replay anything.

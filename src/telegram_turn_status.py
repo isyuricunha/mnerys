@@ -24,6 +24,10 @@ _MESSAGES = {
 }
 _COMPLETED_DELIVERY_MESSAGES = {
     "sent": "The turn for that message completed. Telegram acknowledged the reply.",
+    "rejected": (
+        "The turn for that message completed, but Mnerys could not send the full reply to Telegram. "
+        "Read the saved answer in Mnerys."
+    ),
     "unknown": (
         "The turn for that message completed, but delivery of the full reply could not be confirmed. "
         "Check the conversation in Mnerys."

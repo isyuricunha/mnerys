@@ -15,7 +15,9 @@ from src.telegram_gateway import telegram_turn_key
 from src.telegram_ingress import accept_polled_update
 from src.telegram_poll import TelegramPollCycle, run_telegram_poll_cycle
 from src.telegram_poll_cursor import SqlTelegramPollCursor
-from src.telegram_reply_target import project_telegram_reply_target
+from src.telegram_reply_delivery import SqlTelegramReplyDelivery
+from src.telegram_reply_target import SqlTelegramReplyTargets, project_telegram_reply_target
+from src.telegram_reply_worker import TelegramReplyBatch, run_telegram_reply_batch
 from src.telegram_turn_status import SqlTelegramTurnStatus
 from tests.test_mnerys_gateway_text_sqlite_integration import isolated_legacy_session_database
 
@@ -135,7 +137,6 @@ async def test_status_selects_exact_own_message_not_latest_turn(route, monkeypat
 @pytest.mark.parametrize(("delivery_state", "suffix"), (
     ("sent", "Telegram acknowledged the reply."),
     ("unknown", "but delivery of the full reply could not be confirmed. Check the conversation in Mnerys."),
-    ("rejected", "This does not confirm Telegram delivery."),
     ("not_deliverable", "This does not confirm Telegram delivery."),
 ))
 async def test_completed_status_only_reports_persisted_confirmation(route, monkeypatch, delivery_state, suffix):
@@ -149,6 +150,45 @@ async def test_completed_status_only_reports_persisted_confirmation(route, monke
     assert await _poll(route, [_command(mail)], monkeypatch) == [
         "The turn for that message completed" + joiner + suffix,
     ]
+
+
+@pytest.mark.asyncio
+async def test_status_reports_native_partial_delivery_rejection_without_resending(route, monkeypatch):
+    factory, enrollment, records, project = route
+    original = _owner_message(5)
+    turn = project(original, 20)
+    records.append_event(
+        turn_id=turn, owner="alice", sequence=1, kind="message.final",
+        payload={"text": "x" * 4500},
+    )
+    assert records.finalize_turn(turn_id=turn, owner="alice", status="completed")
+    parts = []
+
+    def native_reply(path, raw):
+        payload = json.loads(raw)
+        assert path.endswith("/sendMessage") and payload["chat_id"] == ACTOR
+        parts.append(payload["text"])
+        if len(parts) == 1:
+            return _result({"chat": {"id": ACTOR}, "message_id": 91})
+        return 400, json.dumps({
+            "ok": False, "error_code": 400, "description": "fixture provider detail must stay private",
+        }).encode()
+
+    api = TelegramBotApi(f"{BOT}:synthetic", transport=native_reply)
+    options = {
+        "api": api, "bindings": enrollment, "records": records, "clock": lambda: NOW,
+        "targets": SqlTelegramReplyTargets(factory), "receipts": SqlTelegramReplyDelivery(factory),
+    }
+    assert await run_telegram_reply_batch(**options) == TelegramReplyBatch(completed=1, confirmed=0)
+    with factory() as db:
+        assert db.get(TelegramReplyTarget, turn).delivery_status == "rejected"
+    outgoing = await _poll(route, [_command(original)], monkeypatch)
+    assert outgoing == [
+        "The turn for that message completed, but Mnerys could not send the full reply to Telegram. "
+        "Read the saved answer in Mnerys.",
+    ]
+    assert await run_telegram_reply_batch(**options) == TelegramReplyBatch(completed=0, confirmed=0)
+    assert len(parts) == 2 and "".join(parts) == "x" * 4500
 
 
 @pytest.mark.asyncio
