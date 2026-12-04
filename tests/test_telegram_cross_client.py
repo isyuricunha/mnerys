@@ -1,0 +1,305 @@
+"""One native signed-in account and SQLite turn across four real clients."""
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+import subprocess
+import sys
+from threading import Lock, Thread
+import time
+from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
+
+import httpx
+import pytest
+
+from tests.helpers.accounts import new_fixture_password
+from tests.test_mnerys_cli_live_gateway import REPO, _free_port, _profile_env, live_env  # noqa: F401
+from tests.test_mnerys_tui_packaged_live import install_tui_wheel
+
+
+BOT_ID, CHAT_ID = 712534, 891523
+QUESTION = "A synthetic question from Telegram"
+ANSWER = "The native Gateway saved this fixture answer."
+CONFIRMATION = "The turn for that message completed. Telegram acknowledged the reply."
+
+
+def _until(predicate, phase, *, seconds=18):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.05)
+    pytest.fail(f"Cross-client acceptance did not reach {phase}")
+
+
+class _Transcript:
+    def __init__(self):
+        self.lock = Lock()
+        self.updates = []
+        self.replies = []
+        self.offsets = []
+        self.prompts = []
+        self.errors = []
+
+    def input(self, update_id, text, *, reply_to=None):
+        message = {
+            "message_id": update_id, "date": int(time.time()), "text": text,
+            "from": {"id": CHAT_ID, "is_bot": False},
+            "chat": {"id": CHAT_ID, "type": "private"},
+        }
+        if reply_to is not None:
+            message["reply_to_message"] = reply_to
+            message["entities"] = [{"type": "bot_command", "offset": 0, "length": len(text)}]
+        with self.lock:
+            self.updates.append({"update_id": update_id, "message": message})
+        return message
+
+    def snapshot(self):
+        with self.lock:
+            assert not self.errors, self.errors
+            return self.replies[:], self.offsets[:], self.prompts[:]
+
+
+@contextmanager
+def _loopback_services():
+    state = _Transcript()
+
+    class Service(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def _response(self, body, *, content_type="application/json"):
+            if isinstance(body, dict):
+                body = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path not in {"/", "/v1", "/models", "/v1/models"}:
+                self.send_error(404)
+                return
+            self._response({"object": "list", "data": [{"id": "native-text-fixture"}]})
+
+        def do_POST(self):
+            data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path == "/v1/chat/completions":
+                with state.lock:
+                    state.prompts.append(data["messages"][-1]["content"])
+                frames = []
+                for text, finish in ((ANSWER, None), ("", "stop")):
+                    frames.append("data: " + json.dumps({
+                        "id": "native-completion-fixture", "object": "chat.completion.chunk",
+                        "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": finish}],
+                    }) + "\n\n")
+                frames.append("data: [DONE]\n\n")
+                self._response("".join(frames).encode(), content_type="text/event-stream")
+                return
+            if not self.path.startswith("/bot-api/"):
+                self.send_error(404)
+                return
+            method = self.path.rsplit("/", 1)[-1]
+            with state.lock:
+                if method == "getMe":
+                    result = {"id": BOT_ID, "is_bot": True, "username": "cross_client_fixture_bot"}
+                elif method == "getWebhookInfo":
+                    result = {"url": ""}
+                elif method == "getUpdates":
+                    offset = data.get("offset", 0)
+                    state.offsets.append(offset)
+                    result = [row for row in state.updates if row["update_id"] >= offset][:data["limit"]]
+                elif method in {"sendMessage", "sendChatAction"} and data.get("chat_id") == CHAT_ID:
+                    if method == "sendMessage":
+                        state.replies.append(data["text"])
+                        result = {"message_id": len(state.replies), "chat": {"id": CHAT_ID}}
+                    else:
+                        result = True
+                else:
+                    state.errors.append(method)
+                    self.send_error(404)
+                    return
+            self._response({"ok": True, "result": result})
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Service) as service:
+        thread = Thread(target=service.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield service.server_port, state
+        finally:
+            service.shutdown()
+            thread.join(timeout=5)
+            assert not thread.is_alive()
+
+
+_TUI_PILOT = r"""
+import asyncio
+from pathlib import Path
+import sys
+
+import mnerys_cli
+from mnerys_cli.async_client import AsyncGatewayClient
+from mnerys_cli.tui.app import MnerysTui
+from mnerys_cli.tui.chat import ChatInput
+from textual.widgets import ListView
+
+assert Path(mnerys_cli.__file__).is_relative_to(Path(sys.prefix))
+
+
+async def until(check):
+    async with asyncio.timeout(8):
+        while not check():
+            await asyncio.sleep(0.03)
+
+
+async def main():
+    async with AsyncGatewayClient(sys.argv[1], sys.stdin.readline().strip()) as client:
+        app = MnerysTui(client, sys.argv[1])
+        async with app.run_test(size=(92, 28)) as pilot:
+            await until(lambda: any(item.has_focus for item in app.screen.query(ChatInput)))
+            session = "#session-" + sys.argv[2]
+            await pilot.press("ctrl+s")
+            await until(lambda: bool(app.screen.query(session)))
+            await pilot.click(session)
+            await until(lambda: getattr(app.screen, "session_id", None) == sys.argv[2])
+            await pilot.press("f6")
+            await until(lambda: any(len(view) == 1 for view in app.screen.query(ListView)))
+            await pilot.press("enter")
+            await until(lambda: any(sys.argv[4] in str(item.render()) for item in app.screen.query("#saved-turn-text")))
+            assert sys.argv[3] in str(app.screen.query_one("#saved-turn-notice").render())
+
+
+asyncio.run(main())
+"""
+
+
+def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env, tmp_path):
+    wheel_python = install_tui_wheel(live_env, tmp_path)
+    data = tmp_path / "native-data"
+    port = _free_port()
+    endpoint = f"http://127.0.0.1:{port}"
+    env = {"PATH": os.environ.get("PATH", os.defpath), **_profile_env(tmp_path)}
+    server_env = {
+        **env, "PYTHONPATH": str(REPO), "PYTHON_DOTENV_DISABLED": "1", "WEB_CONCURRENCY": "1",
+        "AUTH_ENABLED": "true", "LOCALHOST_BYPASS": "false", "SECURE_COOKIES": "false",
+        "DATABASE_URL": f"sqlite:///{data / 'app.db'}", "ODYSSEUS_DATA_DIR": str(data),
+        "ODYSSEUS_INPROCESS_TASKS": "0", "ODYSSEUS_DISABLE_MCP": "1", "ODYSSEUS_STARTUP_WARMUPS": "0",
+        "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "CHROMADB_HOST": "127.0.0.1",
+        "CHROMADB_PORT": "9", "CHROMADB_CONNECT_TIMEOUT": "0.01",
+        "MNERYS_TELEGRAM_ENABLED": "1", "MNERYS_TELEGRAM_BOT_TOKEN": f"{BOT_ID}:{uuid4().hex}",
+    }
+
+    @contextmanager
+    def run_server(service_port):
+        log = tmp_path / "native.log"
+        with log.open("a", encoding="utf-8") as output:
+            process = subprocess.Popen(
+                [sys.executable, "-m", "uvicorn", "tests.telegram_cross_client_native_fixture:app",
+                 "--host", "127.0.0.1", "--port", str(port), "--log-level", "warning"],
+                env={**server_env, "MNERYS_CROSS_CLIENT_FIXTURE_PORT": str(service_port)},
+                cwd=tmp_path, stdout=output, stderr=subprocess.STDOUT,
+            )
+        try:
+            def healthy():
+                assert process.poll() is None, "Native Gateway exited before health check"
+                try:
+                    return browser.get("/api/health", timeout=0.5).status_code == 200
+                except httpx.TransportError:
+                    return False
+            _until(healthy, "native Gateway startup", seconds=30)
+            yield
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=4)
+                pytest.fail("Native acceptance Gateway ignored shutdown")
+
+    def cli(*args, secret=None):
+        result = subprocess.run(
+            [live_env["entry"], *args], input=secret + "\n" if secret else None,
+            env=env, cwd=tmp_path, capture_output=True, text=True, timeout=15,
+        )
+        assert not secret or secret not in result.stdout + result.stderr
+        assert result.returncode == 0, f"Installed CLI failed at {args[0]}"
+        return result.stdout
+
+    headers = {"Origin": endpoint, "Sec-Fetch-Site": "same-origin"}
+    account = {"username": "telegram-owner-fixture", "password": new_fixture_password()}
+    with (
+        _loopback_services() as (service_port, state),
+        httpx.Client(base_url=endpoint, headers=headers, trust_env=False, timeout=8) as browser,
+    ):
+        with run_server(service_port):
+            assert browser.post("/api/auth/setup", json=account).status_code == 200
+            assert browser.post("/api/auth/login", json=account).status_code == 200
+            credentials = browser.post("/api/tokens", data={"name": "native acceptance", "profile": "chat"})
+            assert credentials.status_code == 200
+            assert credentials.json()["scopes"] == ["chat"]
+            token = credentials.json()["token"]
+            assert "verified" in cli("connect", "--endpoint", endpoint, "--token-stdin", "--verify", secret=token)
+            registered = browser.post("/api/model-endpoints", data={
+                "name": "Loopback acceptance provider", "base_url": f"http://127.0.0.1:{service_port}/v1",
+                "endpoint_kind": "local", "skip_probe": "true", "container_local": "true",
+                "shared": "false", "pinned_models": '["native-text-fixture"]',
+            })
+            assert registered.status_code == 200
+            session = browser.post("/api/session", data={
+                "name": "Native Telegram turn", "endpoint_id": registered.json()["id"],
+                "model": "native-text-fixture", "rag": "false", "skip_validation": "true",
+            })
+            assert session.status_code == 200
+            sid = session.json()["id"]
+            _until(lambda: browser.get("/api/v1/telegram/links", params={"session_id": sid}).status_code == 200,
+                   "native Telegram startup")
+            pair = browser.post("/api/v1/telegram/pairing/start", json={"session_id": sid})
+            assert pair.status_code == 201
+            offer = pair.json()
+            code, = parse_qs(urlsplit(offer["start_url"]).query)["start"]
+            state.input(31, "/start " + code)
+            reply, *_ = _until(lambda: state.snapshot()[0], "synthetic pairing reply")
+            assert reply.startswith("Mnerys verification code: ")
+            linked = browser.post("/api/v1/telegram/pairing/confirm", json={
+                "session_id": sid, "pairing_id": offer["pairing_id"], "verification_code": reply.rsplit(" ", 1)[1],
+            })
+            assert linked.status_code == 200 and linked.json() == {"session_id": sid, "linked": True}
+            linked_at = int(time.time())
+            _until(lambda: int(time.time()) > linked_at, "first valid message after pairing", seconds=3)
+            original = state.input(32, QUESTION)
+            _until(lambda: state.snapshot()[0][1:] == [ANSWER], "original Telegram reply")
+            _until(lambda: 33 in state.snapshot()[1], "committed original cursor")
+            saved = json.loads(cli("turns", "list", "--session", sid, "--json"))
+            turn, = saved["turns"]
+            tid = turn["turn_id"]
+            assert turn["status"] == "completed"
+
+        before_restart_poll = len(state.snapshot()[1])
+        with run_server(service_port):
+            assert browser.post("/api/auth/login", json=account).status_code == 200
+            _until(lambda: 33 in state.snapshot()[1][before_restart_poll:], "durable cursor after restart")
+            state.input(33, "/turnstatus", reply_to=original)
+            _until(lambda: state.snapshot()[0][1:] == [ANSWER, CONFIRMATION], "exact original status after restart")
+            _until(lambda: 34 in state.snapshot()[1], "committed status cursor")
+            web = browser.get(f"/turns/{tid}")
+            assert web.status_code == 200 and tid in web.text and ANSWER in web.text
+            persisted = browser.get(f"/api/v1/sessions/{sid}").json()
+            assert [(item["role"], item["content"]) for item in persisted["history"]] == [
+                ("user", QUESTION), ("assistant", ANSWER),
+            ]
+            status = json.loads(cli("turns", "status", tid, "--json"))
+            assert status["turn_id"] == tid and status["session_id"] == sid and status["status"] == "completed"
+            assert json.loads(cli("turns", "list", "--session", sid, "--json")) == saved
+            pilot = subprocess.run(
+                [wheel_python, "-c", _TUI_PILOT, endpoint, sid, tid, ANSWER],
+                env=env, cwd=tmp_path, input=token + "\n", capture_output=True, text=True, timeout=25,
+            )
+            assert token not in pilot.stdout + pilot.stderr
+            assert pilot.returncode == 0, pilot.stderr
+            assert state.snapshot()[0][1:] == [ANSWER, CONFIRMATION]
+            prompt, = state.snapshot()[2]
+            assert prompt.splitlines()[-1] == QUESTION
