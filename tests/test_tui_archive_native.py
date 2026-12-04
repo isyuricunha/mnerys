@@ -207,3 +207,45 @@ async def test_session_picker_preserves_live_turn_controls_until_cancel(tmp_path
             assert receipt["turn_id"] == pump.turn_id and receipt["status"] == "cancelled"
             await select_other()
             assert app.screen.session_id == "other"
+
+
+@pytest.mark.asyncio
+async def test_restored_picker_result_does_not_replace_active_draft(tmp_path, monkeypatch):
+    gateway = build_v1_app(monkeypatch, tmp_path, seed_session_id="web-1")
+    FakeManager().create_session(
+        session_id="recovered", name="Stored conversation",
+        endpoint_url="http://model.invalid", model="fixture", owner=OWNER,
+    )
+    transport = httpx.ASGITransport(app=gateway)
+    async with (
+        AsyncGatewayClient("http://gateway.test", "tok", transport=transport) as client,
+        AsyncGatewayClient("http://gateway.test", "tok", transport=transport) as other,
+    ):
+        await other.set_session_archived("recovered", archived=True, expected_revision=0)
+        app = _Harness(client, "web-1")
+        async with app.run_test(size=(100, 32)) as pilot:
+            await _screen_contains(pilot, "hello from the web")
+            original = app.screen
+            await pilot.press("d", "r", "a", "f", "t", "ctrl+s", "v")
+            await _screen_contains(pilot, "Stored conversation")
+
+            # The exact ID is still valid, but it is no longer an archived selection.
+            await other.set_session_archived("recovered", archived=False, expected_revision=1)
+            await pilot.press("down", "enter")
+            await _screen_contains(pilot, "This conversation is no longer confirmed archived.")
+            assert app.screen is original
+            assert app.screen.query_one(ChatInput).has_focus
+            assert app.screen.query_one(ChatInput).text == "draft"
+
+            # A fresh selection in the active list can open the restored conversation.
+            await pilot.press("ctrl+s")
+            await _screen_contains(pilot, "Stored conversation")
+            picker = app.screen
+            picker.list_view.index = next(
+                i for i, row in enumerate(picker.list_view.children) if row.id == "session-recovered"
+            )
+            await pilot.press("enter")
+            await _screen_contains(pilot, "Stored conversation")
+            assert app.screen.session_id == "recovered"
+            assert not app.screen.query_one(ChatInput).disabled
+            assert (await client.session_detail("recovered"))["history"] == []

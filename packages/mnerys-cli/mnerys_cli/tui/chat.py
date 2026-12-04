@@ -569,21 +569,28 @@ class ChatScreen(Screen[None]):
             # composer ready for the next keystroke.
             await self._focus_composer()
             return
+        session_id = selected.session_id
         try:
-            opened = await self.client.session_detail(selected)
+            opened = await self.client.session_detail(session_id)
         except MnerysCliError:
             opened = None
         if self.app.screen is not self:
             return
         meta = opened.get("session") if isinstance(opened, dict) else None
-        if not isinstance(meta, dict) or meta.get("id") != selected:
-            await self.conversation.mount(SystemNotice(
-                "Could not open conversation. Reopen the list and try again.", tone="error",
-            ))
+        if not isinstance(meta, dict) or meta.get("id") != session_id:
+            message = "Could not open conversation. Reopen the list and try again."
+        elif selected.from_archive and meta.get("archived") is not True:
+            # A restore in another client must not turn a stale archived
+            # selection into a writable chat or discard the original draft.
+            message = "This conversation is no longer confirmed archived. Reopen the list and try again."
+        else:
+            message = None
+        if message:
+            await self.conversation.mount(SystemNotice(message, tone="error"))
             self.conversation.scroll_end(animate=False, force=True)
             await self._focus_composer()
             return
-        if selected == self.session_id:
+        if session_id == self.session_id:
             # Keep this composer and any running turn, even if the other
             # client changed the archive state while the picker was open.
             archived = meta.get("archived")
@@ -602,7 +609,7 @@ class ChatScreen(Screen[None]):
             self._update_header()
             await self._focus_composer()
             return
-        await self._replace_chat(selected, meta, initial_history=opened)
+        await self._replace_chat(session_id, meta, initial_history=opened)
 
     def _conversation_busy(self) -> bool:
         return self._sending or self._tracker_is_live()

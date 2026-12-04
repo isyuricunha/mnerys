@@ -35,7 +35,13 @@ class ModelRoute:
     host: str = ""
 
 
-class SessionsScreen(ModalScreen[str]):
+@dataclass(frozen=True)
+class SessionSelection:
+    session_id: str
+    from_archive: bool = False
+
+
+class SessionsScreen(ModalScreen[SessionSelection | None]):
     """Open, create, archive or restore an owner-scoped session."""
 
     BINDINGS = [
@@ -152,7 +158,7 @@ class SessionsScreen(ModalScreen[str]):
         self.post_message(self.SessionChosen(
             str(item.get("id")), str(item.get("name") or ""),
         ))
-        self.dismiss(str(item.get("id")))
+        self.dismiss(SessionSelection(str(item["id"]), from_archive=self._archive_view))
 
     async def action_toggle_archive_view(self) -> None:
         if self._archive_busy:
@@ -212,7 +218,7 @@ class SessionsScreen(ModalScreen[str]):
             name_box.placeholder = "create failed: no session id"
             return
         self.post_message(self.SessionChosen(session_id, name))
-        self.dismiss(session_id)
+        self.dismiss(SessionSelection(session_id))
 
     async def action_change_model(self) -> None:
         session_id = self.current_session_id
