@@ -355,7 +355,7 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
             incoming(offset + 1, "/turnstatus", native_command=True, reply_to=original_input)
             await until(lambda: len(send_messages) == replies + 1)
             await until(lambda: ("getUpdates", offset + 2) in seen_requests)
-            assert send_messages[-1] == "The turn for that message completed. This does not confirm Telegram delivery."
+            assert send_messages[-1] == "The turn for that message completed. Telegram acknowledged the reply."
             assert len(prompts) == 2
             assert persisted() == (rows, count)
             with factory() as db:

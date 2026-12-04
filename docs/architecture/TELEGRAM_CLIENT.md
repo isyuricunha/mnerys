@@ -88,7 +88,10 @@ To check one turn, use Telegram's **Reply** action on your own original
 message in the currently linked private chat and send `/turnstatus` within
 24 hours of that message. A plain `/status` still checks the link, not the
 turn. `/turnstatus` reports running, completed, failed, cancelled, or
-interrupted. Completion does not confirm that Telegram received the answer. An unsupported or missing
+interrupted. Completion alone does not confirm delivery. The command
+reports a separate acknowledgement only if Telegram acknowledged every
+part of the reply; this does not mean the recipient read it. If delivery
+was unconfirmed, check the conversation in Mnerys. An unsupported or missing
 record, including older messages without a stored origin, is not matched
 to another turn. Check the conversation in Mnerys for review states or
 anything the command cannot confirm. No turn IDs, private links, text, or tool events are sent, and

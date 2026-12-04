@@ -22,6 +22,13 @@ _MESSAGES = {
     "cancelled": "The turn for that message was cancelled.",
     "interrupted": "The turn for that message was interrupted.",
 }
+_COMPLETED_DELIVERY_MESSAGES = {
+    "sent": "The turn for that message completed. Telegram acknowledged the reply.",
+    "unknown": (
+        "The turn for that message completed, but delivery of the full reply could not be confirmed. "
+        "Check the conversation in Mnerys."
+    ),
+}
 _UNAVAILABLE = "No saved turn status is available for that message. Check the conversation in Mnerys."
 
 
@@ -29,7 +36,7 @@ class SqlTelegramTurnStatus:
     def __init__(self, sessions: Callable):
         self._sessions = sessions
 
-    def read(self, update: TelegramInbound) -> str | None:
+    def read(self, update: TelegramInbound) -> tuple[str, str] | None:
         require_telegram_inbound(update)
         if (update.kind != "turn_status" or update.reply_message is None
                 or update.sender_id != update.chat_id or update.thread_id is not None):
@@ -38,7 +45,8 @@ class SqlTelegramTurnStatus:
         message_id, message_date = update.reply_message
         with self._sessions() as db:
             rows = db.query(
-                GatewayTurn.status, GatewayTurn.id, GatewayTurn.idempotency_key, TelegramReplyTarget.update_id,
+                GatewayTurn.status, TelegramReplyTarget.delivery_status, GatewayTurn.id,
+                GatewayTurn.idempotency_key, TelegramReplyTarget.update_id,
             ).select_from(TelegramReplyTarget).join(
                 GatewayTurn, GatewayTurn.id == TelegramReplyTarget.turn_id,
             ).join(
@@ -68,9 +76,9 @@ class SqlTelegramTurnStatus:
             ).limit(2).all()
         if len(rows) != 1:
             return None
-        status, turn_id, idempotency_key, update_id = rows[0]
+        status, delivery_status, turn_id, idempotency_key, update_id = rows[0]
         expected_key, expected_turn = telegram_durable_turn_key(update.bot_id, update_id, binding.link_id)
-        return status if (idempotency_key, turn_id) == (expected_key, expected_turn) else None
+        return (status, delivery_status) if (idempotency_key, turn_id) == (expected_key, expected_turn) else None
 
 
 def reply_to_turn_status(
@@ -93,12 +101,18 @@ def reply_to_turn_status(
         return
     if current != update.binding or not is_current_telegram_owner(services, current.owner_id):
         return
-    status = statuses.read(update)
+    saved = statuses.read(update)
     # Do not notify a route revoked or archived while the lookup was in flight.
     if enrollment.get(key) != current or not is_current_telegram_owner(services, current.owner_id):
         return
+    message = _UNAVAILABLE
+    if saved is not None:
+        status, delivery_status = saved
+        message = _MESSAGES.get(status, _UNAVAILABLE)
+        if status == "completed":
+            message = _COMPLETED_DELIVERY_MESSAGES.get(delivery_status, message)
     try:
-        api.send_text(update.chat_id, _MESSAGES.get(status, _UNAVAILABLE))
+        api.send_text(update.chat_id, message)
     except TelegramRateLimited:
         raise  # The caller has already advanced the cursor; respect backoff.
     except TelegramDeliveryError:

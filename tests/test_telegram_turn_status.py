@@ -132,6 +132,26 @@ async def test_status_selects_exact_own_message_not_latest_turn(route, monkeypat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("delivery_state", "suffix"), (
+    ("sent", "Telegram acknowledged the reply."),
+    ("unknown", "but delivery of the full reply could not be confirmed. Check the conversation in Mnerys."),
+    ("rejected", "This does not confirm Telegram delivery."),
+    ("not_deliverable", "This does not confirm Telegram delivery."),
+))
+async def test_completed_status_only_reports_persisted_confirmation(route, monkeypatch, delivery_state, suffix):
+    factory, _, _, project = route
+    mail = _owner_message(5)
+    turn_id = project(mail, 20)
+    with factory.begin() as db:
+        db.get(GatewayTurn, turn_id).status = "completed"
+        db.get(TelegramReplyTarget, turn_id).delivery_status = delivery_state
+    joiner = ", " if delivery_state == "unknown" else ". "
+    assert await _poll(route, [_command(mail)], monkeypatch) == [
+        "The turn for that message completed" + joiner + suffix,
+    ]
+
+
+@pytest.mark.asyncio
 async def test_status_does_not_admit_invalid_commands_as_prompts(route, monkeypatch):
     original = _owner_message(5)
     route[-1](original, 20)
@@ -210,11 +230,14 @@ async def test_status_drops_reply_when_route_archives_after_lookup(route, monkey
     factory, _, _, project = route
     original = _owner_message(5)
     turn = project(original, 20)
+    with factory.begin() as db:
+        db.get(GatewayTurn, turn).status = "completed"
+        db.get(TelegramReplyTarget, turn).delivery_status = "sent"
     read = SqlTelegramTurnStatus.read
 
     def read_then_archive(store, update):
         result = read(store, update)
-        assert result == "running"
+        assert result == ("completed", "sent")
         with factory.begin() as db:
             db.get(Session, db.get(GatewayTurn, turn).session_id).archived = True
         return result
