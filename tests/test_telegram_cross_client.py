@@ -21,6 +21,7 @@ from tests.test_mnerys_tui_packaged_live import install_tui_wheel
 BOT_ID, CHAT_ID = 712534, 891523
 QUESTION = "A synthetic question from Telegram"
 ANSWER = "The native Gateway saved this fixture answer."
+PAUSED = "Telegram link paused: restore the conversation in Mnerys to continue."
 CONFIRMATION = "The turn for that message completed. Telegram acknowledged the reply."
 
 
@@ -43,7 +44,7 @@ class _Transcript:
         self.prompts = []
         self.errors = []
 
-    def input(self, update_id, text, *, reply_to=None):
+    def input(self, update_id, text, *, reply_to=None, native_command=False):
         message = {
             "message_id": update_id, "date": int(time.time()), "text": text,
             "from": {"id": CHAT_ID, "is_bot": False},
@@ -51,6 +52,7 @@ class _Transcript:
         }
         if reply_to is not None:
             message["reply_to_message"] = reply_to
+        if reply_to is not None or native_command:
             message["entities"] = [{"type": "bot_command", "offset": 0, "length": len(text)}]
         with self.lock:
             self.updates.append({"update_id": update_id, "message": message})
@@ -277,14 +279,29 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
             turn, = saved["turns"]
             tid = turn["turn_id"]
             assert turn["status"] == "completed"
+            archive_url = f"/api/v1/sessions/{sid}/archive"
+            archived = browser.post(archive_url, json={"archived": True})
+            assert archived.status_code == 200 and archived.json()["archived"] is True
 
         before_restart_poll = len(state.snapshot()[1])
         with run_server(service_port):
             assert browser.post("/api/auth/login", json=account).status_code == 200
             _until(lambda: 33 in state.snapshot()[1][before_restart_poll:], "durable cursor after restart")
-            state.input(33, "/turnstatus", reply_to=original)
-            _until(lambda: state.snapshot()[0][1:] == [ANSWER, CONFIRMATION], "exact original status after restart")
-            _until(lambda: 34 in state.snapshot()[1], "committed status cursor")
+            assert browser.get(f"/api/v1/sessions/{sid}").json()["session"]["archived"] is True
+            state.input(33, "Ordinary text while the pairing is paused")
+            state.input(34, "/status", native_command=True)
+            _until(lambda: state.snapshot()[0][1:] == [ANSWER, PAUSED], "paused link after restart")
+            _until(lambda: 35 in state.snapshot()[1], "cursor past both paused updates")
+            assert len(state.snapshot()[2]) == 1
+
+            restored = browser.post(archive_url, json={
+                "archived": False, "expected_revision": archived.json()["revision"],
+            })
+            assert restored.status_code == 200 and restored.json()["archived"] is False
+            state.input(35, "/turnstatus", reply_to=original)
+            _until(lambda: state.snapshot()[0][1:] == [ANSWER, PAUSED, CONFIRMATION],
+                   "exact original status after restore")
+            _until(lambda: 36 in state.snapshot()[1], "committed status cursor")
             web = browser.get(f"/turns/{tid}")
             assert web.status_code == 200 and tid in web.text and ANSWER in web.text
             persisted = browser.get(f"/api/v1/sessions/{sid}").json()
@@ -300,7 +317,7 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
             )
             assert token not in pilot.stdout + pilot.stderr
             assert pilot.returncode == 0, pilot.stderr
-            assert state.snapshot()[0][1:] == [ANSWER, CONFIRMATION]
+            assert state.snapshot()[0][1:] == [ANSWER, PAUSED, CONFIRMATION]
             prompt, = state.snapshot()[2]
             assert prompt.splitlines()[-1] == QUESTION
 
@@ -323,11 +340,11 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
             assert removed.status_code == 200 and removed.json() == {"revoked": True}
             assert browser.get("/api/v1/telegram/links", params={"session_id": sid}).json()["links"] == []
 
-            state.input(34, "/turnstatus", reply_to=original)
-            state.input(35, "Ordinary message from the unlinked chat")
-            _until(lambda: 36 in state.snapshot()[1], "cursor past both unlinked messages")
+            state.input(36, "/turnstatus", reply_to=original)
+            state.input(37, "Ordinary message from the unlinked chat")
+            _until(lambda: 38 in state.snapshot()[1], "cursor past both unlinked messages")
             replies, _, calls = state.snapshot()
-            assert replies[1:] == [ANSWER, CONFIRMATION]
+            assert replies[1:] == [ANSWER, PAUSED, CONFIRMATION]
             assert calls == [prompt]
             assert browser.get(f"/api/v1/sessions/{sid}").json()["history"] == persisted["history"]
             assert json.loads(cli("turns", "list", "--session", sid, "--json")) == saved
