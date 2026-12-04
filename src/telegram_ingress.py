@@ -172,7 +172,7 @@ def require_telegram_inbound(value: TelegramInbound) -> None:
 _PAIRING_COMMAND = re.compile(r"/start ([A-Za-z0-9_-]{43})")
 _START_CONTROL = re.compile(r"/start(?:@[A-Za-z0-9_]{5,32})?(?=\s|$)", re.IGNORECASE)
 _TURN_STATUS_CONTROL = re.compile(r"/turnstatus(?:@[A-Za-z0-9_]{5,32})?(?=\s|$)", re.IGNORECASE)
-_HELP_CONTROL = re.compile(r"/help(?:@[A-Za-z0-9_]{5,32})?(?=\s|$)", re.IGNORECASE)
+_LINK_COMMAND_CONTROL = re.compile(r"/(?:help|status)(?:@[A-Za-z0-9_]{5,32})?(?=\s|$)", re.IGNORECASE)
 _CANCEL_CONTROL = re.compile(r"/cancel(?:@[A-Za-z0-9_]{5,32})?\s*", re.IGNORECASE)
 _BOT_COMMAND = re.compile(r"/[A-Za-z0-9_]{1,32}(?:@[A-Za-z0-9_]{5,32})?(?=\s|$)")
 _PAIRING_PROOF = object()
@@ -378,17 +378,18 @@ def _accept_bot_update(
         not command or content.rstrip() != "/turnstatus" or chat_kind != "private" or thread_id is not None
     ):
         return None  # Malformed status controls must never become prompts.
-    help_control = kind == "text" and isinstance(content, str) and _HELP_CONTROL.match(content)
-    if help_control and (
-        not command or content.rstrip() != "/help" or chat_kind != "private" or thread_id is not None
+    link_control = kind == "text" and isinstance(content, str) and _LINK_COMMAND_CONTROL.match(content)
+    if link_control and (
+        not command or content.rstrip() not in ("/status", "/help")
+        or chat_kind != "private" or thread_id is not None
     ):
-        return None  # Malformed help controls must never become prompts.
+        return None  # Malformed link controls must never become prompts.
     key = (sender_id, chat_id, thread_id)
     if (
         command and content.rstrip() in ("/status", "/help") and private_status_binding is not None
         and chat_kind == "private" and thread_id is None
     ):
-        kind = "link_help" if help_control else "link_status"
+        kind = "link_help" if content.rstrip() == "/help" else "link_status"
         binding = private_status_binding(key)
     else:
         binding = bindings.get(key)

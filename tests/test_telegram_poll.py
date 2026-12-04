@@ -153,15 +153,18 @@ async def test_poll_does_not_remove_an_existing_webhook_or_advance_offset(sqlite
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("text", "command_entity"), (("/cancel", False), ("/cancel", True), ("/help", False)))
-async def test_unimplemented_bot_command_is_acknowledged_without_starting_a_turn(sqlite, monkeypatch, text, command_entity):
+@pytest.mark.parametrize(("text", "command_entity"), (
+    ("/cancel", False), ("/cancel", True), ("/help", False),
+    ("/status", False), ("/status details", False), ("/status@ExampleBot", False),
+))
+async def test_unhandled_bot_control_is_acknowledged_without_starting_a_turn(sqlite, monkeypatch, text, command_entity):
     enrollment = SqlTelegramEnrollment(sqlite, BOT, clock=lambda: BASE_TIME)
     _enroll(enrollment)
     command = _message(10, text=text)
     if command_entity:
         command["message"]["entities"] = [{"type": "bot_command", "offset": 0, "length": len(text)}]
     api = TelegramBotApi(f"{BOT}:synthetic", transport=lambda *_: _result(
-        {"ok": True, "result": [command, _message(11, text="Ordinary text")]},
+        {"ok": True, "result": [command, _message(11, text="Discuss /status in ordinary text")]},
     ))
     started = []
 
@@ -176,7 +179,7 @@ async def test_unimplemented_bot_command_is_acknowledged_without_starting_a_turn
         enrollment=enrollment, load_session=lambda _: None, clock=lambda: BASE_TIME + 1,
     )
     assert report == TelegramPollCycle(2, 1, 0, paused=False)
-    assert started == ["Ordinary text"]
+    assert started == ["Discuss /status in ordinary text"]
     assert cursor.read().offset(BASE_TIME + 1) == 12
 
 
