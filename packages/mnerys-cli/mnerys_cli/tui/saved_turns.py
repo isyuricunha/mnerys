@@ -55,7 +55,7 @@ class SavedTurnsScreen(ModalScreen[None]):
         self.session_id = session_id
         self._generation = 0
         self._leaving = False
-        self._watching: str | None = None
+        self._watching: tuple[str, bool] | None = None
 
     def compose(self):
         with Vertical(id="saved-turn-panel"):
@@ -98,14 +98,18 @@ class SavedTurnsScreen(ModalScreen[None]):
             self._start_read(event.item.turn_id, watch=False)
 
     def action_preview(self) -> None:
-        self.action_watch(live=True)
+        if self._leaving:
+            return
+        selected = self.query_one(ListView).highlighted_child
+        if isinstance(selected, _SavedTurn) and self._watching != (selected.turn_id, True):
+            self._start_read(selected.turn_id, watch=True, live=True)
 
-    def action_watch(self, *, live: bool = False) -> None:
+    def action_watch(self) -> None:
         if self._leaving:
             return
         selected = self.query_one(ListView).highlighted_child
         if self._watching is not None:
-            turn_id = self._watching
+            turn_id, _live = self._watching
             self._generation += 1
             self._watching = None
             self.workers.cancel_group(self, "saved-turn-body")
@@ -115,7 +119,7 @@ class SavedTurnsScreen(ModalScreen[None]):
             )
             return
         if isinstance(selected, _SavedTurn):
-            self._start_read(selected.turn_id, watch=True, live=live)
+            self._start_read(selected.turn_id, watch=True)
 
     def _clear_preview(self) -> None:
         preview = self.query_one("#saved-turn-preview", Static)
@@ -124,7 +128,7 @@ class SavedTurnsScreen(ModalScreen[None]):
 
     def _start_read(self, turn_id: str, *, watch: bool, live: bool = False) -> None:
         self._generation += 1
-        self._watching = turn_id if watch else None
+        self._watching = (turn_id, live) if watch else None
         self.query_one("#saved-turn-text", Static).update("")
         self._clear_preview()
         verb = "Watching" if watch else "Reading"

@@ -217,9 +217,13 @@ async def test_preview_follows_released_text_and_keeps_final_reply_separate(tmp_
             await _screen_contains(pilot, "web reply")
             await pilot.press("f6")
             await _screen_contains(pilot, "preview-turn")
+            await pilot.press("w")
+            await _screen_contains(pilot, "preview-turn · running · watching")
+            assert not any(cursor is not None for _, _, cursor in reads)
             await pilot.press("p")
             await _screen_contains(pilot, "Live preview (incomplete)")
             await _screen_contains(pilot, "First [b]literal[/b]")
+            await pilot.press("p")  # Keeping preview on the same turn is idempotent.
             records.append_event(turn_id="preview-turn", owner=OWNER, sequence=3,
                                  kind="message.delta", payload={"text": " and next"})
             await _screen_contains(pilot, "First [b]literal[/b] and next")
