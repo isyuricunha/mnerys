@@ -5,7 +5,7 @@ import json
 import os
 import subprocess
 import sys
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 import time
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
@@ -26,6 +26,7 @@ UNSUPPORTED_CAPTION = "This unsupported file must not start a turn"
 HINT_PREFIX = "Mnerys could not use that document."
 ANSWER = "The native Gateway saved this fixture answer."
 PAUSED = "Telegram link paused: restore the conversation in Mnerys to continue."
+CANCELLED = "The turn for that message was cancelled."
 CONFIRMATION = "The turn for that message completed. Telegram acknowledged the reply."
 
 
@@ -80,8 +81,9 @@ class _Transcript:
 
 
 @contextmanager
-def _loopback_services():
+def _loopback_services(*, hold_model=False):
     state = _Transcript()
+    release_model = Event()
 
     class Service(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -113,6 +115,12 @@ def _loopback_services():
                 with state.lock:
                     state.prompts.append(data["messages"][-1]["content"])
                     state.model_messages.append(data["messages"])
+                if hold_model:
+                    release_model.wait(timeout=30)
+                    # Cancellation may close the provider connection while the
+                    # fixture is blocked; no provider response is needed.
+                    self.close_connection = True
+                    return
                 frames = []
                 for text, finish in ((ANSWER, None), ("", "stop")):
                     frames.append("data: " + json.dumps({
@@ -157,6 +165,7 @@ def _loopback_services():
         try:
             yield service.server_port, state
         finally:
+            release_model.set()
             service.shutdown()
             thread.join(timeout=5)
             assert not thread.is_alive()
@@ -203,9 +212,11 @@ asyncio.run(main())
 """
 
 
-@pytest.mark.parametrize("with_document", (False, True), ids=["text", "document"])
-def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env, tmp_path, with_document):
-    wheel_python = install_tui_wheel(live_env, tmp_path)
+@pytest.mark.parametrize("scenario", ("text", "document", "cancelled"))
+def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env, tmp_path, scenario):
+    with_document = scenario == "document"
+    cancel = scenario == "cancelled"
+    wheel_python = None if cancel else install_tui_wheel(live_env, tmp_path)
     data = tmp_path / "native-data"
     port = _free_port()
     endpoint = f"http://127.0.0.1:{port}"
@@ -260,7 +271,7 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
     headers = {"Origin": endpoint, "Sec-Fetch-Site": "same-origin"}
     account = {"username": "telegram-owner-fixture", "password": new_fixture_password()}
     with (
-        _loopback_services() as (service_port, state),
+        _loopback_services(hold_model=cancel) as (service_port, state),
         httpx.Client(base_url=endpoint, headers=headers, trust_env=False, timeout=8) as browser,
     ):
         with run_server(service_port):
@@ -311,20 +322,44 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
                 replies_prefix += 1
             document = (FILE_KEY, "input.txt", "text/plain") if with_document else None
             original = state.input(33, QUESTION, document=document)
-            _until(lambda: state.snapshot()[0][replies_prefix:] == [ANSWER], "original Telegram reply")
-            _until(lambda: 34 in state.snapshot()[1], "committed original cursor")
-            saved = json.loads(cli("turns", "list", "--session", sid, "--json"))
-            turn, = saved["turns"]
-            tid = turn["turn_id"]
-            assert turn["status"] == "completed"
-            archive_url = f"/api/v1/sessions/{sid}/archive"
-            archived = browser.post(archive_url, json={"archived": True})
-            assert archived.status_code == 200 and archived.json()["archived"] is True
+            if cancel:
+                _until(lambda: len(state.snapshot()[2]) == 1, "running loopback model")
+                turn, = json.loads(cli("turns", "list", "--session", sid, "--json"))["turns"]
+                tid = turn["turn_id"]
+                assert turn["status"] == "running"
+                cancel_result = {"turn_id": tid, "status": "cancelled", "effects": "unknown"}
+                assert json.loads(cli("turns", "cancel", tid, "--session", sid, "--json")) == cancel_result
+                _until(lambda: 34 in state.snapshot()[1], "committed cancelled turn cursor")
+                assert state.snapshot()[0][replies_prefix:] == []
+            else:
+                _until(lambda: state.snapshot()[0][replies_prefix:] == [ANSWER], "original Telegram reply")
+                _until(lambda: 34 in state.snapshot()[1], "committed original cursor")
+                saved = json.loads(cli("turns", "list", "--session", sid, "--json"))
+                turn, = saved["turns"]
+                tid = turn["turn_id"]
+                assert turn["status"] == "completed"
+                archive_url = f"/api/v1/sessions/{sid}/archive"
+                archived = browser.post(archive_url, json={"archived": True})
+                assert archived.status_code == 200 and archived.json()["archived"] is True
 
         before_restart_poll = len(state.snapshot()[1])
         with run_server(service_port):
             assert browser.post("/api/auth/login", json=account).status_code == 200
             _until(lambda: 34 in state.snapshot()[1][before_restart_poll:], "durable cursor after restart")
+            if cancel:
+                state.input(34, "/turnstatus", reply_to=original)
+                _until(lambda: state.snapshot()[0][replies_prefix:] == [CANCELLED], "Telegram cancellation status")
+                _until(lambda: 35 in state.snapshot()[1], "committed cancellation status cursor")
+                status = json.loads(cli("turns", "status", tid, "--json"))
+                assert (status["turn_id"], status["session_id"], status["status"]) == (tid, sid, "cancelled")
+                assert isinstance(status["terminal"], str) and status["terminal"]
+                web = browser.get(f"/turns/{tid}")
+                assert web.status_code == 200 and tid in web.text and "Cancelled" in web.text
+                assert "No completed response is available" in web.text and ANSWER not in web.text
+                assert state.snapshot()[0][replies_prefix:] == [CANCELLED]
+                assert len(state.snapshot()[2]) == 1
+                return
+
             assert browser.get(f"/api/v1/sessions/{sid}").json()["session"]["archived"] is True
             state.input(34, "Ordinary text while the pairing is paused")
             state.input(35, "/status", native_command=True)
