@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from core.database import ScheduledTask, TaskRun
+from core.database import ScheduledTask, TaskRun, TaskRunLease
 from src import task_run_leases
 from tests.helpers.accounts import new_fixture_password
 from tests.test_mcp_native_live import _native_app
@@ -247,6 +247,17 @@ def test_installed_cli_opens_exact_read_only_workflow_run_history(live_env, tmp_
             terminal = cli("workflows", "runs", "orchard")
             assert "Stop requested; waiting for the worker." in terminal
             assert "Queued: 2090-12-03T21:06:01Z  Started: not recorded" in terminal
+            # Expiry is a DB-clock fact, not evidence a stop happened.
+            with factory.begin() as db:
+                db.query(TaskRunLease).filter_by(run_id="pending-run").update({
+                    TaskRunLease.expires_epoch: task_run_leases.db_epoch(db),
+                }, synchronize_session=False)
+            expired = json.loads(cli("workflows", "runs", "orchard", "--json"))["runs"][0]
+            assert expired["status"] == "queued" and expired["worker_lease_expired"] is True
+            assert expired["finished_at"] is None and "stop_requested" not in expired
+            for rendered in (web.get(url).text, cli("workflows", "runs", "orchard")):
+                assert "Worker lease expired; final outcome not confirmed." in rendered
+                assert "Stop requested; waiting for the worker." not in rendered
             with factory() as db:
                 fixture_ids = ("orchard", "seedlings", "recipes")
                 assert db.query(TaskRun).filter(TaskRun.task_id.in_(fixture_ids)).count() == 3

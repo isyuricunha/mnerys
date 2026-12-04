@@ -154,3 +154,19 @@ def test_workflow_cli_rejects_invalid_queue_timestamps(row):
     with GatewayClient("https://fixture.invalid", "fixture", transport=transport) as gateway:
         with pytest.raises(MnerysCliError, match="invalid workflow view"):
             gateway.workflow_view("runs", workflow_id="garden", limit=1)
+
+
+@pytest.mark.parametrize("row", [
+    {"status": "running", "worker_lease_expired": "true"},
+    {"status": "running", "worker_lease_expired": False},
+    {"status": "aborted", "worker_lease_expired": True},
+    {"status": "queued", "worker_lease_expired": True, "stop_requested": True},
+])
+def test_workflow_cli_refuses_contradictory_lease_state(row):
+    from mnerys_cli.client import MnerysCliError
+
+    response = httpx.Response(200, json={
+        "runs": [{"id": "one", **row}], "has_more": False, "workflow_id": "garden",
+    })
+    with pytest.raises(MnerysCliError, match="invalid workflow view"):
+        GatewayClient._require_workflow_view(response, "runs", 10, "garden")

@@ -585,7 +585,8 @@ def cmd_workflows(args: argparse.Namespace) -> int:
                 started = "not recorded"
             finished = visible(row.get("finished_at")) or "not recorded"
             pending = "  Stop requested; waiting for the worker." if row.get("stop_requested") is True else ""
-            print(f"{identifier}  {status}  {queued_note}Started: {started}  Finished: {finished}{pending}")
+            expired = "  Worker lease expired; final outcome not confirmed." if row.get("worker_lease_expired") is True else ""
+            print(f"{identifier}  {status}  {queued_note}Started: {started}  Finished: {finished}{pending}{expired}")
             continue
         fields = ("id", "name", "status", "next_run" if key == "workflows" else "timestamp")
         print("  ".join(value for field in fields if (value := visible(row.get(field)))))

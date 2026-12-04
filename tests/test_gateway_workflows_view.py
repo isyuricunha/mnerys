@@ -7,12 +7,13 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from core.database import Base, NotificationLog, ScheduledTask, TaskRun
+from core.database import Base, NotificationLog, ScheduledTask, TaskRun, TaskRunLease
 from routes import gateway_api, workflow_view_routes
 from routes.auth_routes import SESSION_COOKIE
 from src import task_run_leases
 from src.gateway_admission import Principal
 from src.gateway_workflow_views import GatewayWorkflowViews
+from test_mnerys_gateway_text_sqlite_integration import isolated_legacy_session_database
 
 
 def test_workflow_status_history_and_receipts_are_owner_scoped(tmp_path, monkeypatch):
@@ -145,3 +146,27 @@ def test_workflow_history_distinguishes_queue_time_from_start(tmp_path, monkeypa
             assert 'Started <time datetime="2090-12-03T21:06:15Z">' in client.get(web).text
     finally:
         engine.dispose()
+
+
+def test_run_history_distinguishes_exact_expired_lease_from_legacy_or_terminal(isolated_legacy_session_database):
+    _, _, engine, *_ = isolated_legacy_session_database
+    factory = sessionmaker(bind=engine)
+    workflow_id = "m59-expired-fixture"
+    instant = datetime(2090, 1, 1)
+    with factory.begin() as db:
+        db.add(ScheduledTask(id=workflow_id, owner="m59-owner", name="Fixture", schedule="once"))
+        db.flush()
+        for label, status in (("running", "running"), ("legacy", "running"), ("terminal", "aborted")):
+            db.add(TaskRun(id=f"{workflow_id}-{label}", task_id=workflow_id, status=status, started_at=instant))
+        db.flush()
+        for label in ("running", "terminal"):
+            db.add(TaskRunLease(run_id=f"{workflow_id}-{label}", holder="fixture-worker",
+                                expires_epoch=task_run_leases.db_epoch(db)))
+    views = GatewayWorkflowViews(factory)
+    assert views.runs("another-owner", workflow_id, limit=10) is None
+    rows = {row["id"].removeprefix(workflow_id + "-"): row
+            for row in views.runs("m59-owner", workflow_id, limit=10)["runs"]}
+    assert rows["running"]["status"] == "running" and rows["running"]["worker_lease_expired"] is True
+    assert rows["running"]["finished_at"] is None and "stop_requested" not in rows["running"]
+    assert rows["legacy"]["status"] == "running" and "worker_lease_expired" not in rows["legacy"]
+    assert rows["terminal"]["status"] == "aborted" and "worker_lease_expired" not in rows["terminal"]

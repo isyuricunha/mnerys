@@ -61,6 +61,7 @@ def workflow_run_history(
         + '</strong> · <code>' + escape(row["id"]) + '</code><br>'
         + (('Queued ' + _time(row["queued_at"]) + ' · ') if "queued_at" in row else '')
         + 'Started ' + _time(row["started_at"]) + ' · Finished ' + _time(row["finished_at"])
+        + ('<br>Worker lease expired; final outcome not confirmed.' if row.get("worker_lease_expired") is True else '')
         + ('<br>Stop requested; waiting for the worker.' if row.get("stop_requested") is True else '')
         + '</li>'
         for row in view["runs"]
