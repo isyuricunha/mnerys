@@ -2,6 +2,7 @@
 import asyncio
 import json
 from threading import Event
+from time import monotonic
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -106,6 +107,149 @@ async def test_runtime_becomes_ready_after_identity_check_and_cancels_cleanly(da
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
     assert runtime.username is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("miss", ("transport", "rate-limit"))
+async def test_runtime_rechecks_startup_after_a_temporary_bot_api_failure(database, miss):
+    loop = asyncio.get_running_loop()
+    first_miss = asyncio.Event()
+    polling = asyncio.Event()
+    calls, request_times = [], []
+
+    def post(path, body):
+        method = path.rsplit("/", 1)[-1]
+        calls.append(method)
+        request_times.append(monotonic())
+        if method == "getMe":
+            if miss == "transport" and calls.count(method) == 1:
+                loop.call_soon_threadsafe(first_miss.set)
+                raise OSError("synthetic connection interruption")
+            return _reply({"id": BOT, "is_bot": True, "username": "mnerys_fixture_bot"})
+        if method == "getWebhookInfo":
+            if miss == "rate-limit" and calls.count(method) == 1:
+                loop.call_soon_threadsafe(first_miss.set)
+                return 429, json.dumps({
+                    "ok": False, "error_code": 429, "parameters": {"retry_after": 1},
+                }).encode()
+            return _reply({"url": ""})
+        if method == "getUpdates":
+            loop.call_soon_threadsafe(polling.set)
+            return _reply([])
+        pytest.fail("Readiness must not send anything")
+
+    api = TelegramBotApi(TOKEN, transport=post)
+    runtime = TelegramRuntime(SimpleNamespace(gateway_turn_records=object()), database, lambda _: None, api)
+    task = asyncio.create_task(runtime.run())
+    try:
+        await asyncio.wait_for(first_miss.wait(), timeout=5)
+        assert runtime.username is None
+        assert "getUpdates" not in calls
+        await asyncio.wait_for(polling.wait(), timeout=3)
+        assert runtime.username == "mnerys_fixture_bot"
+        expected = ["getMe"] if miss == "transport" else ["getMe", "getWebhookInfo"]
+        assert calls == [*expected, "getMe", "getWebhookInfo", "getUpdates"]
+        assert request_times[len(expected)] - request_times[len(expected) - 1] >= 1
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert runtime.username is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ("unauthorized", "wrong-identity", "long-rate-limit"))
+async def test_runtime_does_not_retry_definitive_or_over_budget_startup_failures(database, failure):
+    calls = []
+
+    def post(path, body):
+        method = path.rsplit("/", 1)[-1]
+        calls.append(method)
+        assert method == "getMe"
+        if failure == "unauthorized":
+            return 401, b'{"ok":false,"error_code":401}'
+        if failure == "wrong-identity":
+            return _reply({"id": BOT + 1, "is_bot": True, "username": "mnerys_fixture_bot"})
+        return 429, b'{"ok":false,"error_code":429,"parameters":{"retry_after":60}}'
+
+    api = TelegramBotApi(TOKEN, transport=post)
+    runtime = TelegramRuntime(SimpleNamespace(gateway_turn_records=object()), database, lambda _: None, api)
+    await asyncio.wait_for(runtime.run(), timeout=2)
+    assert runtime.username is None and calls == ["getMe"]
+
+
+@pytest.mark.asyncio
+async def test_runtime_bounds_unconfirmed_startup_verification(database, monkeypatch):
+    calls, delays = [], []
+
+    class ObservedAsyncio:
+        def __getattr__(self, name):
+            return getattr(asyncio, name)
+
+        async def sleep(self, delay):
+            delays.append(delay)
+
+    monkeypatch.setattr("src.telegram_runtime.asyncio", ObservedAsyncio())
+
+    def post(path, body):
+        calls.append(path.rsplit("/", 1)[-1])
+        return 503, b'{"ok":false,"error_code":503}'
+
+    api = TelegramBotApi(TOKEN, transport=post)
+    runtime = TelegramRuntime(SimpleNamespace(gateway_turn_records=object()), database, lambda _: None, api)
+    await asyncio.wait_for(runtime.run(), timeout=2)
+    assert runtime.username is None and calls == ["getMe"] * 3
+    assert delays == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_runtime_cancel_during_startup_backoff_releases_guard(database, monkeypatch):
+    loop = asyncio.get_running_loop()
+    backoff, polling = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    class ObservedAsyncio:
+        def __getattr__(self, name):
+            return getattr(asyncio, name)
+
+        async def sleep(self, delay):
+            backoff.set()
+            await asyncio.sleep(delay)
+
+    monkeypatch.setattr("src.telegram_runtime.asyncio", ObservedAsyncio())
+
+    def post(path, body):
+        method = path.rsplit("/", 1)[-1]
+        calls.append(method)
+        if method == "getMe":
+            if len(calls) == 1:
+                raise OSError("synthetic connection interruption")
+            return _reply({"id": BOT, "is_bot": True, "username": "mnerys_fixture_bot"})
+        if method == "getWebhookInfo":
+            return _reply({"url": ""})
+        if method == "getUpdates":
+            loop.call_soon_threadsafe(polling.set)
+            return _reply([])
+        pytest.fail("Readiness must not send anything")
+
+    api = TelegramBotApi(TOKEN, transport=post)
+    runtime = TelegramRuntime(SimpleNamespace(gateway_turn_records=object()), database, lambda _: None, api)
+    first = asyncio.create_task(runtime.run())
+    try:
+        await asyncio.wait_for(backoff.wait(), timeout=5)
+        assert runtime.username is None
+        with pytest.raises(RuntimeError, match="already active"):
+            await runtime.run()
+    finally:
+        first.cancel()
+        await asyncio.wait_for(asyncio.gather(first, return_exceptions=True), timeout=2)
+    assert calls == ["getMe"]
+    restarted = asyncio.create_task(runtime.run())
+    try:
+        await asyncio.wait_for(polling.wait(), timeout=5)
+        assert calls == ["getMe", "getMe", "getWebhookInfo", "getUpdates"]
+    finally:
+        restarted.cancel()
+        await asyncio.gather(restarted, return_exceptions=True)
 
 
 @pytest.mark.asyncio

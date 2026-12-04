@@ -14,7 +14,10 @@ from core.database import (
     TelegramReplyTarget, TelegramSessionLink,
 )
 
-from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryError, TelegramDeliveryRejected, TelegramRateLimited
+from src.telegram_bot_api import (
+    TelegramBotApi, TelegramDeliveryError, TelegramDeliveryRejected, TelegramDeliveryUnknown,
+    TelegramRateLimited, TelegramStartupVerificationFailed,
+)
 from src.telegram_enrollment import SqlTelegramEnrollment
 from src.telegram_gateway import is_current_telegram_owner
 from src.telegram_poll import run_telegram_poll_cycle
@@ -28,6 +31,9 @@ from src.telegram_turn_status import SqlTelegramTurnStatus
 
 
 logger = logging.getLogger(__name__)
+
+_STARTUP_VERIFICATION_ATTEMPTS = 3
+_STARTUP_RETRY_WINDOW = 30
 
 
 class TelegramRuntime:
@@ -76,11 +82,31 @@ class TelegramRuntime:
         finally:
             self._running = False
 
+    async def _verify_startup_transport(self) -> str:
+        # These are read-only checks. Do not resume enrollment, polling or
+        # delivery until both checks pass in a single attempt.
+        loop = asyncio.get_running_loop()
+        retry_until = loop.time() + _STARTUP_RETRY_WINDOW
+        for attempt in range(1, _STARTUP_VERIFICATION_ATTEMPTS + 1):
+            try:
+                username = await asyncio.to_thread(self._api.verify_identity)
+                await asyncio.to_thread(self._api.verify_polling_available)
+                return username
+            except TelegramStartupVerificationFailed:
+                raise
+            except (TelegramRateLimited, TelegramDeliveryUnknown) as exc:
+                pause = max(2 ** (attempt - 1), exc.retry_after if isinstance(exc, TelegramRateLimited) else 0)
+                if attempt == _STARTUP_VERIFICATION_ATTEMPTS or loop.time() + pause >= retry_until:
+                    raise
+                await asyncio.sleep(pause)
+                if loop.time() >= retry_until:
+                    raise
+        raise AssertionError("Telegram startup verification requires at least one attempt")
+
     async def _run_lifecycle(self) -> None:
         try:
             await asyncio.to_thread(self._verify_schema)
-            username = await asyncio.to_thread(self._api.verify_identity)
-            await asyncio.to_thread(self._api.verify_polling_available)
+            username = await self._verify_startup_transport()
         except (TelegramDeliveryError, SQLAlchemyError, ValueError) as exc:
             logger.warning("Telegram could not start (%s); no connector was changed", type(exc).__name__)
             return

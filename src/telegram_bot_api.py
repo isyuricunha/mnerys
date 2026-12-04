@@ -33,6 +33,10 @@ class TelegramDeliveryUnknown(TelegramDeliveryError):
     """Transport failed or returned ambiguous evidence. Do not resend blindly."""
 
 
+class TelegramStartupVerificationFailed(TelegramDeliveryUnknown):
+    """A response did not attest the configured bot identity or transport."""
+
+
 class TelegramDeliveryRejected(TelegramDeliveryError):
     """Telegram explicitly rejected the requested operation."""
 
@@ -178,13 +182,13 @@ class TelegramBotApi:
             type(bot.get("id")) is not int or bot["id"] != self.bot_id or bot.get("is_bot") is not True
             or not isinstance(name, str) or re.fullmatch(r"[A-Za-z0-9_]{5,32}", name) is None
         ):
-            raise TelegramDeliveryUnknown("Telegram did not confirm the configured bot identity")
+            raise TelegramStartupVerificationFailed("Telegram did not confirm the configured bot identity")
         return name
 
     def verify_polling_available(self) -> None:
         webhook = self._request("getWebhookInfo", {}).get("url")
         if not isinstance(webhook, str):
-            raise TelegramDeliveryUnknown("Telegram did not confirm the bot transport mode")
+            raise TelegramStartupVerificationFailed("Telegram did not confirm the bot transport mode")
         if webhook:
             raise TelegramDeliveryRejected("Telegram polling requires a bot without a webhook", status_code=409)
 
