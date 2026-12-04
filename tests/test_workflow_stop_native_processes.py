@@ -5,12 +5,16 @@ import os
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta, timezone
+
+import pytest
 
 import httpx
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from core.database import ScheduledTask
+from core.database import ScheduledTask, TaskRun, TaskRunControl, TaskRunLease
+from tests.helpers.accounts import new_fixture_password
 from tests.test_mcp_native_live import _native_app
 from tests.test_mnerys_cli_live_gateway import REPO, _profile_env, live_env
 
@@ -19,6 +23,7 @@ _WORKER = """
 import asyncio
 from pathlib import Path
 
+from core.database import ScheduledTask, SessionLocal
 from src import task_run_leases
 from src.task_scheduler import TaskScheduler
 
@@ -35,14 +40,17 @@ async def run():
             await asyncio.sleep(0.02)
     scheduler._execute_action = inert_action
     task_run_leases.wait_heartbeat = next_heartbeat
-    await scheduler._execute_task("orchard", bypass_model_slot=True)
+    with SessionLocal() as db:
+        due_at = db.get(ScheduledTask, "orchard").next_run
+    await scheduler._execute_task("orchard", scheduled_for=due_at, bypass_model_slot=True)
 
 asyncio.run(run())
 """
 
 
-def test_native_gateway_and_worker_confirm_the_same_stop_as_the_installed_cli(live_env, tmp_path):
-    account = {"username": "stop-process-owner", "password": "Local-Fixture-Only-73!"}
+@pytest.mark.parametrize("worker_outcome", ("cooperative", "disappears"))
+def test_native_gateway_and_worker_share_the_stop_receipt_with_installed_cli(live_env, tmp_path, worker_outcome):
+    account = {"username": "stop-process-owner", "password": new_fixture_password()}
     with _native_app(live_env["entry"], tmp_path) as (web, cli, endpoint):
         assert web.post("/api/auth/setup", json=account).status_code == 200
         assert web.post("/api/auth/login", json=account).status_code == 200
@@ -56,7 +64,9 @@ def test_native_gateway_and_worker_confirm_the_same_stop_as_the_installed_cli(li
         try:
             with sessionmaker(bind=engine).begin() as db:
                 db.add(ScheduledTask(id="orchard", owner=account["username"], name="Inert orchard action",
-                                     task_type="action", action="fixture-status", status="active"))
+                                     task_type="action", action="fixture-status", status="active",
+                                     schedule="once", trigger_type="schedule",
+                                     next_run=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=1)))
         finally:
             engine.dispose()
 
@@ -97,10 +107,52 @@ def test_native_gateway_and_worker_confirm_the_same_stop_as_the_installed_cli(li
             pending = read_cli()
             assert pending["status"] == "running" and pending["stop_requested"] is True
             assert "Stop requested; waiting for the worker." in web.get(history).text
-            release.touch()
-            assert worker.wait(timeout=15) == 0, log.read_text(errors="replace")
+            if worker_outcome == "cooperative":
+                release.touch()
+                assert worker.wait(timeout=15) == 0, log.read_text(errors="replace")
+            else:
+                # Kill only the owned inert fixture. Advance its lease expiry
+                # directly instead of sleeping through the production timeout.
+                worker.kill()
+                assert worker.wait(timeout=5) != 0
+                engine = create_engine(url)
+                try:
+                    with sessionmaker(bind=engine).begin() as db:
+                        db.get(TaskRunLease, run_id).expires_epoch = 1
+                    expired = read_cli()
+                    assert expired["status"] == "running" and expired["worker_lease_expired"] is True
+                    assert "stop_requested" not in expired
+                    message = "Worker lease expired; final outcome not confirmed."
+                    assert message in cli("workflows", "runs", "orchard")
+                    assert message in web.get(history).text
+
+                    # Fresh process, same startup recovery routine and database;
+                    # its second pass must be a no-op. No action dispatch.
+                    subprocess.run(
+                        [sys.executable, "-c", (
+                            "from src.task_scheduler import TaskScheduler; "
+                            "s = TaskScheduler(None); "
+                            "assert s._recover_task_runs(include_legacy=True); "
+                            "assert s._recover_task_runs(include_legacy=True)"
+                        )],
+                        cwd=tmp_path, env=env, timeout=20, check=True, capture_output=True,
+                    )
+                    with sessionmaker(bind=engine)() as db:
+                        assert db.query(TaskRun).count() == 1
+                        run = db.get(TaskRun, run_id)
+                        assert run.finished_at is not None and "delivery may have occurred" in run.error
+                        task = db.get(ScheduledTask, "orchard")
+                        assert task.status == "paused" and task.next_run is None
+                        assert db.get(TaskRunLease, run_id) is None
+                        assert db.get(TaskRunControl, run_id) is None
+                finally:
+                    engine.dispose()
             ended = read_cli()
             assert ended["status"] == "aborted" and "stop_requested" not in ended
+            assert "worker_lease_expired" not in ended
+            if worker_outcome == "disappears":
+                schedule = json.loads(cli("workflows", "runs", "orchard", "--json"))["schedule_state"]
+                assert schedule == {"status": "paused", "next_run": None}
             final = web.get(history)
             assert final.status_code == 200 and run_id in final.text and "<strong>aborted</strong>" in final.text
             assert "Stop requested; waiting for the worker." not in final.text
