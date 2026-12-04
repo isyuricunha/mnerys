@@ -153,11 +153,13 @@ async def test_poll_does_not_remove_an_existing_webhook_or_advance_offset(sqlite
 
 
 @pytest.mark.asyncio
-async def test_unimplemented_bot_command_is_acknowledged_without_starting_a_turn(sqlite, monkeypatch):
+@pytest.mark.parametrize("command_entity", (False, True))
+async def test_unimplemented_bot_command_is_acknowledged_without_starting_a_turn(sqlite, monkeypatch, command_entity):
     enrollment = SqlTelegramEnrollment(sqlite, BOT, clock=lambda: BASE_TIME)
     _enroll(enrollment)
     command = _message(10, text="/cancel")
-    command["message"]["entities"] = [{"type": "bot_command", "offset": 0, "length": 7}]
+    if command_entity:
+        command["message"]["entities"] = [{"type": "bot_command", "offset": 0, "length": 7}]
     api = TelegramBotApi(f"{BOT}:synthetic", transport=lambda *_: _result(
         {"ok": True, "result": [command, _message(11, text="Ordinary text")]},
     ))

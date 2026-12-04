@@ -172,6 +172,7 @@ def require_telegram_inbound(value: TelegramInbound) -> None:
 _PAIRING_COMMAND = re.compile(r"/start ([A-Za-z0-9_-]{43})")
 _START_CONTROL = re.compile(r"/start(?:@[A-Za-z0-9_]{5,32})?(?=\s|$)", re.IGNORECASE)
 _TURN_STATUS_CONTROL = re.compile(r"/turnstatus(?:@[A-Za-z0-9_]{5,32})?(?=\s|$)", re.IGNORECASE)
+_CANCEL_CONTROL = re.compile(r"/cancel(?:@[A-Za-z0-9_]{5,32})?\s*", re.IGNORECASE)
 _BOT_COMMAND = re.compile(r"/[A-Za-z0-9_]{1,32}(?:@[A-Za-z0-9_]{5,32})?(?=\s|$)")
 _PAIRING_PROOF = object()
 
@@ -343,6 +344,8 @@ def _accept_bot_update(
                 content = message.get("caption") or "Describe the attached image."
         if kind == "text" and type(content) is str and _START_CONTROL.match(content):
             return None  # Even obsolete or malformed enrollment controls stay out of chat.
+        if kind == "text" and type(content) is str and _CANCEL_CONTROL.fullmatch(content):
+            return None  # Telegram has no cancel handler; never forward this control as chat.
         callback_id = None
 
     # Telegram's InaccessibleMessage variant has date == 0. Do not let

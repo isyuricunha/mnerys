@@ -129,6 +129,8 @@ def test_only_small_native_text_documents_keep_a_sealed_reference(binding):
 
 @pytest.mark.parametrize("content,command,offset", [
     ("/cancel", "/cancel", 0),
+    ("/cancel", None, 0),
+    ("/CANCEL@mnerys_bot \n", None, 0),
     ("/resume@mnerys_bot details", "/resume@mnerys_bot", 0),
     ("/start malformed-enrollment", None, 0),
     ("/start@mnerys_bot short", None, 0),
