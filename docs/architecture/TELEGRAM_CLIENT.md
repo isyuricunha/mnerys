@@ -187,7 +187,12 @@ up to 2048 × 2048; embedded image metadata is discarded.
 
 The current private link and exact, catalog-confirmed image-capable
 route are checked before downloading and again before starting the
-turn. The image follows the same read-only Gateway path as CLI, without
+turn. If the saved route does not support image input at the first check,
+the active private chat receives a short hint to select an image-capable
+model in Mnerys and send the image again. No file is downloaded and no
+turn is started. The connector records the update before attempting the
+hint and does not repeat an uncertain send. The image follows the same
+read-only Gateway path as CLI, without
 tools or model fallback. The selected route receives normalized pixels;
 Web history keeps the caption and private reference. The Bot API
 transport and model were simulated; no live bot or provider was used.

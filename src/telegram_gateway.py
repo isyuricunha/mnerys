@@ -30,6 +30,13 @@ _MAX_AGE = 24 * 60 * 60
 _CLOCK_SKEW = 30
 
 
+class TelegramImageRouteUnavailable(AdmissionDenied):
+    """The linked route is not confirmed for images before any download."""
+
+    def __init__(self) -> None:
+        super().__init__(422, "The linked route does not support this image request")
+
+
 def require_telegram_delivery_window(message_date: int, now: int) -> None:
     if not now - _MAX_AGE <= message_date <= now + _CLOCK_SKEW:
         raise AdmissionDenied(403, "Telegram update is outside the delivery window")
@@ -195,7 +202,12 @@ async def start_linked_telegram_attachment(
     if image:
         from src.gateway_image_input import require_gateway_image_route
 
-        target_route = require_gateway_image_route(admission, session)
+        try:
+            target_route = require_gateway_image_route(admission, session)
+        except AdmissionDenied as exc:
+            if exc.status_code == 422:
+                raise TelegramImageRouteUnavailable() from None
+            raise
     try:
         fetch = api.fetch_photo if photo else api.fetch_image_document if image else api.fetch_text_document
         payload = await asyncio.to_thread(fetch, attachment)

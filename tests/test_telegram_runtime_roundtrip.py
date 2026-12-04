@@ -104,6 +104,11 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
     ))
 
     seen_requests, send_messages, wire_updates, prompts = [], [], [], []
+    image_guidance = []
+    image_hint = (
+        "Mnerys did not start an image turn. In the linked Mnerys conversation, "
+        "select a registered model with image input enabled, then send the image again."
+    )
     lock = Lock()
     downloads, policies = [], []
 
@@ -151,6 +156,12 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
                     data["file_size"] = len(body)
             else:
                 assert method == "sendMessage" and payload["chat_id"] == ACTOR
+                if payload["text"] == image_hint:
+                    from src.telegram_poll_cursor import SqlTelegramPollCursor
+
+                    assert SqlTelegramPollCursor(factory, BOT).read().previous_id == 32
+                    image_guidance.append(payload["text"])
+                    return 200, b"unconfirmed acknowledgement"
                 send_messages.append(payload["text"])
                 data = {"chat": {"id": ACTOR}, "message_id": len(send_messages) + 101}
         return 200, json.dumps({"ok": True, "result": data}).encode()
@@ -209,6 +220,8 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
                 incoming(32, "Unsupported route fixture", attachment=True)
                 await until(lambda: ("getUpdates", 33) in seen_requests)
                 assert downloads == prompts == [] and len(send_messages) == 1
+                assert not any(method == "getFile" for method, _ in seen_requests)
+                assert image_guidance == [image_hint]
                 image_input_enabled.append(True)
                 offset = 34
             original_input = incoming(offset - 1, "Question from the fixture", attachment=attach_document)
@@ -223,6 +236,7 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
         connection, task = start()
         await until(lambda: ("getUpdates", offset) in seen_requests[observed:])
         assert len(send_messages) == sent_before == 2
+        assert image_guidance == ([image_hint] if image_attachment else [])
         assert send_messages[-1] == "Synthetic delivery confirmed."
         assert len(prompts) == 1
         rows, count = persisted()

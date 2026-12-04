@@ -12,13 +12,14 @@ from src.gateway_text_launch import GatewaySessionBusy
 from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryError, TelegramRateLimited
 from src.telegram_enrollment import SqlTelegramEnrollment, TelegramEnrollmentDenied
 from src.telegram_gateway import (
-    current_private_delivery_route, is_current_telegram_owner, require_current_private_binding,
+    TelegramImageRouteUnavailable, current_private_delivery_route, is_current_telegram_owner, require_current_private_binding,
     require_telegram_delivery_window,
     start_linked_telegram_attachment,
     start_linked_telegram_text,
 )
 from src.telegram_ingress import (
-    TELEGRAM_ATTACHMENT_KINDS, TelegramInbound, TelegramIngressDenied, TelegramTextDocument,
+    TELEGRAM_ATTACHMENT_KINDS, TelegramImageDocument, TelegramInbound, TelegramIngressDenied, TelegramPhoto,
+    TelegramTextDocument,
     accept_polled_update, read_polled_pairing_claim, require_telegram_inbound,
 )
 from src.telegram_poll_cursor import SqlTelegramPollCursor
@@ -67,13 +68,23 @@ def _reply_to_link_status(
         pass
 
 
-def _reply_to_rejected_document(
+def _reply_to_rejected_attachment(
     services: Any, update: TelegramInbound, *, api: TelegramBotApi, enrollment: SqlTelegramEnrollment, now: int,
+    image_route_unavailable: bool = False,
 ) -> None:
     require_telegram_inbound(update)
     if (update.bot_id != api.bot_id or update.sender_id != update.chat_id or update.thread_id is not None):
         return
-    if update.kind == "unsupported_document":
+    if image_route_unavailable:
+        if update.kind not in TELEGRAM_ATTACHMENT_KINDS or not isinstance(
+            update.attachment, (TelegramImageDocument, TelegramPhoto),
+        ):
+            return
+        message = (
+            "Mnerys did not start an image turn. In the linked Mnerys conversation, "
+            "select a registered model with image input enabled, then send the image again."
+        )
+    elif update.kind == "unsupported_document":
         message = (
             "Mnerys could not use that document. Send a non-empty UTF-8 .txt or .md file up to 32 KiB, "
             "or a PNG or JPEG file up to 2 MiB and 2048 × 2048 pixels with a vision-enabled model."
@@ -162,7 +173,7 @@ async def run_telegram_poll_cycle(
                     position = await asyncio.to_thread(cursor.advance, position, item, now=int(clock()))
                     handled += 1
                     await asyncio.to_thread(
-                        _reply_to_rejected_document, services, update, api=api, enrollment=enrollment, now=int(clock()),
+                        _reply_to_rejected_attachment, services, update, api=api, enrollment=enrollment, now=int(clock()),
                     )
                     continue
                 if update is not None and update.kind == "text":
@@ -177,13 +188,17 @@ async def run_telegram_poll_cycle(
                             services, update, api=api, bindings=enrollment, load_session=load_session, clock=clock,
                         )
                     except AdmissionDenied as exc:
-                        if exc.status_code != 422 or not isinstance(update.attachment, TelegramTextDocument):
+                        image_route_unavailable = isinstance(exc, TelegramImageRouteUnavailable)
+                        if not image_route_unavailable and (
+                            exc.status_code != 422 or not isinstance(update.attachment, TelegramTextDocument)
+                        ):
                             raise
                         position = await asyncio.to_thread(cursor.advance, position, item, now=int(clock()))
                         handled += 1
                         await asyncio.to_thread(
-                            _reply_to_rejected_document, services, update,
+                            _reply_to_rejected_attachment, services, update,
                             api=api, enrollment=enrollment, now=int(clock()),
+                            image_route_unavailable=image_route_unavailable,
                         )
                         continue
                     launched += 0 if started.get("replayed") else 1
