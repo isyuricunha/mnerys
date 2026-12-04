@@ -524,3 +524,56 @@ async def test_poll_reports_linked_policy_denial_once_without_starting_a_turn(sq
     assert await run_telegram_poll_cycle(cursor=SqlTelegramPollCursor(sqlite, BOT), **options) == TelegramPollCycle(0, 0, 0, False)
     expected_methods = ["getUpdates", "getUpdates"] if policy == "revoked" else ["getUpdates", "sendMessage", "getUpdates"]
     assert [method for method, _ in requests] == expected_methods
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ("photo", "image-document", "text-document"))
+async def test_private_media_groups_do_not_start_independent_turns(sqlite, monkeypatch, kind):
+    enrollment = SqlTelegramEnrollment(sqlite, BOT, clock=lambda: BASE_TIME)
+    _enroll(enrollment)
+    albums = [_message(update_id) for update_id in (91, 92)]
+    for item in albums:
+        message = item["message"]
+        del message["text"]
+        message.update(media_group_id="fixture-album", caption="Grouped input fixture")
+        if kind == "photo":
+            message["photo"] = [{
+                "file_id": "fixture-id", "file_unique_id": "fixture-unique", "width": 64, "height": 64,
+            }]
+        else:
+            filename, mime = ("fixture.png", "image/png") if kind == "image-document" else ("fixture.txt", "text/plain")
+            message["document"] = {
+                "file_id": "fixture-id", "file_unique_id": "fixture-unique",
+                "file_name": filename, "mime_type": mime, "file_size": 16,
+            }
+
+    def transport(path, body):
+        assert path.rsplit("/", 1)[-1] == "getUpdates"
+        items = [*albums, _message(93, text="Standalone text")]
+        offset = json.loads(body).get("offset", 0)
+        return _result({"ok": True, "result": [item for item in items if item["update_id"] >= offset]})
+
+    started = []
+
+    def start_text(_services, update, **_kwargs):
+        started.append(update.content)
+        return {"replayed": False}
+
+    async def unexpected_attachment(*_args, **_kwargs):
+        pytest.fail("Grouped files must not start an independent attachment turn")
+
+    monkeypatch.setattr("src.telegram_poll.start_linked_telegram_text", start_text)
+    monkeypatch.setattr("src.telegram_poll.start_linked_telegram_attachment", unexpected_attachment)
+    api = TelegramBotApi(f"{BOT}:synthetic", transport=transport)
+    cursor = SqlTelegramPollCursor(sqlite, BOT)
+
+    async def cycle():
+        return await run_telegram_poll_cycle(
+            SimpleNamespace(gateway_turn_records=object()), api=api, cursor=cursor,
+            enrollment=enrollment, load_session=lambda _: None, clock=lambda: BASE_TIME + 1,
+        )
+
+    assert await cycle() == TelegramPollCycle(3, 1, 0, paused=False)
+    assert await cycle() == TelegramPollCycle(0, 0, 0, paused=False)
+    assert started == ["Standalone text"]
+    assert cursor.read().offset(BASE_TIME + 1) == 94

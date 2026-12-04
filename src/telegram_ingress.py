@@ -322,6 +322,8 @@ def _accept_bot_update(
         content = message.get("text")
         if content is None and "document" in message and "photo" in message:
             raise TelegramIngressDenied("Ambiguous Telegram attachment")
+        if content is None and "media_group_id" in message and ("document" in message or "photo" in message):
+            return None  # No album batching: never launch a turn per member.
         if content is None and "document" in message:
             attachment = _input_document(message["document"])
             if attachment is not None:
@@ -330,7 +332,7 @@ def _accept_bot_update(
                     "Describe the attached image." if isinstance(attachment, TelegramImageDocument)
                     else "Please use the attached text as reference."
                 )
-            elif notify_unsupported_document and "media_group_id" not in message:
+            elif notify_unsupported_document:
                 document = message["document"]
                 if type(document) is dict and all(
                     isinstance(document.get(field), str) and _DOCUMENT_ID.fullmatch(document[field])
@@ -338,7 +340,7 @@ def _accept_bot_update(
                 ):
                     # A receipt carries neither the uploader's metadata nor their caption.
                     kind, content = "unsupported_document", "Unsupported Telegram document"
-        elif content is None and "photo" in message and "media_group_id" not in message:
+        elif content is None and "photo" in message:
             attachment = _input_photo(message["photo"])
             if attachment is not None:
                 kind = "photo"
