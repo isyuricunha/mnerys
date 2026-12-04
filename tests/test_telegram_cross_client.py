@@ -358,7 +358,10 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
                 messages, = state.model_messages
                 assert sum(TEXT_BODY in message["content"] for message in messages
                            if isinstance(message.get("content"), str)) == 1
-            assert json.loads(cli("sessions", "show", sid, "--json"))["history"] == persisted["history"]
+            # The installed CLI projects visible roles and text, not Web attachment metadata.
+            assert json.loads(cli("sessions", "show", sid, "--json"))["history"] == [
+                {"role": row["role"], "content": row["content"]} for row in persisted["history"]
+            ]
             status = json.loads(cli("turns", "status", tid, "--json"))
             assert status["turn_id"] == tid and status["session_id"] == sid and status["status"] == "completed"
             assert json.loads(cli("turns", "list", "--session", sid, "--json")) == saved
