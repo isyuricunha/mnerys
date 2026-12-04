@@ -643,6 +643,68 @@ def test_watch_reads_exact_status_and_explicitly_reports_timeout(monkeypatch, ca
     assert calls == [("GET", "/api/v1/turns/named-turn/saved-view")] * 3
 
 
+def test_live_watch_stops_on_unavailable_receipt_and_rechecks_only_when_requested(monkeypatch, capsys, tmp_path):
+    from mnerys_cli.cli import main
+
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(commands.time, "sleep", lambda _seconds: None)
+    calls = []
+    responses = iter([
+        _ok_json({"turn_id": "named-turn", "status": "running", "text": None,
+                  "next_after_text": 1, "preview": "Partial response."}),
+        _ok_json({"detail": "Internal diagnostic text."}, status=503),
+        _ok_json({"turn_id": "named-turn", "status": "interrupted", "text": None,
+                  "next_after_text": 1, "preview": ""}),
+    ])
+
+    def respond(request):
+        calls.append((request.method, request.url.path, request.url.params["after_text"]))
+        return next(responses)
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token: GatewayClient(
+        endpoint, token, transport=_transport(respond),
+    ))
+    args = ["turns", "watch", "named-turn", "--wait", "9", "--live"]
+    saved_view = "/api/v1/turns/named-turn/saved-view"
+    assert main(args) == 1
+    failed = capsys.readouterr()
+    assert not failed.out
+    assert "Partial response.\n" in failed.err
+    assert "Could not confirm the saved turn status." in failed.err
+    assert "watch the same turn again" in failed.err
+    assert "Internal diagnostic text." not in failed.err
+    assert calls == [("GET", saved_view, "0"), ("GET", saved_view, "1")]
+
+    assert main(args) == 0
+    settled = capsys.readouterr()
+    assert "Status: interrupted" in settled.out
+    assert "Effects could not be confirmed. Verify what happened before trying again." in settled.out
+    assert "Partial response." not in settled.out
+    assert calls[-1] == ("GET", saved_view, "0")
+
+
+def test_watch_authentication_refusal_stays_distinct_and_does_not_retry(monkeypatch, capsys, tmp_path):
+    from mnerys_cli.cli import main
+
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    calls = []
+
+    def respond(request):
+        calls.append(request.method)
+        return _ok_json({"detail": "Internal authentication details."}, status=403)
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token: GatewayClient(
+        endpoint, token, transport=_transport(respond),
+    ))
+    assert main(["turns", "watch", "named-turn", "--wait", "9", "--json"]) == 4
+    denied = capsys.readouterr()
+    assert not denied.out and "Gateway refused access to this saved turn." in denied.err
+    assert "Internal authentication details." not in denied.err
+    assert calls == ["GET"]
+
+
 def test_reviewed_reminder_cancel_does_not_retry_without_revision_on_legacy_gateway():
     calls = []
     identifier = "gwr-" + "c" * 32

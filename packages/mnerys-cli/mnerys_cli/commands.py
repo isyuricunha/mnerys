@@ -388,10 +388,20 @@ def _watch_saved_turn(client: GatewayClient, turn_id: str, *, seconds: int, live
             if preview_chars:
                 print(file=sys.stderr)
             return {**view, "timed_out": True}
-        view = client.saved_turn_view(
-            turn_id, timeout=max(0.05, min(5.0, remaining)),
-            **({"after_text": cursor} if live else {}),
-        )
+        try:
+            view = client.saved_turn_view(
+                turn_id, timeout=max(0.05, min(5.0, remaining)),
+                **({"after_text": cursor} if live else {}),
+            )
+        except MnerysCliError as exc:
+            if preview_chars:
+                print(file=sys.stderr)
+            if isinstance(exc, AuthError):
+                raise AuthError("Gateway refused access to this saved turn.") from None
+            raise MnerysCliError(
+                "Could not confirm the saved turn status. You can watch the same turn again "
+                "without rerunning it."
+            ) from None
         if live:
             cursor = view.pop("next_after_text")
             preview = view.pop("preview")
@@ -473,6 +483,8 @@ def cmd_turns(args: argparse.Namespace) -> int:
             print(_terminal_text(f"{item['turn_id']}  {item['status']}  {item['created_at'] or ''}".rstrip()))
     elif args.action == "watch":
         print(_terminal_text(f"Status: {result['status']}"))
+        if result["status"] == "interrupted":
+            print("Effects could not be confirmed. Verify what happened before trying again.")
         if result["text"]:
             print(_terminal_text(result["text"], multiline=True))
         if result["timed_out"]:

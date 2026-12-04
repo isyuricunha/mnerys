@@ -906,6 +906,30 @@ def test_live_watch_is_read_only_and_reports_final_saved_response(live_env):
     assert foreign.status_code == 404 and turn not in foreign.text
 
 
+def test_live_watch_reports_interrupted_effects_without_replaying(live_env):
+    import json
+
+    import httpx
+
+    with httpx.Client(base_url=live_env["endpoint"], cookies={"odysseus_session": "owner-cookie"}) as owner:
+        seeded = owner.post("/__fixture__/saved-review")
+        assert seeded.status_code == 200
+        turn = seeded.json()["turn_id"]
+        assert owner.post("/__fixture__/reconcile-saved-review").json() == {"interrupted": 1}
+        before = json.loads(_cli(live_env, "turns", "replay", turn, "--json").stdout)
+        result = _cli(live_env, "turns", "watch", turn, "--wait", "1", "--live")
+        assert result.stdout.splitlines() == [
+            "Status: interrupted",
+            "Effects could not be confirmed. Verify what happened before trying again.",
+        ]
+        assert "Live preview" not in result.stderr
+        assert json.loads(_cli(live_env, "turns", "watch", turn, "--wait", "1", "--json").stdout) == {
+            "turn_id": turn, "status": "interrupted", "text": None, "timed_out": False,
+        }
+        assert json.loads(_cli(live_env, "turns", "replay", turn, "--json").stdout) == before
+        assert owner.post("/__fixture__/reconcile-saved-review").json() == {"interrupted": 0}
+
+
 @pytest.mark.parametrize("script", ["turnWatchBrowser.test.mjs", "imageCatalogBrowser.test.mjs", "savedTurnLinkBrowser.test.mjs"])
 def test_real_browser_checks_web_cli_parity(live_env, script):
     node = shutil.which("node")
