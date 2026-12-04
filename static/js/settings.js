@@ -1649,7 +1649,7 @@ function _formatKeyCaps(combo) {
     else if (p === '/') label = '/';
     else if (p === 'space') label = 'Space';
     else label = p.charAt(0).toUpperCase() + p.slice(1);
-    return `<kbd>${label}</kbd>`;
+    return `<kbd>${esc(label)}</kbd>`;
   }).join('');
 }
 
@@ -1672,27 +1672,52 @@ function _comboFromEvent(e) {
 async function initShortcuts() {
   const listEl = el('shortcuts-list');
   const resetBtn = el('shortcuts-reset-btn');
-  if (!listEl) return;
+  const status = el('shortcuts-save-status');
+  if (!listEl || !status) return;
 
-  // Load saved keybinds
   let keybinds = { ...SHORTCUT_DEFAULTS };
-  try {
-    const res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-    const settings = await res.json();
-    if (settings.keybinds) keybinds = { ...keybinds, ...settings.keybinds };
+  let canEdit = false;
+  let saving = false;
+  let cancelRebind;
+
+  function shortcutSet(settings) {
+    const raw = settings?.keybinds;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)
+        || Object.values(raw).some(combo => typeof combo !== 'string')) {
+      throw new Error('Invalid stored shortcuts');
+    }
+    return raw;
+  }
+
+  async function readStoredShortcuts() {
+    const response = await fetch('/api/auth/settings', {credentials: 'same-origin', cache: 'no-store'});
+    if (!response.ok) throw new Error('Stored shortcuts unavailable');
+    return shortcutSet(await response.json());
+  }
+
+  function applyStoredShortcuts(raw) {
+    keybinds = {...SHORTCUT_DEFAULTS, ...raw};
     if (keybinds.toggle_sidebar === 'ctrl+b') {
       keybinds.toggle_sidebar = SHORTCUT_DEFAULTS.toggle_sidebar;
     }
-  } catch (e) {}
+    window._odysseusKeybinds = keybinds;
+    canEdit = true;
+  }
+
+  function updateControls() {
+    const disabled = !canEdit || saving;
+    if (resetBtn) resetBtn.disabled = disabled;
+    listEl.querySelectorAll('button').forEach(button => { button.disabled = disabled; });
+  }
 
   function _findConflicts() {
-    const comboMap = {};
+    const comboMap = new Map();
     for (const [action, combo] of Object.entries(keybinds)) {
-      if (!comboMap[combo]) comboMap[combo] = [];
-      comboMap[combo].push(action);
+      if (!comboMap.has(combo)) comboMap.set(combo, []);
+      comboMap.get(combo).push(action);
     }
     const conflicts = new Set();
-    for (const actions of Object.values(comboMap)) {
+    for (const actions of comboMap.values()) {
       if (actions.length > 1) actions.forEach(a => conflicts.add(a));
     }
     return conflicts;
@@ -1743,29 +1768,27 @@ async function initShortcuts() {
 
     listEl.querySelectorAll('.shortcut-action-btn.is-reset').forEach(btn => {
       btn.addEventListener('click', () => {
+        if (!btn.classList.contains('is-reset')) return;
         const action = btn.dataset.action;
-        keybinds[action] = SHORTCUT_DEFAULTS[action];
-        saveKeybinds();
-        render();
+        void saveKeybinds({...keybinds, [action]: SHORTCUT_DEFAULTS[action]}, 'Shortcut reset to default.');
       });
     });
+    updateControls();
   }
 
   function startRebind(btn) {
+    if (!canEdit || saving) return;
+    cancelRebind?.();
     const action = btn.dataset.action;
     const row = btn.closest('.shortcut-row');
     const actionBtn = row.querySelector('.shortcut-action-btn');
     const hintEl = row.querySelector('.shortcut-hint');
 
-    // Remove any other active rebind
-    listEl.querySelectorAll('.shortcut-key.listening').forEach(b => {
-      b.classList.remove('listening');
-      b.innerHTML = _formatKeyCaps(keybinds[b.dataset.action]);
-      const otherRow = b.closest('.shortcut-row');
-      const otherAction = otherRow.querySelector('.shortcut-action-btn');
-      if (otherAction && !otherAction.classList.contains('is-reset')) otherAction.style.visibility = 'hidden';
-    });
-
+    const priorKeyMarkup = btn.innerHTML;
+    const priorActionMarkup = actionBtn.innerHTML;
+    const priorActionClass = actionBtn.className;
+    const priorActionTitle = actionBtn.title;
+    const priorActionVisibility = actionBtn.style.visibility;
     btn.classList.add('listening');
     btn.textContent = 'Press keys...';
     // Show confirm button
@@ -1784,11 +1807,10 @@ async function initShortcuts() {
     // Wire confirm button
     const confirmHandler = () => {
       if (pendingCombo) {
-        keybinds[action] = pendingCombo;
-        saveKeybinds();
+        void saveKeybinds({...keybinds, [action]: pendingCombo}, 'Shortcut saved.');
+      } else {
+        cancel();
       }
-      cleanup();
-      render();
     };
     actionBtn.addEventListener('click', confirmHandler, { once: true });
 
@@ -1797,16 +1819,7 @@ async function initShortcuts() {
       e.stopPropagation();
 
       if (e.key === 'Escape') {
-        cleanup();
-        btn.innerHTML = _formatKeyCaps(keybinds[action]);
-        const isCustom = keybinds[action] !== SHORTCUT_DEFAULTS[action];
-        if (isCustom) {
-          actionBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>';
-          actionBtn.classList.add('is-reset');
-          actionBtn.title = 'Reset to default';
-        } else {
-          actionBtn.style.visibility = 'hidden';
-        }
+        cancel();
         return;
       }
 
@@ -1828,37 +1841,71 @@ async function initShortcuts() {
       if (hintEl) hintEl.textContent = '\u21B5 Enter to save';
     }
 
-    function cleanup() {
+    function cancel() {
+      cancelRebind = undefined;
       btn.classList.remove('listening');
+      btn.innerHTML = priorKeyMarkup;
+      actionBtn.innerHTML = priorActionMarkup;
+      actionBtn.className = priorActionClass;
+      actionBtn.title = priorActionTitle;
+      actionBtn.style.visibility = priorActionVisibility;
       if (hintEl) { hintEl.hidden = true; hintEl.textContent = ''; }
       document.removeEventListener('keydown', onKey, true);
       actionBtn.removeEventListener('click', confirmHandler);
     }
 
+    cancelRebind = cancel;
     document.addEventListener('keydown', onKey, true);
   }
 
-  async function saveKeybinds() {
+  async function saveKeybinds(requested, successMessage) {
+    if (!canEdit || saving) return;
+    cancelRebind?.();
+    saving = true;
+    updateControls();
+    status.textContent = 'Saving shortcuts…';
     try {
-      await _postSettings({ keybinds });
-      // Update global keybinds so they take effect immediately
-      window._odysseusKeybinds = keybinds;
-      if (uiModule && uiModule.showToast) uiModule.showToast('Shortcut saved');
-    } catch (e) {
-      console.error('Failed to save keybinds:', e);
-      if (uiModule && uiModule.showToast) uiModule.showToast('Failed to save shortcut');
+      const response = await _postSettings({keybinds: requested});
+      const saved = shortcutSet(await response.json());
+      if (Object.keys(requested).length !== Object.keys(saved).length
+          || Object.entries(requested).some(([action, value]) => !Object.hasOwn(saved, action) || saved[action] !== value)) {
+        throw new Error('Shortcut save not confirmed');
+      }
+      applyStoredShortcuts(saved);
+      status.textContent = successMessage;
+    } catch (error) {
+      const failure = error.status === 403
+        ? 'Admin access is required to change shortcuts.'
+        : 'Save not confirmed.';
+      try {
+        applyStoredShortcuts(await readStoredShortcuts());
+        status.textContent = failure + ' Showing stored shortcuts.';
+      } catch {
+        // A lost response doesn't establish whether the write applied. Don't
+        // send another complete binding set based on unverified state.
+        canEdit = false;
+        status.textContent = failure + ' Stored shortcuts unavailable. Reload before making more changes.';
+      }
+    } finally {
+      saving = false;
+      render();
     }
   }
 
   if (resetBtn) {
-    resetBtn.addEventListener('click', async () => {
-      keybinds = { ...SHORTCUT_DEFAULTS };
-      render();
-      await saveKeybinds();
-      if (uiModule && uiModule.showToast) uiModule.showToast('Shortcuts reset to defaults');
+    resetBtn.addEventListener('click', () => {
+      void saveKeybinds({...SHORTCUT_DEFAULTS}, 'Shortcuts reset to defaults.');
     });
   }
 
+  updateControls();
+  status.textContent = 'Loading shortcuts…';
+  try {
+    applyStoredShortcuts(await readStoredShortcuts());
+    status.textContent = '';
+  } catch {
+    status.textContent = 'Stored shortcuts unavailable. Reload before making changes.';
+  }
   render();
 }
 

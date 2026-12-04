@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'mnerys-v49-archive-results';
+const CACHE_NAME = 'mnerys-v50-shortcut-confirmation';
 const OWNED_CACHE = /^mnerys-v[0-9]+-[a-z0-9-]+$/;
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
