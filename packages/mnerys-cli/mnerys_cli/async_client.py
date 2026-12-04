@@ -8,6 +8,7 @@ incrementally as the server yields it.
 """
 
 import json
+import re
 from collections.abc import AsyncIterator
 from typing import Any, Self
 from urllib.parse import quote
@@ -16,6 +17,10 @@ import httpx
 
 from mnerys_cli.client import GatewayClient
 from mnerys_cli.errors import AuthError, MnerysCliError
+
+
+class SessionCreationUnconfirmed(MnerysCliError):
+    """A creation request did not yield a usable identity receipt."""
 
 
 class AsyncGatewayClient:
@@ -45,7 +50,7 @@ class AsyncGatewayClient:
 
     async def _request(
         self, method: str, path: str, *, json_body=None, params=None,
-        timeout: float | None = None,
+        timeout: float | None = None, check_status: bool = True,
     ) -> httpx.Response:
         try:
             response = await self._client.request(
@@ -55,7 +60,7 @@ class AsyncGatewayClient:
             )
         except httpx.TransportError as exc:
             raise MnerysCliError(f"Could not reach {self.endpoint}: {exc}") from exc
-        return _raise_for_status(response, self.endpoint)
+        return _raise_for_status(response, self.endpoint) if check_status else response
 
     async def health(self) -> tuple[int, str]:
         """Plain health check; returns (status_code, body prefix)."""
@@ -236,8 +241,29 @@ class AsyncGatewayClient:
             body["endpoint_id"] = endpoint_id
         if model:
             body["model"] = model
-        response = await self._request("POST", "/api/v1/sessions", json_body=body)
-        return response.json()
+        unconfirmed = "Creation was not confirmed. Check the saved conversations before retrying."
+        try:
+            response = await self._request(
+                "POST", "/api/v1/sessions", json_body=body, check_status=False,
+            )
+        except MnerysCliError:
+            raise SessionCreationUnconfirmed(unconfirmed) from None
+        if response.status_code >= 500:
+            raise SessionCreationUnconfirmed(unconfirmed)
+        _raise_for_status(response, self.endpoint)  # Explicit client/auth denial is definitive.
+        try:
+            receipt = response.json()
+        except ValueError:
+            raise SessionCreationUnconfirmed(unconfirmed) from None
+        identifier = receipt.get("id") if isinstance(receipt, dict) else None
+        if (
+            response.status_code != 201 or not isinstance(identifier, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", identifier)
+            or receipt.get("session_id") != identifier
+            or (receipt.get("name") is not None and not isinstance(receipt["name"], str))
+        ):
+            raise SessionCreationUnconfirmed(unconfirmed)
+        return receipt
 
     async def session_detail(
         self, session_id: str, *, limit: int = 200, offset: int = 0,

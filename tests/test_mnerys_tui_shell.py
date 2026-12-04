@@ -253,3 +253,95 @@ def test_tui_without_a_configured_profile_fails_as_a_config_error(
     code = cli.main(["tui"])
     assert code == 3
     assert "mnerys connect" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("fault", ["different-id", "wrong-status", "lost-response"])
+async def test_uncertain_startup_create_only_rechecks_the_saved_list(fault):
+    from mnerys_cli.tui.chat import ChatScreen
+
+    writes, details = [], []
+    listed = False
+
+    def handler(request):
+        path = request.url.path
+        if path == "/api/health":
+            return _ok({"status": "healthy"})
+        if path == "/api/v1/models":
+            return _ok({"models": []})
+        if path == "/api/v1/agents":
+            return _ok({"agents": []})
+        if path == "/api/v1/sessions":
+            if request.method == "GET":
+                return _ok({"sessions": [{"id": "saved", "name": "Confirmed"}] if listed else []})
+            writes.append(request.method)
+            if fault == "lost-response":
+                raise httpx.ReadError("fixture response unavailable")
+            if fault == "wrong-status":
+                return _ok({"id": "contradictory", "session_id": "contradictory", "name": "TUI"})
+            return _ok({"id": "contradictory", "session_id": "saved", "name": "TUI"}, 201)
+        if path == "/api/v1/sessions/saved":
+            details.append(path)
+            return _ok({"session": {"id": "saved", "name": "Confirmed"}, "history": [],
+                        "total": 0, "offset": 0, "limit": 200,
+                        "has_more_before": False, "has_more_after": False})
+        return _ok({}, 404)
+
+    async with _client(handler) as client:
+        app = MnerysTui(client, "http://gateway.test", profile="preview")
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _settle(pilot, "Creation was not confirmed")
+            assert not isinstance(app.screen, ChatScreen)
+            assert not details
+            await pilot.press("r")
+            await _settle(pilot, "No saved conversation appeared")
+            assert writes == ["POST"]
+            listed = True
+            await pilot.press("r")
+            for _ in range(40):
+                if isinstance(app.screen, ChatScreen) and details:
+                    break
+                await pilot.pause(0.05)
+            assert isinstance(app.screen, ChatScreen)
+            assert app.screen.session_id == "saved" and details
+            assert writes == ["POST"]
+
+
+async def test_refresh_during_startup_create_does_not_cancel_or_repeat_it():
+    import asyncio
+
+    from mnerys_cli.tui.chat import ChatScreen
+
+    pending, release = asyncio.Event(), asyncio.Event()
+    writes = []
+
+    async def handler(request):
+        path = request.url.path
+        if path == "/api/health":
+            return _ok({"status": "healthy"})
+        if path == "/api/v1/models":
+            return _ok({"models": []})
+        if path == "/api/v1/agents":
+            return _ok({"agents": []})
+        if path == "/api/v1/sessions":
+            if request.method == "GET":
+                return _ok({"sessions": []})
+            writes.append(request.method)
+            pending.set()
+            await release.wait()
+            return _ok({"id": "saved", "session_id": "saved", "name": "TUI"}, 201)
+        return _ok({}, 404)
+
+    async with _client(handler) as client:
+        app = MnerysTui(client, "http://gateway.test")
+        async with app.run_test(size=(100, 30)) as pilot:
+            await asyncio.wait_for(pending.wait(), timeout=2)
+            await pilot.press("r", "r")
+            await pilot.pause(0.1)
+            release.set()
+            for _ in range(40):
+                if isinstance(app.screen, ChatScreen):
+                    break
+                await pilot.pause(0.05)
+            assert isinstance(app.screen, ChatScreen)
+            assert app.screen.session_id == "saved"
+            assert writes == ["POST"]

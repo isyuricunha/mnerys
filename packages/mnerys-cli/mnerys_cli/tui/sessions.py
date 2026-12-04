@@ -15,6 +15,7 @@ from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Input, Label, ListItem, ListView
 
+from mnerys_cli.async_client import SessionCreationUnconfirmed
 from mnerys_cli.errors import MnerysCliError
 from mnerys_cli.tui.widgets import safe_markup, strip_control
 
@@ -84,6 +85,7 @@ class SessionsScreen(ModalScreen[SessionSelection | None]):
         self.can_create = can_create
         self._archive_view = False
         self._archive_busy = False
+        self._creation_unconfirmed = False
         self._reload_generation = 0
         self._items: list[dict] = []
 
@@ -216,6 +218,9 @@ class SessionsScreen(ModalScreen[SessionSelection | None]):
         await self._notify("type a name and press enter to create")
 
     async def _create_from_input(self) -> None:
+        if self._creation_unconfirmed:
+            await self._notify("Close and reopen the session list before retrying creation.")
+            return
         if self.can_create is not None and not self.can_create():
             await self._notify("Finish or cancel the active turn before creating a conversation.")
             return
@@ -223,6 +228,10 @@ class SessionsScreen(ModalScreen[SessionSelection | None]):
         name = name_box.value.strip() or "New session"
         try:
             created = await self.client.create_session(name=name)
+        except SessionCreationUnconfirmed as exc:
+            self._creation_unconfirmed = True
+            await self._notify(f"{exc} Close and reopen the session list.")
+            return
         except MnerysCliError as exc:
             name_box.placeholder = f"create failed: {strip_control(exc)}"
             return

@@ -194,6 +194,8 @@ class MnerysTui(App[None]):
         self.client = client
         self.endpoint = endpoint
         self.profile = profile
+        self._refreshing = False
+        self._startup_creation_unconfirmed = False
 
     def compose(self) -> ComposeResult:
         yield Header(icon="◆")
@@ -209,13 +211,22 @@ class MnerysTui(App[None]):
 
     async def action_refresh(self) -> None:
         """Re-check the Gateway connection with real discovery data."""
+        if self._refreshing:
+            return  # In particular, do not cancel a startup POST to refresh.
+        self._refreshing = True
         status = self.query_one("#connection-status", Static)
         detail = self.query_one("#dashboard-detail", Static)
         status.remove_class("ok")
         status.remove_class("error")
         status.update("connecting to the Gateway…")
         detail.update("")
-        self.run_worker(self._refresh_connection, exclusive=True, group="connect")
+        self.run_worker(self._connection_cycle, group="connect")
+
+    async def _connection_cycle(self) -> None:
+        try:
+            await self._refresh_connection()
+        finally:
+            self._refreshing = False
 
     async def _refresh_connection(self) -> None:
         from mnerys_cli.tui.widgets import safe_markup
@@ -245,6 +256,7 @@ class MnerysTui(App[None]):
 
     async def _open_conversation(self) -> None:
         """Open the most recent session, or create one when none exists."""
+        from mnerys_cli.async_client import SessionCreationUnconfirmed
         from mnerys_cli.errors import MnerysCliError
         from mnerys_cli.tui.chat import ChatScreen
 
@@ -260,9 +272,19 @@ class MnerysTui(App[None]):
                 session_id = str(sessions[0].get("id") or "")
                 name = str(sessions[0].get("name") or "")
             else:
+                if self._startup_creation_unconfirmed:
+                    await self._notify(
+                        "No saved conversation appeared. Refresh to check again, "
+                        "or create a conversation explicitly from Web or CLI."
+                    )
+                    return
                 created = await self.client.create_session(name="TUI")
                 session_id = str(created.get("id") or "")
                 name = str(created.get("name") or "")
+        except SessionCreationUnconfirmed as exc:
+            self._startup_creation_unconfirmed = True
+            await self._notify(f"{exc} Press R to refresh the list.")
+            return
         except MnerysCliError as exc:
             await self._notify(f"could not open a session: {exc}")
             return

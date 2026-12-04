@@ -36,7 +36,8 @@ def _session_gateway() -> tuple[AsyncGatewayClient, dict]:
         if path == "/api/v1/sessions" and method == "POST":
             body = json.loads(request.content)
             state["created"].append(body.get("name"))
-            return _ok({"id": "s3", "session_id": "s3", "name": body["name"], "model": "vendor/new"}, 201)
+            return _ok({"id": "s3", "session_id": state.get("created_session_id", "s3"),
+                        "name": body["name"], "model": "vendor/new"}, 201)
         if path == "/api/v1/models":
             if state.get("catalog_unavailable"):
                 return _ok({"detail": "private route error"}, 503)
@@ -254,6 +255,30 @@ async def test_create_session_goes_through_the_gateway():
         await pilot.press("enter")
         await _settle(pilot, "vendor/new")
         assert "Novo" in state["created"]
+
+
+async def test_uncertain_manual_create_keeps_the_current_conversation_and_blocks_repeat():
+    client, state = _session_gateway()
+    state["created_session_id"] = "different"
+    app = _Harness(client)
+    async with app.run_test(size=(110, 36)) as pilot:
+        await _settle(pilot, "model m1")
+        chat = app.screen
+        composer = chat.query_one(ChatInput)
+        composer.load_text("Unsent draft")
+        await pilot.press("ctrl+s", "n")
+        picker = app.screen
+        name = picker.query_one("#new-session-input", Input)
+        name.value = "New conversation"
+        await pilot.press("enter")
+        await _settle(pilot, "Creation was not confirmed")
+        assert app.screen is picker and name.value == "New conversation"
+        await pilot.press("enter")
+        await _settle(pilot, "Close and reopen the session list")
+        assert state["created"] == ["New conversation"]
+        assert "s3" not in state["details"]
+        await pilot.press("escape")
+        assert app.screen is chat and composer.text == "Unsent draft"
 
 
 async def test_model_change_is_server_validated_and_updates_the_header():
