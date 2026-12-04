@@ -171,23 +171,64 @@ def test_bare_interactive_entry_launches_the_tui(monkeypatch, tmp_path):
 
 
 def test_explicit_tui_command_passes_the_profile(monkeypatch, tmp_path):
-    from mnerys_cli import cli
+    from mnerys_cli import cli, config
 
     launched: dict = {}
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
-    monkeypatch.setenv("MNERYS_ENDPOINT", "http://gateway.test")
-    monkeypatch.setenv("MNERYS_TOKEN", "tok-env")
+    monkeypatch.setattr(config, "config_dir", lambda: tmp_path / "cfg")
+    monkeypatch.delenv("MNERYS_ENDPOINT", raising=False)
+    monkeypatch.delenv("MNERYS_TOKEN", raising=False)
+    config.save_profile("preview", "http://preview.test", "preview-fixture-token")
+    config.save_profile("active", "http://active.test", "active-fixture-token")
     monkeypatch.setattr(cli, "_interactive_terminal", lambda: False)
 
     def fake_run_tui(endpoint, token, *, profile=None):
-        launched["endpoint"] = endpoint
-        launched["profile"] = profile
+        launched.update(endpoint=endpoint, token=token, profile=profile)
         return 0
 
     monkeypatch.setattr("mnerys_cli.tui.run_tui", fake_run_tui)
     code = cli.main(["tui", "--profile", "preview"])
     assert code == 0
-    assert launched == {"endpoint": "http://gateway.test", "profile": "preview"}
+    assert launched == {
+        "endpoint": "http://preview.test", "token": "preview-fixture-token", "profile": "preview",
+    }
+
+
+@pytest.mark.parametrize("environment_token", [None, "override-fixture-token"])
+def test_tui_endpoint_override_never_labels_or_uses_the_saved_profile(
+    monkeypatch, tmp_path, environment_token,
+):
+    from mnerys_cli import cli, config
+
+    launched: dict = {}
+    monkeypatch.setattr(config, "config_dir", lambda: tmp_path / "cfg")
+    config.save_profile("preview", "http://preview.test", "preview-fixture-token")
+    monkeypatch.setenv("MNERYS_ENDPOINT", "http://override.test")
+    if environment_token is None:
+        monkeypatch.delenv("MNERYS_TOKEN", raising=False)
+    else:
+        monkeypatch.setenv("MNERYS_TOKEN", environment_token)
+
+    def fake_run_tui(endpoint, token, *, profile=None):
+        launched.update(endpoint=endpoint, token=token, profile=profile)
+        return 0
+
+    monkeypatch.setattr("mnerys_cli.tui.run_tui", fake_run_tui)
+    assert cli.main(["tui", "--profile", "preview"]) == 0
+    assert launched == {
+        "endpoint": "http://override.test", "token": environment_token, "profile": None,
+    }
+
+
+def test_tui_missing_explicit_profile_does_not_fall_back(monkeypatch, tmp_path, capsys):
+    from mnerys_cli import cli, config
+
+    monkeypatch.setattr(config, "config_dir", lambda: tmp_path / "cfg")
+    monkeypatch.delenv("MNERYS_ENDPOINT", raising=False)
+    monkeypatch.delenv("MNERYS_TOKEN", raising=False)
+    config.save_profile("active", "http://active.test", "active-fixture-token")
+    monkeypatch.setattr("mnerys_cli.tui.run_tui", lambda *_a, **_kw: pytest.fail("TUI must not launch"))
+    assert cli.main(["tui", "--profile", "missing"]) == 3
+    assert "Profile 'missing' is not configured" in capsys.readouterr().err
 
 
 def test_non_tty_entry_keeps_the_classic_help(capsys, monkeypatch):
