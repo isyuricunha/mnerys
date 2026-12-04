@@ -220,9 +220,9 @@ def _interactive_terminal() -> bool:
 
 def _launch_tui(args: argparse.Namespace) -> int:
     """Resolve the profile and hand the loop to the Textual application."""
-    profiles = load_profiles()
     profile = getattr(args, "profile", None)
     try:
+        profiles = load_profiles()
         endpoint, token = resolve_endpoint(profiles, profile)
     except MnerysCliError as exc:
         print(f"mnerys: {exc}", file=sys.stderr)

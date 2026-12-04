@@ -104,6 +104,38 @@ def test_remote_only_install_brings_no_server_stack(tmp_path, built_distribution
     assert probe.returncode == 0, probe.stderr
 
 
+def test_installed_tui_reports_corrupt_profile_without_overwriting_it(
+    tmp_path, built_distributions,
+):
+    wheel, _sdist = built_distributions
+    bin_dir = _fresh_venv(tmp_path)
+    python = bin_dir / ("python.exe" if os.name == "nt" else "python")
+    _run([str(python), "-m", "pip", "install", "--no-deps", str(wheel)], tmp_path)
+    config_home = tmp_path / "config"
+    env = {
+        "APPDATA": str(config_home),
+        "HOME": str(config_home),
+        "XDG_CONFIG_HOME": str(config_home),
+    }
+    profiles_file = Path(_run(
+        [str(python), "-c",
+         "from mnerys_cli.config import config_dir; print(config_dir() / 'profiles.json')"],
+        tmp_path, env=env,
+    ).stdout.strip())
+    assert profiles_file.is_relative_to(config_home)
+    profiles_file.parent.mkdir(parents=True)
+    corrupt_json = b'{"profiles":'
+    profiles_file.write_bytes(corrupt_json)
+
+    entry = bin_dir / ("mnerys.exe" if os.name == "nt" else "mnerys")
+    result = _run([str(entry), "tui"], tmp_path, check=False, env=env)
+
+    assert result.returncode == 3, result.stderr
+    assert not result.stdout
+    assert result.stderr.strip() == "mnerys: The mnerys configuration file is not readable JSON"
+    assert profiles_file.read_bytes() == corrupt_json
+
+
 def test_clean_uninstall_removes_the_console_script(tmp_path, built_distributions):
     wheel, _sdist = built_distributions
     bin_dir = _fresh_venv(tmp_path)
