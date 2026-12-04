@@ -180,9 +180,12 @@ def turn_conversation(request: Request, turn_id: str) -> HTMLResponse:
         if not _TURN_ID.fullmatch(ident):
             continue
         url = escape(with_asgi_root_path(request.scope, f"/turns/{ident}"), quote=True)
+        is_current = ident == turn_id
+        current = ' aria-current="true"' if is_current else ''
+        label = ' · <span>Current turn</span>' if is_current else ''
         rows.append(
-            f'<li class="turn-id"><a href="{url}"><code>{escape(ident)}</code></a>'
-            f' · {escape(_STATUS.get(item["status"], "Unavailable"))}</li>'
+            f'<li class="turn-id"><a href="{url}"{current}><code>{escape(ident)}</code></a>'
+            f'{label} · {escape(_STATUS.get(item["status"], "Unavailable"))}</li>'
         )
     result = "<ol>" + "".join(rows) + "</ol>" if rows else "<p>No saved turns available.</p>"
     back = escape(with_asgi_root_path(request.scope, f"/turns/{turn_id}"), quote=True)
