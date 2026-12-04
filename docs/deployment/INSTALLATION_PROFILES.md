@@ -157,6 +157,99 @@ stayed on loopback, and custom host ports did not change the internal
 service addresses. This check did not use a Docker daemon, launch
 containers, verify hardware, or pull images.
 
+### Clean-host Compose acceptance and recovery
+
+This is an operator rehearsal, not a completed runtime test. Run the base
+CPU profile separately on clean Linux AMD64 and ARM64 hosts with a local
+Docker Engine and the Compose plugin. Create a fresh checkout and a private
+test environment file with synthetic credentials, explicit loopback host
+ports, fresh absolute `APP_DATA_DIR` and `APP_LOGS_DIR` paths, and an unused
+[Compose project name](https://docs.docker.com/compose/how-tos/project-name/).
+Keep authentication on, localhost bypass off, and SQLite selected. Leave
+provider and other integration credentials unset. Confirm the host user can
+safely read/write the mounted test paths using the container's configured
+UID/GID. A distinct project isolates named volumes but **not** host paths
+or host ports. Verify the Docker context and daemon endpoint are the
+intended local test daemon, not a remote or existing deployment.
+
+For example, from the disposable checkout, in a shell without inherited
+Compose or app overrides and after defining `TEST_ENV_FILE` (absolute path)
+and `TEST_PROJECT` (unique lowercase project name):
+
+```bash
+accept_compose() {
+  : "${TEST_ENV_FILE:?set the private test environment file}"
+  : "${TEST_PROJECT:?set a unique disposable project name}"
+  docker compose --env-file "$TEST_ENV_FILE" -p "$TEST_PROJECT" -f docker-compose.yml "$@"
+}
+docker compose version
+docker info --format '{{.OSType}}/{{.Architecture}}'
+accept_compose config --quiet &&
+  accept_compose up -d --no-build --wait --wait-timeout 180 &&
+  accept_compose ps --all
+```
+
+The command above tests the release image: configure `ODYSSEUS_IMAGE`
+to its verified immutable digest before starting, and record the
+running image ID and platform, not just the configured tag. For a
+source-build test, use a unique local image name and replace `--no-build`
+with `--build`; record the source commit and actual image ID. Do not
+claim both modes from one run. The
+[Compose wait](https://docs.docker.com/reference/cli/docker/compose/up/)
+bounds the running/health wait, not image fetching or building. On
+failure, stop and distinguish image/architecture errors, failed dependency
+health, and app startup. Inspect only this project's status and sanitized
+logs without sharing the environment or its credentials.
+
+1. **Confirm startup and access.** Request the configured loopback
+   `/api/health`: require HTTP 200 and `status: healthy`. A signed-out
+   `/api/ready` request must get HTTP 401. Sign in as the test owner and
+   use the same browser session to request `/api/ready`: require HTTP
+   200 and `ready: true`. An HTTP redirect or HTML login page is not
+   readiness. Inspect the actual published bindings; only the selected
+   loopback ports should be exposed. Do not count a sidecar without a
+   health check as functionally verified simply because it is running.
+2. **Confirm persistence across replacement.** Use the signed-in Web
+   checklist to review one step. Connect the installed CLI to the same
+   server using the test owner's chat token and read it with
+   `mnerys onboarding status`; keep the token private. Save the status,
+   reviewed step and revision as the expected results, not a token or
+   private URL. Recreate the app with
+   `accept_compose up -d --no-build --no-deps --force-recreate --wait --wait-timeout 180 odysseus`.
+   Prove the container ID changed and that re-login, authenticated
+   readiness, and the identical Web/CLI checklist still work without
+   a new write. This does not test provider inference or sidecar data.
+3. **Rehearse rollback on new mounts.** With all writers to the first
+   test data directory stopped, use the host's `scripts/odysseus-backup`
+   and set `ODYSSEUS_DATA_DIR` to the resolved host `APP_DATA_DIR`.
+   Save a snapshot outside the mounts and run `verify`. For a real
+   upgrade rehearsal, this snapshot must be from the previous compatible
+   release **before** the candidate writes or migrates it. Validate
+   `restore PATH --check`, then restore with `--yes --writer-stopped` to
+   a separate unused host directory under an existing parent, with
+   `ODYSSEUS_DATA_DIR` targeting only that restore. Point a second
+   unused project, with fresh logs and unused loopback ports, at the
+   restored directory and exact previous image digest. Start it, confirm
+   sign-in and authenticated readiness, and reread the pre-upgrade
+   checklist in Web and the installed CLI using a separate CLI profile.
+   Do not run two apps against the same SQLite directory. Preserve the
+   candidate mounts untouched. If no previous compatible image and
+   pre-upgrade snapshot were tested, report installation and restore
+   only, not rollback. External PostgreSQL and named sidecar volume
+   backup/restore require separate evidence.
+4. **Record and clean up.** Record each step as passed, failed, or not
+   run by architecture, image identity, and Compose/Engine versions.
+   Keep redacted failure evidence and the verified rollback archive.
+   Stop only the dedicated project(s) using `accept_compose down`
+   with their corresponding test variables. By default,
+   [down keeps named volumes](https://docs.docker.com/reference/cli/docker/compose/down/);
+   do not use `down --volumes` or a global prune as part of this gate.
+
+A manifest, config render, native Uvicorn test, and one architecture's
+result cannot substitute for a real clean-host container run on the other
+architecture. GPU profiles separately require their actual drivers and
+hardware; the base acceptance does not cover them.
+
 ## Upgrading a server with an existing database
 
 A remote CLI or TUI upgrade does not change the Gateway's database. For a

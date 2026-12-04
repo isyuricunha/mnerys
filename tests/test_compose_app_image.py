@@ -48,11 +48,11 @@ def _compose_render(tmp_path):
         pytest.skip("Docker Compose plugin is not available")
     assert version.returncode == 0, version.stderr
 
-    def render(*files, variables=None):
+    def render(*files, variables=None, project="mnerys-test"):
         env_file.write_text(
             "".join(f"{key}={value}\n" for key, value in (variables or {}).items()), encoding="utf-8",
         )
-        command = [*cli, "-p", "mnerys-test", "--env-file", str(env_file)]
+        command = [*cli, "-p", project, "--env-file", str(env_file)]
         for file in files:
             command.extend(["-f", str(ROOT / file)])
         result = subprocess.run(
@@ -109,3 +109,55 @@ def test_native_compose_renders_local_install_contract(profile, custom, _compose
     for gpu in ("amd", "nvidia"):
         if profile == f"docker-compose.gpu-{gpu}.yml":
             assert rendered == _compose_render("docker-compose.yml", f"docker/gpu.{gpu}.yml", variables=variables)
+
+
+def test_compose_rehearsal_keeps_project_volumes_and_host_paths_distinct(tmp_path, _compose_render):
+    def render(project, slot, port):
+        root = tmp_path / slot
+        return _compose_render(
+            "docker-compose.yml", project=project, variables={
+                "APP_DATA_DIR": str(root / "data"),
+                "APP_LOGS_DIR": str(root / "logs"),
+                "APP_PORT": str(port),
+                "CHROMADB_HOST_PORT": str(port + 1),
+                "NTFY_HOST_PORT": str(port + 2),
+                "SEARXNG_HOST_PORT": str(port + 3),
+            },
+        )
+
+    def binds(config):
+        return {
+            mount["target"]: Path(mount["source"]).relative_to(tmp_path)
+            for mount in config["services"]["odysseus"]["volumes"]
+            if mount["type"] == "bind"
+        }
+
+    candidate = render("mnerys-candidate-test", "candidate", 17011)
+    restored = render("mnerys-restore-test", "restored", 17021)
+    for config, project, slot, first_port in (
+        (candidate, "mnerys-candidate-test", "candidate", 17011),
+        (restored, "mnerys-restore-test", "restored", 17021),
+    ):
+        assert config["name"] == project
+        assert binds(config) == {
+            "/app/data": Path(slot, "data"),
+            "/app/logs": Path(slot, "logs"),
+            "/app/.ssh": Path(slot, "data", "ssh"),
+            "/app/.cache/huggingface": Path(slot, "data", "huggingface"),
+            "/app/.local": Path(slot, "data", "local"),
+        }
+        volumes = config["volumes"]
+        assert {key: volume["name"] for key, volume in volumes.items()} == {
+            key: f"{project}_{key}" for key in ("chromadb-data", "searxng-data", "ntfy-cache")
+        }
+        assert all(not volume.get("external") for volume in volumes.values())
+        for offset, service in enumerate(("odysseus", "chromadb", "ntfy", "searxng")):
+            port, = config["services"][service]["ports"]
+            assert port["host_ip"] == "127.0.0.1"
+            assert int(port["published"]) == first_port + offset
+
+    # A unique project cannot protect a shared host bind (or host port).
+    accidentally_shared = render("mnerys-unsafe-test", "candidate", 17011)
+    assert binds(accidentally_shared) == binds(candidate)
+    assert accidentally_shared["services"]["odysseus"]["ports"] == candidate["services"]["odysseus"]["ports"]
+    assert accidentally_shared["volumes"] != candidate["volumes"]
