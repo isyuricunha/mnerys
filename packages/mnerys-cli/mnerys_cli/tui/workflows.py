@@ -19,10 +19,13 @@ class WorkflowListScreen(ModalScreen[None]):
         Binding("a", "show_active", "Active", show=False),
         Binding("p", "show_paused", "Paused", show=False),
         Binding("r", "refresh", "Refresh", show=False),
+        Binding("m", "load_more", "Load older workflows", show=False),
         Binding("escape", "close", "Close", priority=True, show=False),
     ]
-    _LIMIT = 20
+    _STEP = 20
+    _MAX_LIMIT = 100
     _WORKER_GROUP = "workflow-list"
+    _KEYS = "A active · P paused · R refresh · Enter run history · ↑↓ select · Esc close"
     DEFAULT_CSS = """
     WorkflowListScreen { align: center middle; }
     WorkflowListScreen #workflow-list-panel {
@@ -41,6 +44,8 @@ class WorkflowListScreen(ModalScreen[None]):
         super().__init__()
         self.client = client
         self._status = "active"
+        self._limit = self._STEP
+        self._has_more = False
         self._generation = 0
         self._loading = False
         self._leaving = False
@@ -50,7 +55,7 @@ class WorkflowListScreen(ModalScreen[None]):
             yield Label("Saved workflows · read-only", markup=False)
             yield Label("", markup=False, id="workflow-list-notice")
             yield OptionList(id="workflow-list-body")
-            yield Label("A active · P paused · R refresh · Enter run history · ↑↓ select · Esc close", markup=False)
+            yield Label(self._KEYS, id="workflow-list-keys", markup=False)
 
     def on_mount(self) -> None:
         self.query_one("#workflow-list-body", OptionList).focus()
@@ -63,7 +68,11 @@ class WorkflowListScreen(ModalScreen[None]):
         self._request_list("paused")
 
     def action_refresh(self) -> None:
-        self._request_list(self._status)
+        self._request_list(self._status, limit=self._limit)
+
+    def action_load_more(self) -> None:
+        if self._has_more and self._limit < self._MAX_LIMIT:
+            self._request_list(self._status, limit=min(self._limit + self._STEP, self._MAX_LIMIT))
 
     def action_close(self) -> None:
         self._leaving = True
@@ -77,22 +86,33 @@ class WorkflowListScreen(ModalScreen[None]):
                 callback=lambda _: self.query_one("#workflow-list-body", OptionList).focus(),
             )
 
-    def _request_list(self, status: str) -> None:
+    def _request_list(self, status: str, *, limit: int = _STEP) -> None:
         if self._leaving or (self._loading and status == self._status):
             return
+        listing = self.query_one("#workflow-list-body", OptionList)
+        selected_id = (
+            listing.get_option_at_index(listing.highlighted).id
+            if status == self._status and listing.highlighted is not None else None
+        )
         self._status = status
+        self._limit = limit
+        self._has_more = False
         self._loading = True
         self._generation += 1
-        self.query_one("#workflow-list-body", OptionList).clear_options()
+        listing.clear_options()
+        self.query_one("#workflow-list-keys", Label).update(self._KEYS)
         self.query_one("#workflow-list-notice", Label).update(f"Loading {status} workflows…")
-        self.run_worker(self._load_list(status, self._generation), group=self._WORKER_GROUP, exclusive=True)
+        self.run_worker(
+            self._load_list(status, limit, selected_id, self._generation),
+            group=self._WORKER_GROUP, exclusive=True,
+        )
 
     def _current(self, generation: int) -> bool:
         return self.is_mounted and not self._leaving and generation == self._generation
 
-    async def _load_list(self, status: str, generation: int) -> None:
+    async def _load_list(self, status: str, limit: int, selected_id: str | None, generation: int) -> None:
         try:
-            page = await self.client.workflow_list(status=status, limit=self._LIMIT)
+            page = await self.client.workflow_list(status=status, limit=limit)
         except MnerysCliError:
             if self._current(generation):
                 self.query_one("#workflow-list-notice", Label).update(
@@ -118,13 +138,19 @@ class WorkflowListScreen(ModalScreen[None]):
         listing = self.query_one("#workflow-list-body", OptionList)
         listing.add_options(options)
         if options:
-            listing.highlighted = 0
-        listing.scroll_home(animate=False)
+            selected_index = next((index for index, row in enumerate(rows) if row["id"] == selected_id), 0)
+            listing.scroll_home(animate=False)
+            listing.highlighted = selected_index
         noun = "workflow" if len(rows) == 1 else "workflows"
         notice = f"Showing {len(rows)} {status} {noun}." if rows else f"No {status} workflows."
-        if page["has_more"]:
-            notice += " More matches exist; showing the most recent."
+        self._has_more = page["has_more"]
+        if self._has_more and limit < self._MAX_LIMIT:
+            notice += " More matches exist."
+            self.query_one("#workflow-list-keys", Label).update(f"{self._KEYS} · M load older")
+        elif self._has_more:
+            notice += f" Reached the {self._MAX_LIMIT}-workflow limit."
         self.query_one("#workflow-list-notice", Label).update(notice)
+
 
 class WorkflowRunsScreen(ModalScreen[None]):
     """Read the confirmed run history for one selected workflow identity."""

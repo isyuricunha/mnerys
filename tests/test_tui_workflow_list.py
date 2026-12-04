@@ -28,7 +28,7 @@ async def test_workflow_scope_filters_before_limit_and_never_changes_tasks(tmp_p
         db.add(ScheduledTask(id="paused", name="[b]Paused orchard[/b]", owner=OWNER,
                              schedule="once", status="paused", created_at=instant,
                              prompt="private workflow prompt"))
-        for number in range(21):
+        for number in range(101):
             db.add(ScheduledTask(id=f"active-{number}", name=f"Active workflow {number}", owner=OWNER,
                                  schedule="once", status="active", next_run=instant,
                                  created_at=instant + timedelta(seconds=number + 1)))
@@ -36,13 +36,17 @@ async def test_workflow_scope_filters_before_limit_and_never_changes_tasks(tmp_p
                              schedule="once", status="paused", created_at=instant))
         db.flush()
         db.add(TaskRun(id="queued-exact", task_id="paused", status="queued", started_at=instant))
+        db.add(TaskRun(id="oldest-exact", task_id="active-1", status="success", started_at=instant))
         db.add(TaskRun(id="foreign-run", task_id="foreign", status="success", started_at=instant))
 
     gateway = httpx.ASGITransport(app=app)
     calls, substituted, unconfirmed_run = [], False, True
 
     async def dispatch(request):
-        calls.append((request.method, request.url.path, request.url.params.get("status")))
+        calls.append((
+            request.method, request.url.path, request.url.params.get("status"),
+            request.url.params.get("limit"),
+        ))
         if substituted and request.url.path == "/api/v1/workflows":
             # Legacy Gateway ignored the status filter.
             return httpx.Response(200, json={"workflows": [], "has_more": False})
@@ -63,8 +67,24 @@ async def test_workflow_scope_filters_before_limit_and_never_changes_tasks(tmp_p
             workflow_screen = tui.screen
             content = workflow_screen.query_one("#workflow-list-body", OptionList)
             assert str(content.get_option_at_index(0).prompt) == (
-                "Active workflow 20 · active-20 · next 2026-12-04T10:00:00Z"
+                "Active workflow 100 · active-100 · next 2026-12-04T10:00:00Z"
             )
+            await pilot.press("down")
+            for limit in (40, 60, 80, 100):
+                await pilot.press("m")
+                await _screen_contains(pilot, f"Showing {limit} active workflows.")
+                assert content.get_option_at_index(content.highlighted).id == "active-99"
+            await _screen_contains(pilot, "Reached the 100-workflow limit.")
+            assert content.option_count == 100
+            assert content.get_option_at_index(99).id == "active-1"
+            await pilot.press("m", "end", "enter")
+            await _screen_contains(pilot, "oldest-exact · success")
+            await pilot.press("escape")
+            assert tui.screen is workflow_screen and content.has_focus
+            assert content.get_option_at_index(content.highlighted).id == "active-1"
+            await pilot.press("r")
+            await _screen_contains(pilot, "Showing 100 active workflows.")
+            assert content.get_option_at_index(content.highlighted).id == "active-1"
             substituted = True
             await pilot.press("p")
             await _screen_contains(pilot, "Could not confirm paused workflows.")
@@ -90,13 +110,16 @@ async def test_workflow_scope_filters_before_limit_and_never_changes_tasks(tmp_p
             composer = original.query_one(ChatInput)
             assert composer.has_focus and composer.text == "unsent draft"
 
-    assert [status for _, path, status in calls if path == "/api/v1/workflows"] == [
-        "active", "paused", "paused", "active",
+    assert [(status, limit) for _, path, status, limit in calls if path == "/api/v1/workflows"] == [
+        ("active", "20"), ("active", "40"), ("active", "60"), ("active", "80"), ("active", "100"),
+        ("active", "100"), ("paused", "20"), ("paused", "20"), ("active", "20"),
     ]
-    assert [path for _, path, _ in calls if path.endswith("/runs")] == ["/api/v1/workflows/paused/runs"] * 2
-    assert all(method == "GET" for method, _, _ in calls)
+    assert [path for _, path, _, _ in calls if path.endswith("/runs")] == [
+        "/api/v1/workflows/active-1/runs", "/api/v1/workflows/paused/runs", "/api/v1/workflows/paused/runs",
+    ]
+    assert all(method == "GET" for method, _, _, _ in calls)
     with factory() as db:
-        assert db.query(ScheduledTask).count() == 23
+        assert db.query(ScheduledTask).count() == 103
         assert db.get(ScheduledTask, "paused").status == "paused"
 
 @pytest.mark.parametrize("response", [
