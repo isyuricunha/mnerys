@@ -68,6 +68,17 @@ async def main():
             await wait_until(lambda: selector.value == "low" and not selector.disabled, "reasoning changed in Web")
             composer = original.query_one(ChatInput)
             composer.load_text("unsent packaged draft")
+            await pilot.press("ctrl+s")
+            await wait_until(
+                lambda: any(row.id == "session-image-session"
+                            for view in app.screen.query("#session-list") for row in view.children),
+                "exact current conversation in the session picker",
+            )
+            sessions = app.screen.query_one("#session-list", ListView)
+            assert len(sessions) == 1
+            await pilot.press("down", "enter")
+            await wait_until(lambda: app.screen is original and focused_chat(original), "current conversation reopened")
+            assert composer.text == "unsent packaged draft"
             await pilot.press("f4")
             await wait_until(
                 lambda: any("No active workflows." in str(widget.render())

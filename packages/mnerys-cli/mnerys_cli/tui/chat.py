@@ -565,10 +565,40 @@ class ChatScreen(Screen[None]):
             # composer ready for the next keystroke.
             await self._focus_composer()
             return
-        # Replace this conversation with the newly selected session.
-        opened = await self.client.session_detail(selected)
-        meta = opened.get("session") or {}
-        await self._replace_chat(selected, meta)
+        try:
+            opened = await self.client.session_detail(selected)
+        except MnerysCliError:
+            opened = None
+        if self.app.screen is not self:
+            return
+        meta = opened.get("session") if isinstance(opened, dict) else None
+        if not isinstance(meta, dict) or meta.get("id") != selected:
+            await self.conversation.mount(SystemNotice(
+                "Could not open conversation. Reopen the list and try again.", tone="error",
+            ))
+            self.conversation.scroll_end(animate=False, force=True)
+            await self._focus_composer()
+            return
+        if selected == self.session_id:
+            # Keep this composer and any running turn, even if the other
+            # client changed the archive state while the picker was open.
+            archived = meta.get("archived")
+            if type(archived) is bool:
+                self._session_archived = archived
+                self.query_one(ChatInput).disabled = archived
+            self.session_name = str(meta.get("name") or "")
+            prior_route = self._limit_route()
+            self.session_model = meta.get("model") or self.session_model
+            self.session_endpoint_id = meta.get("endpoint_id") or None
+            revision = meta.get("revision")
+            self.session_revision = revision if type(revision) is int and revision >= 0 else None
+            if self._limit_route() != prior_route:
+                self.model_limits = None
+                self.run_worker(self._refresh_model_limits(), exit_on_error=False)
+            self._update_header()
+            await self._focus_composer()
+            return
+        await self._replace_chat(selected, meta, initial_history=opened)
 
     async def _replace_chat(self, selected: str, meta: dict, *, initial_history: dict | None = None) -> None:
         name = str(meta.get("name") or "")

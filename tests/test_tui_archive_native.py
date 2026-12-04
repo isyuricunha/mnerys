@@ -4,10 +4,11 @@ import httpx
 import pytest
 from textual.widgets import Static
 
+from core import database
 from mnerys_cli.async_client import AsyncGatewayClient
 from mnerys_cli.tui.chat import ChatInput
 
-from tests.remote_gateway.v1_app_router import build_v1_app
+from tests.remote_gateway.v1_app_router import OWNER, FakeManager, build_v1_app
 from tests.test_mnerys_tui_continuity import _Harness
 
 
@@ -91,3 +92,66 @@ async def test_archiving_a_tui_conversation_does_not_cancel_its_current_turn(tmp
         assert chat._tracker_is_live()
         await pilot.press("escape")
         await _screen_contains(pilot, "turn cancelled")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("archived_elsewhere", [False, True])
+async def test_reopening_current_conversation_preserves_draft(tmp_path, monkeypatch, archived_elsewhere):
+    gateway = build_v1_app(monkeypatch, tmp_path, seed_session_id="web-1")
+    async with AsyncGatewayClient("http://gateway.test", "tok", transport=httpx.ASGITransport(app=gateway)) as client:
+        app = _Harness(client, "web-1")
+        async with app.run_test(size=(100, 32)) as pilot:
+            await _screen_contains(pilot, "hello from the web")
+            original = app.screen
+            await pilot.press("d", "r", "a", "f", "t", "ctrl+s")
+            await _screen_contains(pilot, "Web conversation")
+            if archived_elsewhere:
+                await client.set_session_archived("web-1", archived=True, expected_revision=0)
+            await pilot.press("down", "enter")
+            await _screen_contains(pilot, "hello from the web")
+            assert app.screen is original
+            composer = app.screen.query_one(ChatInput)
+            assert composer.text == "draft"
+            assert composer.disabled is archived_elsewhere
+            if archived_elsewhere:
+                await _screen_contains(pilot, "archived · read-only")
+            else:
+                assert composer.has_focus
+
+
+@pytest.mark.asyncio
+async def test_unavailable_selection_keeps_current_conversation_and_draft(tmp_path, monkeypatch):
+    gateway = build_v1_app(monkeypatch, tmp_path, seed_session_id="web-1")
+    transport = httpx.ASGITransport(app=gateway)
+
+    vanished_id = "vanished"
+    FakeManager().create_session(
+        session_id=vanished_id, name="Another conversation",
+        endpoint_url="http://model.invalid", model="fixture", owner=OWNER,
+    )
+    async with AsyncGatewayClient("http://gateway.test", "tok", transport=transport) as client:
+        app = _Harness(client, "web-1")
+        async with app.run_test(size=(100, 32)) as pilot:
+            await _screen_contains(pilot, "hello from the web")
+            original = app.screen
+            await pilot.press("d", "r", "a", "f", "t", "ctrl+s")
+            await _screen_contains(pilot, "Another conversation")
+            # The list was valid when loaded. Another client removes the selected row
+            # before the real Gateway handles the detail request.
+            with database.SessionLocal() as db:
+                row = db.get(database.Session, vanished_id)
+                assert row is not None
+                db.execute(database.Session.__table__.delete().where(database.Session.id == vanished_id))
+                db.commit()
+            picker = app.screen
+            for index, row in enumerate(picker.list_view.children):
+                if row.id == f"session-{vanished_id}":
+                    picker.list_view.index = index
+                    break
+            else:
+                pytest.fail("Missing exact selectable row")
+            await pilot.press("enter")
+            await _screen_contains(pilot, "Could not open conversation")
+            assert app.screen is original
+            composer = app.screen.query_one(ChatInput)
+            assert composer.has_focus and composer.text == "draft"
