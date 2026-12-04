@@ -82,14 +82,48 @@ test('the Web workspace picker reads and edits only the selected saved conversat
     await field.waitFor();
     await page.waitForFunction(path => document.getElementById('workspace-cur-path')?.value === path,
       firstPath);
+    // Editing the path text is not the same as browsing/confirming it.
+    // Never save the previously browsed folder while the input shows another.
+    const use = picker.locator('#workspace-use');
+    await field.fill(replacement);
+    assert.equal(await use.isDisabled(), true, 'an unreviewed typed path must disable saving');
+    await field.fill(firstPath);
+    assert.equal(await use.isEnabled(), true, 'returning to the reviewed value permits saving');
+    // If a typed browse is pending, a newer text edit stays visible, stays
+    // unsaved, and must be browsed explicitly before it can be selected.
+    const browseIs = path => url => url.pathname === '/api/workspace/browse'
+      && url.searchParams.get('path') === path;
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route(browseIs(secondPath), async route => {
+      await held;
+      await route.continue();
+    }, { times: 1 });
+    try {
+      const started = page.waitForRequest(req => browseIs(secondPath)(new URL(req.url())));
+      await field.fill(secondPath);
+      await field.press('Enter');
+      await started;
+      await field.fill(replacement);
+      const response = page.waitForResponse(res => browseIs(secondPath)(new URL(res.url())));
+      release();
+      assert.equal(await (await response).finished(), null);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await field.inputValue(), replacement);
+      assert.equal(await use.isDisabled(), true);
+      assert.equal(JSON.parse((await cli(entry, ['sessions', 'settings', first, '--json'])).stdout).cwd,
+        firstPath, 'unreviewed input must not save a different folder');
+    } finally {
+      release();
+    }
     const browsed = page.waitForResponse(response =>
       new URL(response.url()).pathname === '/api/workspace/browse'
         && new URL(response.url()).searchParams.get('path') === replacement);
-    await field.fill(replacement);
     await field.press('Enter');
     assert.equal((await browsed).status(), 200);
+    await page.waitForFunction(path => document.getElementById('workspace-cur-path')?.title === path,
+      replacement);
     receipt = nextEdit();
-    const use = picker.locator('#workspace-use');
     if (mobile) {
       await use.scrollIntoViewIfNeeded();
       const box = await use.boundingBox();

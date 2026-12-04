@@ -184,6 +184,11 @@ async function _load(path) {
   return res.json();
 }
 
+function _canUseFolder(picker) {
+  return Boolean(picker?.path && isCurrentPicker(picker)
+    && _modal.querySelector('#workspace-cur-path').value === picker.path);
+}
+
 function _render(data, picker) {
   picker.path = data.selectable === false ? null : data.path;
   const body = _modal.querySelector('#workspace-body');
@@ -213,7 +218,7 @@ function _render(data, picker) {
   // bound as the workspace; the backend rejects them too.
   const useBtn = _modal.querySelector('#workspace-use');
   if (useBtn) {
-    useBtn.disabled = data.selectable === false;
+    useBtn.disabled = !_canUseFolder(picker);
     useBtn.title = data.selectable === false ? 'This folder cannot be used as a workspace' : '';
   }
 }
@@ -264,7 +269,15 @@ function _getModal() {
     closeWorkspaceBrowser();
   }, true);
   // Editable path bar: Enter navigates to a typed/pasted folder.
-  _modal.querySelector('#workspace-cur-path').addEventListener('keydown', (e) => {
+  const directory = _modal.querySelector('#workspace-cur-path');
+  directory.addEventListener('input', () => {
+    const picker = _picker;
+    if (!picker || !isCurrentPicker(picker)) return;
+    // A pending browse may not replace a more recent edit to the text field.
+    ++picker.browse;
+    _modal.querySelector('#workspace-use').disabled = !_canUseFolder(picker);
+  });
+  directory.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
       const v = e.target.value.trim();
@@ -273,7 +286,7 @@ function _getModal() {
   });
   _modal.querySelector('#workspace-use').addEventListener('click', async () => {
     const picker = _picker;
-    if (!picker?.path || !isCurrentPicker(picker)) return;
+    if (!_canUseFolder(picker)) return;
     const result = await saveWorkspace(picker.path, false, picker);
     if (!isCurrentPicker(picker)) return;
     uiModule.showToast(result.ok ? `Workspace set: ${_basename(result.path)}`
@@ -300,6 +313,7 @@ export async function openWorkspaceBrowser() {
   _picker = picker;
   const directory = modal.querySelector('#workspace-cur-path');
   directory.value = directory.title = '';
+  directory.disabled = true;
   modal.querySelector('#workspace-body').replaceChildren();
   modal.querySelector('#workspace-use').disabled = true;
   modal.style.display = 'flex';
@@ -308,6 +322,7 @@ export async function openWorkspaceBrowser() {
     if (!isCurrentPicker(picker)) return;
     if (id && !picker.reviewed) throw new Error('Workspace is unavailable');
     picker.ready = true;
+    directory.disabled = false;
     await _navigate(id ? picker.reviewed.cwd || '' : draft.cwd || '', picker);
   } catch {
     if (isCurrentPicker(picker)) uiModule.showError('Could not browse folders');

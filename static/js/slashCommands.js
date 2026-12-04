@@ -17,7 +17,7 @@ import chatRenderer from './chatRenderer.js?v=20260914metricssummary1';
 import spinnerModule from './spinner.js';
 import themeModule from './theme.js?v=20260911organsrain1';
 import documentModule from './document.js?v=20260916docctx2';
-import workspaceModule from './workspace.js?v=20261203workspacereview1';
+import workspaceModule from './workspace.js?v=20261204workspaceinput1';
 import settingsModule from './settings.js?v=20261203provideractivity1';
 import cookbookModule from './cookbook.js';
 import { EVAL_PROMPTS } from './compare/index.js?v=20260909mobilepaneaddscroll1';
