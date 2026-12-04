@@ -980,7 +980,11 @@ these loops only after schema, bot identity and transport checks; owner
 HTTP endpoints and the Web composer support same-origin enrollment
 and revocation, tested in the desktop and mobile browser. Active turns
 send Telegram's native typing indicator without exporting draft text
-or tool events. A separately opted-in Notes review can be transferred
+or tool events. A native Gateway held a simulated model response and
+confirmed that the linked chat received only the typing action while
+running, then one final reply and no further typing while still linked.
+Web and the installed CLI saw the same saved result. This did not use
+a live bot or model. A separately opted-in Notes review can be transferred
 from the browser to one private Telegram chat, then approved once or
 denied through the original durable Gateway fence. An in-process ASGI test
 uses native login and session middleware to verify that transfer requires
@@ -1089,8 +1093,12 @@ and finish with the same stored revisions across a restart. Opening the
 checklist does not write progress; another signed-in account has its own
 checklist. An installed CLI confirms a checklist write only when the
 returned state, reviewed steps and revision match the requested change.
-It does not retry an unconfirmed write. The full configuration and real provider acceptance gates
-remain open.
+It does not retry an unconfirmed write. The Web model list times out
+without retrying and leaves the refresh control available; an explicit
+retry reads the Gateway inventory, not provider readiness. The keyboard
+TUI opens the same read-only account checklist with **F2**, can refresh
+without changing a review mark, and preserves the conversation draft.
+The full configuration and real provider acceptance gates remain open.
 
 - Introduce incremental Web/CLI onboarding for user/agent identity,
   language, provider/model, credential mode, memory backend, tool
@@ -1200,7 +1208,11 @@ manual run records the aborted receipt without moving a newer paused
 deadline or clearing a replacement one-time occurrence. Local SQLite
 and PostgreSQL 17 worker tests cover those cases and the unchanged
 schedule. A failed run likewise records its error without undoing an
-in-flight pause or advancing a replacement deadline.
+in-flight pause or advancing a replacement deadline. Startup deferral
+now checks eligibility in the database update itself. A concurrent pause,
+future deadline, or already tracked run is left alone. A still-overdue
+active schedule continues to use the existing 60-second deferral. Both
+SQLite and PostgreSQL 17 checked this with separate connections.
 
 - Deliver shared workflow definitions, scheduled/conditional jobs,
   long-running resumable tasks, notifications, MCP-powered integrations
@@ -1225,7 +1237,9 @@ The non-owner cannot preview or restore a private skill revision. The
 owner must use the current revision to restore it as a draft. After a
 server restart, the restored draft remains outside the model-facing skill
 index and both clients still read the same saved session settings they
-support. The installed CLI also reports an authoritative archive flag when the
+support. The installed CLI's built-in tool names remain unchanged; its
+chat token cannot read the owner's private skill history or Markdown,
+including after restart. The installed CLI also reports an authoritative archive flag when the
 Gateway supplies it. A native Web archive and restore verifies that
 both clients read the same flag and revision; legacy absence remains
 unknown. No skill or model
@@ -1518,7 +1532,7 @@ configuration blobs matched the advertised digests, sizes and platform
 metadata. This registry-only check did not download image layers, verify
 signed provenance, or boot either image with Compose.
 
-- Maintain the distinct [installation profiles](deployment/INSTALLATION_PROFILES.md) for the **lightweight remote CLI/TUI client**, **native full server**, and **optional Docker Compose**. Validate each profile on a clean machine before closing M7.
+- Maintain the distinct [installation profiles](deployment/INSTALLATION_PROFILES.md) for the **lightweight remote CLI/TUI client**, **native full server**, and **optional Docker Compose**. Validate each profile on a clean machine before closing M7. The [Compose rehearsal](deployment/INSTALLATION_PROFILES.md#clean-host-compose-acceptance-and-recovery) defines isolated boot, authenticated readiness, replacement and rollback; the config render checks project/bind/port isolation but does not complete the AMD64 or ARM64 runtime gate.
 - Maintain a persistent private preview over Tailscale with a stable endpoint, real checks, controlled restarts and verified rollback. **Strict zero downtime is not a requirement.**
 - Provide backup/restore and upgrade/migration paths for each supported persistence backend. Test PostgreSQL 17 restoration rather than assuming backup files are usable.
 - PostgreSQL 17 schema initialization and the SQLite-to-PostgreSQL migration rehearsal use separate disposable databases. The migration still refuses a populated target.

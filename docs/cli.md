@@ -221,6 +221,11 @@ A stale revision is refused without changing the newer progress.
 does not edit your models, memory settings, permissions or Telegram
 links and does not run inference.
 
+In a TUI conversation, **F2** opens the same account's read-only
+checklist. **R** fetches the current progress from the Gateway and
+**Esc** returns to the conversation without changing the draft.
+Use the Web or the CLI commands above to change the checklist.
+
 ## Saved conversations
 
 ```bash
