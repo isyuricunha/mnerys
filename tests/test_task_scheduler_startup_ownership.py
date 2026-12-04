@@ -339,3 +339,57 @@ async def test_receipt_without_committed_ownership_is_not_dispatched(store, monk
     with store() as db:
         assert db.query(database.TaskRun).count() == 0
         assert db.query(database.TaskRunLease).count() == 0
+
+
+def test_bounded_recovery_prefers_expired_running_receipts_over_queued_backlog(store):
+    """Prioritize receipts that may have caused effects, without dispatching."""
+    from src import task_run_leases
+
+    now = datetime(2090, 12, 3, 12, 0)
+    due_at = now - timedelta(minutes=1)
+    _schedule(store, due_at)
+
+    with store.begin() as db:
+        queued_ids = [f"backlog-{i:03d}" for i in range(100)]
+        db.add_all([
+            database.TaskRun(id=run_id, task_id="different", status="queued",
+                             started_at=due_at - timedelta(seconds=1))
+            for run_id in queued_ids
+        ])
+        db.add_all([
+            database.TaskRun(id="exact-automatic", task_id="selected", status="running",
+                             started_at=due_at),
+            database.TaskRun(id="unrelated-live", task_id="different", status="running",
+                             started_at=due_at),
+        ])
+        db.flush()
+        db.add_all([
+            database.TaskRunLease(run_id=run_id, holder="fixture-abandoned",
+                                  expires_epoch=task_run_leases.db_epoch(db) - (1 if run_id == "backlog-000" else 10))
+            for run_id in queued_ids
+        ])
+        db.add_all([
+            database.TaskRunLease(run_id="exact-automatic", holder="fixture-abandoned",
+                                  scheduled_for=due_at, expires_epoch=task_run_leases.db_epoch(db) - 1),
+            database.TaskRunLease(run_id="unrelated-live", holder="fixture-live",
+                                  expires_epoch=task_run_leases.db_epoch(db) + 120),
+        ])
+
+    assert task_run_leases.recover(store, lambda: now)
+    with store() as db:
+        receipt = db.get(database.TaskRun, "exact-automatic")
+        assert receipt.status == "aborted" and receipt.finished_at == now
+        assert "delivery may have occurred" in receipt.error
+        task = db.get(database.ScheduledTask, "selected")
+        assert task.status == "paused" and task.next_run is None
+        assert db.get(database.TaskRun, "unrelated-live").status == "running"
+        assert db.get(database.TaskRunLease, "unrelated-live").holder == "fixture-live"
+        remaining, = db.query(database.TaskRun).filter_by(task_id="different", status="queued").all()
+        assert remaining.id == "backlog-000"  # Oldest ID, but the most recent expiry.
+        assert db.query(database.NotificationLog).count() == 0
+
+    assert task_run_leases.recover(store, lambda: now)
+    with store() as db:
+        assert db.query(database.TaskRun).filter_by(task_id="different", status="queued").count() == 0
+        assert db.get(database.TaskRun, "exact-automatic").finished_at == now
+        assert db.get(database.TaskRun, "unrelated-live").status == "running"

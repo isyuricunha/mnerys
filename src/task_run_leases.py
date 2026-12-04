@@ -8,7 +8,7 @@ import asyncio
 import logging
 from datetime import datetime, timedelta
 
-from sqlalchemy import BigInteger, cast, extract, func, or_, select
+from sqlalchemy import BigInteger, case, cast, extract, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.database_schema import ScheduledTask, TaskRun, TaskRunControl, TaskRunLease
@@ -187,8 +187,20 @@ def recover(session_factory, utcnow, *, include_legacy: bool = False) -> bool:
                                   TaskRunLease.holder, TaskRunLease.scheduled_for).outerjoin(
                 TaskRunLease, TaskRunLease.run_id == TaskRun.id,
             ).filter(TaskRun.status.in_(ACTIVE_STATUSES), expired)
-            candidates = candidates.order_by(TaskRun.started_at, TaskRun.id)
-            stale = (candidates if include_legacy else candidates.limit(100)).all()
+            if include_legacy:
+                # Startup still reconciles the full set, including rows
+                # that predate leases and have no DB-clock expiry.
+                candidates = candidates.order_by(TaskRun.started_at, TaskRun.id)
+            else:
+                # A running receipt can have unknown effects. Reconcile it
+                # before the abandoned queue so a backlog does not delay
+                # pausing that occurrence for review. Within each class,
+                # use lease expiry, not the submitting worker's wall clock.
+                candidates = candidates.order_by(
+                    case((TaskRun.status == "running", 0), else_=1),
+                    TaskRunLease.expires_epoch, TaskRun.id,
+                ).limit(100)
+            stale = candidates.all()
             # Use an independent short write transaction per receipt. A
             # worker's renewal after this scan wins the same conditional
             # update/delete, rather than being overwritten by stale data.
