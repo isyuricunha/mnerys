@@ -392,7 +392,9 @@ recent IDs and status for that exact current conversation, without model
 calls or message text. In the interactive TUI, press **F6** in the
 conversation to list its latest 20 saved turns. Use the arrow keys and
 Enter to read the exact saved status and completed reply, Tab to scroll,
-and Escape to return. Press **W** to watch the selected turn's saved
+and Escape to return. Press **R** to recheck the turn shown in the detail
+pane, even if another row is highlighted. This reads once and updates only
+that row's confirmed status. Press **W** to watch the selected turn's saved
 status for up to two minutes. Press W again or close the panel to stop
 watching without cancelling the turn. Enter on another row stops the
 previous watch and reads that row once. **P** starts or switches the
