@@ -41,7 +41,7 @@ async def test_workflow_scope_filters_before_limit_and_never_changes_tasks(tmp_p
         db.add(TaskRun(id="foreign-run", task_id="foreign", status="success", started_at=instant))
 
     gateway = httpx.ASGITransport(app=app)
-    calls, substituted, unconfirmed_run = [], False, True
+    calls, substituted, unconfirmed_run, refresh_unavailable = [], False, True, False
 
     async def dispatch(request):
         calls.append((
@@ -51,6 +51,8 @@ async def test_workflow_scope_filters_before_limit_and_never_changes_tasks(tmp_p
         if substituted and request.url.path == "/api/v1/workflows":
             # Legacy Gateway ignored the status filter.
             return httpx.Response(200, json={"workflows": [], "has_more": False})
+        if refresh_unavailable and request.url.path == "/api/v1/workflows/active-1/runs":
+            return httpx.Response(503, json={"detail": "Unavailable"})
         if unconfirmed_run and request.url.path == "/api/v1/workflows/paused/runs":
             return httpx.Response(200, json={"runs": [], "has_more": False})
         return await gateway.handle_async_request(request)
@@ -80,6 +82,22 @@ async def test_workflow_scope_filters_before_limit_and_never_changes_tasks(tmp_p
             assert content.get_option_at_index(99).id == "active-1"
             await pilot.press("m", "end", "enter")
             await _screen_contains(pilot, "oldest-exact · success")
+            await _screen_contains(pilot, "Schedule: active · Next run: 2026-12-04T10:00:00Z")
+            with factory.begin() as db:
+                db.get(ScheduledTask, "active-1").status = "paused"
+            await pilot.press("r")
+            await _screen_contains(pilot, "Schedule: paused")
+            schedule = str(tui.screen.query_one("#workflow-runs-schedule", Label).render())
+            assert "Next run" not in schedule
+            await _screen_contains(pilot, "oldest-exact · success")
+            refresh_unavailable = True
+            await pilot.press("r")
+            await _screen_contains(pilot, "Could not confirm this workflow's saved runs.")
+            assert not str(tui.screen.query_one("#workflow-runs-schedule", Label).render())
+            assert not str(tui.screen.query_one("#workflow-runs-rows", Label).render())
+            refresh_unavailable = False
+            with factory.begin() as db:
+                db.get(ScheduledTask, "active-1").status = "active"
             await pilot.press("escape")
             assert tui.screen is workflow_screen and content.has_focus
             assert content.get_option_at_index(content.highlighted).id == "active-1"
@@ -96,6 +114,7 @@ async def test_workflow_scope_filters_before_limit_and_never_changes_tasks(tmp_p
             assert str(content.get_option_at_index(0).prompt) == "[b]Paused orchard[/b] · paused"
             await pilot.press("enter")
             await _screen_contains(pilot, "Could not confirm this workflow's saved runs.")
+            assert not str(tui.screen.query_one("#workflow-runs-schedule", Label).render())
             assert not str(tui.screen.query_one("#workflow-runs-rows", Label).render())
             unconfirmed_run = False
             await pilot.press("r")
@@ -116,7 +135,8 @@ async def test_workflow_scope_filters_before_limit_and_never_changes_tasks(tmp_p
         ("active", "100"), ("paused", "20"), ("paused", "20"), ("active", "20"),
     ]
     assert [path for _, path, _, _ in calls if path.endswith("/runs")] == [
-        "/api/v1/workflows/active-1/runs", "/api/v1/workflows/paused/runs", "/api/v1/workflows/paused/runs",
+        *(["/api/v1/workflows/active-1/runs"] * 3),
+        "/api/v1/workflows/paused/runs", "/api/v1/workflows/paused/runs",
     ]
     assert all(method == "GET" for method, _, _, _ in calls)
     with factory() as db:
@@ -163,6 +183,7 @@ async def test_workflow_run_tui_distinguishes_recovered_outcome_from_normal_abor
     async with app.run_test(size=(96, 24)) as pilot:
         app.push_screen(WorkflowRunsScreen(ReadOnlyClient(), "selected"))
         await _screen_contains(pilot, "Showing 3 saved runs.")
+        await _screen_contains(pilot, "Schedule: unavailable")
         rows = str(app.screen.query_one("#workflow-runs-rows", Label).render()).splitlines()
         assert "Worker outcome not confirmed; delivery may have occurred. Check before rerunning." in rows[0]
         assert "private worker details" not in rows[0]

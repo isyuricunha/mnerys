@@ -186,6 +186,7 @@ class WorkflowRunsScreen(ModalScreen[None]):
         with Vertical(id="workflow-runs-panel"):
             yield Label(f"Saved runs · {_one_line(self.workflow_id)} · read-only", markup=False)
             yield Label("", id="workflow-runs-notice", markup=False)
+            yield Label("", id="workflow-runs-schedule", markup=False)
             with VerticalScroll(id="workflow-runs-body", can_focus=True):
                 yield Label("", id="workflow-runs-rows", markup=False)
             yield Label("↑↓ scroll · R refresh · Esc back", markup=False)
@@ -204,6 +205,7 @@ class WorkflowRunsScreen(ModalScreen[None]):
             return
         self._loading = True
         self.query_one("#workflow-runs-rows", Label).update("")
+        self.query_one("#workflow-runs-schedule", Label).update("")
         self.query_one("#workflow-runs-notice", Label).update("Loading saved runs…")
         self.run_worker(self._load_runs(), group=self._WORKER_GROUP)
 
@@ -220,6 +222,12 @@ class WorkflowRunsScreen(ModalScreen[None]):
             self._loading = False
         if self._leaving or not self.is_mounted:
             return
+        # The current schedule is separate from historical run receipts.
+        schedule = page.get("schedule_state") or {}
+        summary = "Schedule: " + (schedule.get("status") or "unavailable")
+        if next_run := schedule.get("next_run"):
+            summary += f" · Next run: {_one_line(next_run)}"
+        self.query_one("#workflow-runs-schedule", Label).update(summary)
         rows = page["runs"]
         lines = []
         for row in rows:
