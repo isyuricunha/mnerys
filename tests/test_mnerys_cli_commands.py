@@ -820,7 +820,76 @@ def test_cli_checklist_does_not_confirm_a_wrong_restart_receipt(revision, review
         "status": "in_progress", "revision": revision, "steps": ["identity"], "reviewed": reviewed,
     }))) as client:
         with pytest.raises(MnerysCliError, match="checklist change"):
-            client.update_onboarding("restart", 3)
+            client.update_onboarding("restart", 3, before={
+                "status": "skipped", "revision": 3, "steps": ["identity"], "reviewed": ["identity"],
+            })
+
+
+@pytest.mark.parametrize(("action", "status", "reviewed", "revision"), [
+    ("resume", "skipped", ["identity"], 4),
+    ("resume", "in_progress", [], 4),
+    ("skip", "in_progress", ["identity"], 4),
+    ("finish", "completed", ["identity"], 4),
+    ("finish", "in_progress", ["identity", "memory"], 4),
+    ("skip", "skipped", ["identity", "memory"], 3),
+])
+def test_cli_onboarding_does_not_report_an_unconfirmed_transition(
+    action, status, reviewed, revision, monkeypatch, capsys, tmp_path,
+):
+    from mnerys_cli.cli import main
+
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    original_reviewed = ["identity"] if action == "resume" else ["identity", "memory"]
+    initial_status = "skipped" if action == "resume" else "in_progress"
+    expected = {"steps": ["identity", "memory"], "reviewed": original_reviewed,
+                "status": initial_status, "revision": 3}
+    requests = []
+
+    def respond(request):
+        requests.append(request.method)
+        assert request.url.path == "/api/v1/onboarding"
+        if request.method == "GET":
+            return _ok_json(expected)
+        assert request.method == "PATCH"
+        assert json.loads(request.content) == {"action": action, "revision": 3}
+        return _ok_json(expected | {"status": status, "reviewed": reviewed, "revision": revision})
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token, **kwargs: GatewayClient(
+        endpoint, token, transport=_transport(respond), **kwargs,
+    ))
+    assert main(["onboarding", action, "--json"]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "did not confirm the requested checklist change" in output.err
+    assert requests == ["GET", "PATCH"]
+
+
+@pytest.mark.parametrize(("action", "before_status", "before_reviewed", "step", "after_status", "after_reviewed"), [
+    ("resume", "skipped", ["identity"], None, "in_progress", ["identity"]),
+    ("resume", "completed", ["identity", "memory"], None, "completed", ["identity", "memory"]),
+    ("skip", "skipped", ["identity"], None, "skipped", ["identity"]),
+    ("skip", "completed", ["identity", "memory"], None, "completed", ["identity", "memory"]),
+    ("finish", "in_progress", ["identity", "memory"], None, "completed", ["identity", "memory"]),
+    ("restart", "in_progress", [], None, "in_progress", []),
+    ("review", "in_progress", ["identity"], "identity", "in_progress", ["identity"]),
+    ("review", "in_progress", ["identity"], "memory", "in_progress", ["identity", "memory"]),
+])
+def test_cli_onboarding_accepts_exact_transitions_and_confirmed_noops(
+    action, before_status, before_reviewed, step, after_status, after_reviewed,
+):
+    before = {"status": before_status, "reviewed": before_reviewed, "steps": ["identity", "memory"], "revision": 3}
+    delta = int(before_status != after_status or before_reviewed != after_reviewed)
+    after = before | {"status": after_status, "reviewed": after_reviewed, "revision": before["revision"] + delta}
+    requests = []
+
+    def respond(request):
+        requests.append(request.method)
+        return _ok_json(after)
+
+    with GatewayClient("https://gateway.test", "fixture", transport=_transport(respond)) as client:
+        assert client.update_onboarding(action, 3, before=before, step=step) == after
+    assert requests == ["PATCH"]
 
 
 def test_models_command_does_not_report_an_invalid_catalog_as_empty(monkeypatch, capsys, tmp_path):

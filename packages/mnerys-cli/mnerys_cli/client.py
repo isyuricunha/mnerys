@@ -662,17 +662,41 @@ class GatewayClient:
     def onboarding(self) -> dict:
         return self._onboarding_response(self._request("GET", "/api/v1/onboarding"))
 
-    def update_onboarding(self, action: str, revision: int, *, step: str | None = None) -> dict:
+    def update_onboarding(
+        self, action: str, revision: int, *, before: dict, step: str | None = None,
+    ) -> dict:
         body: dict[str, Any] = {"action": action, "revision": revision}
         if step is not None:
             body["step"] = step
         result = self._onboarding_response(self._request("PATCH", "/api/v1/onboarding", json_body=body))
+
+        # Check the owner's exact reviewed snapshot, not merely the PATCH's
+        # HTTP status. The Gateway owns the transition; never repeat it.
+        steps = before["steps"]
+        reviewed = set(before["reviewed"])
+        status = before["status"]
+        expected_status = {
+            "resume": "completed" if status == "completed" else "in_progress",
+            "skip": "completed" if status == "completed" else "skipped",
+            "review": "in_progress",
+            "restart": "in_progress",
+            "finish": "completed",
+        }.get(action)
+        if action == "restart":
+            reviewed.clear()
+        elif action == "review":
+            reviewed.add(step)
+        expected_revision = revision + int(expected_status != status or reviewed != set(before["reviewed"]))
         if (
-            result["revision"] not in (revision, revision + 1)
-            or (action == "restart" and (result["status"] != "in_progress" or result["reviewed"]))
-            or (action == "review" and (result["status"] != "in_progress" or step not in result["reviewed"]))
+            revision != before["revision"] or expected_status is None
+            or (action == "review" and (status != "in_progress" or step not in steps))
+            or (action == "finish" and (status != "in_progress" or reviewed != set(steps)))
+            or result["status"] != expected_status or result["steps"] != steps
+            or set(result["reviewed"]) != reviewed or result["revision"] != expected_revision
         ):
-            raise MnerysCliError("Gateway did not confirm the requested checklist change")
+            raise MnerysCliError(
+                "Gateway did not confirm the requested checklist change. Check its status before retrying."
+            )
         return result
 
     @staticmethod

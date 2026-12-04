@@ -545,7 +545,7 @@ def cmd_onboarding(args: argparse.Namespace) -> int:
             if args.step is not None and args.step not in progress["steps"]:
                 raise UsageError("Choose a step listed by 'mnerys onboarding status'")
             revision = progress["revision"] if expected is None else expected
-            progress = client.update_onboarding(args.action, revision, step=args.step)
+            progress = client.update_onboarding(args.action, revision, before=progress, step=args.step)
     if args.json:
         print(json.dumps(progress, ensure_ascii=False, indent=2))
         return 0
