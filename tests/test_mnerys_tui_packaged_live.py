@@ -47,6 +47,12 @@ def one_search_result(screen):
 
 async def main():
     async with AsyncGatewayClient(os.environ["MNERYS_ENDPOINT"], os.environ["MNERYS_TOKEN"]) as client:
+        tui_requests = []
+
+        async def observe_request(request):
+            tui_requests.append((request.method, request.url.path))
+
+        client._client.event_hooks["request"].append(observe_request)
         app = MnerysTui(client, os.environ["MNERYS_ENDPOINT"])
         async with app.run_test(size=(84, 24)) as pilot:
             await wait_until(lambda: focused_chat(app.screen), "focused conversation composer")
@@ -116,6 +122,18 @@ async def main():
                     "watch displays the confirmed saved reply", seconds=12,
                 )
                 assert not app.screen.query_one("#saved-turn-preview").display
+                turns = app.screen.query_one("#saved-turn-list", ListView)
+                assert f"{watched} · completed" in str(turns.highlighted_child.query_one("Label").render())
+                await pilot.press("down", "tab")
+                assert app.screen.query_one("#saved-turn-body").has_focus
+                start_recheck = len(tui_requests)
+                await pilot.press("r")
+                await wait_until(
+                    lambda: len(tui_requests) > start_recheck and
+                    f"{watched} · completed · read-only" in str(app.screen.query_one("#saved-turn-notice").render()),
+                    "read-only recheck of displayed turn, not newly highlighted turn",
+                )
+                assert tui_requests[start_recheck:] == [("GET", f"/api/v1/turns/{watched}/saved-view")]
                 same_turn = (await web.get(f"/api/v1/turns/{watched}/saved-view")).json()
                 assert same_turn == {
                     "turn_id": watched, "status": "completed", "text": "Canonical final <em>literal</em>.",

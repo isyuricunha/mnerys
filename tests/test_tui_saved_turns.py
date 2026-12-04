@@ -1,6 +1,7 @@
 """Keyboard access to the same durable turn projection used by Web and CLI."""
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -295,3 +296,52 @@ async def test_async_preview_refuses_a_cursor_that_moves_backwards():
                                   transport=httpx.MockTransport(wrong_cursor)) as client:
         with pytest.raises(MnerysCliError, match="did not confirm"):
             await client.saved_turn_view("turn", after_text=4)
+
+
+async def test_recheck_updates_exact_displayed_review_without_writing(tmp_path, monkeypatch):
+    gateway = build_v1_app(monkeypatch, tmp_path, seed_session_id="web-1")
+    records = gateway.state.gateway_turn_records
+    records.open_turn(owner=OWNER, session_id="web-1", incarnation_id="epoch-a", turn_id="other-turn")
+    records.finalize_turn(turn_id="other-turn", owner=OWNER, status="completed")
+    records.open_turn(owner=OWNER, session_id="web-1", incarnation_id="epoch-a", turn_id="review-turn")
+    records.finalize_turn(turn_id="review-turn", owner=OWNER, status="awaiting_approval")
+    reads = []
+    unavailable = False
+    asgi = httpx.ASGITransport(app=gateway)
+
+    async def dispatch(request):
+        reads.append((request.method, request.url.path))
+        if unavailable and request.url.path.endswith("/saved-view"):
+            return httpx.Response(503)
+        return await asgi.handle_async_request(request)
+
+    async with AsyncGatewayClient("http://gateway.test", "tok",
+                                  transport=httpx.MockTransport(dispatch)) as tui:
+        app = _Harness(tui, "web-1")
+        async with app.run_test(size=(95, 28)) as pilot:
+            await _screen_contains(pilot, "web reply")
+            await pilot.press("f6")
+            await _screen_contains(pilot, "review-turn · awaiting_approval")
+            await pilot.press("enter")
+            await _screen_contains(pilot, "review-turn · awaiting_approval · read-only")
+            await pilot.press("down", "tab")
+            assert app.screen.query_one("#saved-turn-body").has_focus
+            pending_list = app.screen.query_one("#saved-turn-list")
+            pending, other = pending_list.children
+            assert pending.turn_id == "review-turn" and other.turn_id == "other-turn"
+            assert pending_list.highlighted_child is other
+            records.interrupt_stale_turns(before=datetime.now(timezone.utc) + timedelta(seconds=2))
+            unavailable = True
+            await pilot.press("r")
+            await _screen_contains(pilot, "The Gateway did not confirm that saved turn")
+            assert "awaiting_approval" in str(pending.query_one(saved_turns.Label).render())
+            unavailable = False
+            await pilot.press("r")
+            await _screen_contains(pilot, "review-turn · interrupted · read-only")
+            assert "interrupted" in str(pending.query_one(saved_turns.Label).render())
+            assert "completed" in str(other.query_one(saved_turns.Label).render())
+            assert app.screen.query_one("#saved-turn-body").has_focus
+    assert [(method, path) for method, path in reads if path.endswith("/saved-view")] == [
+        ("GET", "/api/v1/turns/review-turn/saved-view"),
+    ] * 3
+    assert all(method == "GET" for method, _path in reads)

@@ -18,10 +18,17 @@ _PREVIEW_LIMIT = 32768
 class _SavedTurn(ListItem):
     def __init__(self, turn: dict):
         self.turn_id = turn["turn_id"]
-        created = f" · {strip_control(turn['created_at'])}" if turn["created_at"] else ""
-        super().__init__(
-            Label(f"{self.turn_id} · {turn['status']}{created}", markup=False),
-        )
+        self._created = f" · {strip_control(turn['created_at'])}" if turn["created_at"] else ""
+        self._status = turn["status"]
+        super().__init__(Label(self._label_text(), markup=False))
+
+    def _label_text(self) -> str:
+        return f"{self.turn_id} · {self._status}{self._created}"
+
+    def confirm_status(self, status: str) -> None:
+        if status != self._status:
+            self._status = status
+            self.query_one(Label).update(self._label_text())
 
 
 class SavedTurnsScreen(ModalScreen[None]):
@@ -29,6 +36,7 @@ class SavedTurnsScreen(ModalScreen[None]):
 
     BINDINGS = [
         Binding("escape", "close", "Close", priority=True, show=False),
+        Binding("r", "recheck_turn", "Recheck displayed turn", priority=True, show=False),
         Binding("w", "watch", "Watch or stop", priority=True, show=False),
         Binding("p", "preview", "Watch with live preview", priority=True, show=False),
     ]
@@ -55,6 +63,8 @@ class SavedTurnsScreen(ModalScreen[None]):
         self.session_id = session_id
         self._generation = 0
         self._leaving = False
+        self._reading = False
+        self._displayed_turn: str | None = None
         self._watching: tuple[str, bool] | None = None
 
     def compose(self):
@@ -91,11 +101,16 @@ class SavedTurnsScreen(ModalScreen[None]):
             return
         turns.index = 0
         turns.focus()
-        notice.update("↑ ↓ select · Enter reads · W watch/stop · P preview · Tab scroll · Esc close")
+        notice.update("↑ ↓ select · Enter reads · R rechecks displayed · W watch/stop · P preview · Tab scroll · Esc close")
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         if not self._leaving and isinstance(event.item, _SavedTurn):
             self._start_read(event.item.turn_id, watch=False)
+
+    def action_recheck_turn(self) -> None:
+        # List highlighting can move independently of the detail pane.
+        if not self._leaving and not self._reading and self._displayed_turn is not None:
+            self._start_read(self._displayed_turn, watch=False)
 
     def action_preview(self) -> None:
         if self._leaving:
@@ -112,6 +127,7 @@ class SavedTurnsScreen(ModalScreen[None]):
             turn_id, _live = self._watching
             self._generation += 1
             self._watching = None
+            self._reading = False
             self.workers.cancel_group(self, "saved-turn-body")
             self._clear_preview()
             self.query_one("#saved-turn-notice", Label).update(
@@ -128,6 +144,8 @@ class SavedTurnsScreen(ModalScreen[None]):
 
     def _start_read(self, turn_id: str, *, watch: bool, live: bool = False) -> None:
         self._generation += 1
+        self._reading = True
+        self._displayed_turn = turn_id
         self._watching = (turn_id, live) if watch else None
         self.query_one("#saved-turn-text", Static).update("")
         self._clear_preview()
@@ -155,6 +173,9 @@ class SavedTurnsScreen(ModalScreen[None]):
                     if not self._current(generation):
                         return
                     status = view["status"]
+                    for row in self.query(_SavedTurn):
+                        if row.turn_id == turn_id:
+                            row.confirm_status(status)
                     watching = watch and status == "running"
                     mode = "watching · W stops" if watching else "read-only"
                     self.query_one("#saved-turn-notice", Label).update(f"{turn_id} · {status} · {mode}")
@@ -188,6 +209,7 @@ class SavedTurnsScreen(ModalScreen[None]):
                 )
         finally:
             if self._current(generation):
+                self._reading = False
                 self._watching = None
                 self._clear_preview()
 
