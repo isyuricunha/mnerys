@@ -945,6 +945,8 @@ active Telegram-origin turn. After restarting Gateway, Web and CLI show
 the same cancellation; the original-message Telegram status confirms it
 without a model replay or an unsolicited reply. This does not add a
 Telegram cancellation command or prove the absence of external effects.
+A standalone `/cancel` is ignored instead of being sent to the model,
+even if the incoming update omits its command entity.
 In the same fixture, an ordinary CLI chat token cannot revoke the link. After the
 signed-in Web owner revokes it, the poller consumes a status request and a
 new message without replying, calling the model, or changing saved history.
@@ -1006,7 +1008,11 @@ does not prove Telegram received the reply. For that exact linked turn,
 the command distinguishes a Bot API acknowledgment for all saved reply
 parts, a definitive failure to send the full reply, and an unconfirmed
 delivery. If sending failed, read the saved answer in Mnerys. An
-acknowledgment does not prove a person received or read the reply. Scheduled notification history
+acknowledgment does not prove a person received or read the reply.
+In native restart tests, a simulated lost Bot API acknowledgement stays
+unconfirmed, while an explicit rejection stays failed. Telegram reports
+each exact delivery state after restart, and Web and CLI still show the
+completed answer. Neither case resends the reply or reruns the model. Scheduled notification history
 is owner-scoped in Web/CLI/TUI; Telegram push delivery is not implemented. Conversation pairing is
 not permission to export account-wide notifications or private turn links.
 See [scheduled notification behavior and limits](architecture/TELEGRAM_CLIENT.md#scheduled-notifications).
@@ -1317,6 +1323,13 @@ about unconfirmed effects when recovery marks a turn interrupted,
 including when a read-only watch sees the transition. The browser does
 not retry the turn. The installed CLI reports a turn status only from
 an exact receipt with a recognized state and valid conversation ID.
+If a read-only CLI watch loses confirmation, it stops rather than
+retrying and makes it clear that watching the same turn does not rerun
+it. The TUI names the exact saved turn it will recheck even if another
+row is highlighted. Both terminal clients warn that interrupted effects
+are unconfirmed. In the Web view, a keyboard user focused on Watch
+moves to the returned status when that button becomes unavailable;
+focus stays where the user moved it during a background check.
 
 The installed keyboard TUI also opens the latest 20 workflow notification
 receipts with F7. Signed-in Chromium, the installed CLI and the installed
@@ -1423,7 +1436,14 @@ on Linux AMD64 with CPython 3.13.5. Both wheel hashes matched the
 published wheel exactly. A fresh Python 3.13.5 environment installed the
 rebuilt base client without Textual or Uvicorn and reported v0.19.0.
 This checks an additional Python runtime and the historical source
-archive, not every supported version or the newer package metadata. A
+archive, not every supported version or the newer package metadata.
+On a later candidate, an offline local-only version tag produced three
+identical CLI wheels, including one built outside Git from the source
+archive. The release verifier accepted the tagged artifacts and rejected
+the untagged development build. The rebuilt wheel installed with its
+AGPL license and without server or optional TUI dependencies. This is
+a local packaging check, not a published release or signed provenance.
+A
 separate offline rehearsal used the documented per-user source install
 on CPython 3.11.18 for both base CLI and the optional Textual extra.
 The base CLI authenticated to a disposable native Gateway without
