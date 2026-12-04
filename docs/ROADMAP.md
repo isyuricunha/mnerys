@@ -972,11 +972,20 @@ from the browser to one private Telegram chat, then approved once or
 denied through the original durable Gateway fence. An in-process ASGI test
 uses native login and session middleware to verify that transfer requires
 a signed-in same-origin request and that both decisions persist in SQLite
-through a synthetic Bot API callback. The Notes operation is inert. Notes
-contents and results stay in Mnerys. Linked private chats now accept bounded UTF-8
+through a synthetic Bot API callback. A separate native Gateway process
+test confirms both decisions over the simulated Bot API. After restart
+the poll cursor resumes and the same review button cannot apply the
+decision again. The Notes operation is inert. Notes contents and results
+stay in Mnerys. Linked private chats now accept bounded UTF-8
 `.txt`/`.md` documents as owner-scoped attachments with tools disabled.
 An individual Telegram photo or a PNG/JPEG sent as a file uses the
 same private upload pipeline and exact vision-capable route as CLI.
+A native process test follows one selected, normalized Telegram photo
+through the loopback model. After Gateway restart, signed-in Web keeps
+the same photo reference and installed CLI and TUI read the same saved
+turn. Telegram reports its original delivery without another download,
+model call, or answer. The Bot API, model, and cached vision capability
+in this test are simulated.
 Only one bounded variant is downloaded, with a byte cap even when the
 size is not supplied. Albums and other media are not accepted. Archiving a conversation pauses its Telegram link without deleting it. SQLite and PostgreSQL 17 synthetic Bot API round trips verify no new prompt or download during archive, and focused fixtures verify that a pending reply seen by the worker while archived is not sent or replayed after restore. Broader
 approval surfaces, other file formats, voice, streaming edits, group links
@@ -1259,8 +1268,12 @@ In the TUI, reselecting the current conversation keeps the unsent draft.
 A conversation that disappeared after listing does not replace the current
 one. The session picker also keeps the controls for an active turn:
 creating or switching conversations waits until the turn finishes or is
-cancelled. A stale CLI history offset reports the latest available
-offset without automatically fetching or changing the requested page.
+cancelled. If another client restores a conversation after it appears
+in the TUI archive picker, selecting the stale result keeps the current
+draft and focus. Opening the restored conversation requires a new
+selection from the active list. A stale CLI history offset reports the
+latest available offset without automatically fetching or changing the
+requested page.
 Installed `chat --json` emits one JSON result only after confirming
 the saved final text and completion event. Failure or cancellation
 does not print a partial or successful JSON result.
@@ -1299,7 +1312,11 @@ preview using the same Gateway text cursor as Web and CLI. A packaged
 TUI witness confirms that already released text remains literal and
 separate from the final reply; tool metadata is excluded and the view
 clears when the final reply is available. This does not authorize
-streaming unreleased provider output.
+streaming unreleased provider output. The Web saved-turn page warns
+about unconfirmed effects when recovery marks a turn interrupted,
+including when a read-only watch sees the transition. The browser does
+not retry the turn. The installed CLI reports a turn status only from
+an exact receipt with a recognized state and valid conversation ID.
 
 The installed keyboard TUI also opens the latest 20 workflow notification
 receipts with F7. Signed-in Chromium, the installed CLI and the installed
@@ -1376,6 +1393,15 @@ migration. After migration the native app read the same answer, and the
 old app read it again from a separate verified pre-upgrade restore.
 This tested local source builds and stopped writers, not a deployed
 container rollback or a live database upgrade.
+
+A separate local SQLite rehearsal checked the optional workflow recovery
+marker against the preceding source version. The older CLI still reads
+the same aborted receipt from the newer Gateway but cannot display the
+uncertainty warning. On a stopped copy of the upgraded data, the older
+Gateway ignores the marker and the newer Gateway reads it again after
+re-upgrade. A separately restored pre-upgrade snapshot returns to the
+original state. No recovered action was redispatched. These were local
+source builds, not a production rollback or published-package guarantee.
 Docker Compose v5.7.0 rendered the base, AMD and NVIDIA configurations
 with default and explicit settings. The standalone GPU configurations
 matched the corresponding overlays. Config rendering did not require a
