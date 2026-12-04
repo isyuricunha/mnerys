@@ -23,10 +23,10 @@ general bot for groups or unauthenticated callers.
 
 ## Upgrading an existing database
 
-Fresh databases already have the schema for exact turn status. For a
-previously initialized SQLite or PostgreSQL database, verify the target,
-test a backup restore, and stop the Gateway and connector before applying
-the additive [turn-status migration](../../scripts/migrations/telegram_turn_status_v1.py).
+Mnerys creates new reply-target tables with the exact-turn-status schema.
+If a SQLite or PostgreSQL database already has the older reply-target
+table, verify the target, test a backup restore, and stop the Gateway and
+connector before applying the additive [turn-status migration](../../scripts/migrations/telegram_turn_status_v1.py).
 Set `DATABASE_URL` explicitly in the operator environment, without exposing
 it in logs. From the matching source checkout, check the schema before applying:
 
@@ -44,9 +44,9 @@ MNERYS_TELEGRAM_TURN_STATUS_MIGRATION_APPROVED=1 \
 
 Recheck before restarting. This adds one nullable Telegram message ID and
 its lookup index. It does not backfill old IDs or change conversation
-history. The connector stays off on a missing schema. An existing
-PostgreSQL database also needs the migration before the new Gateway can
-start, even if Telegram is disabled.
+history. The connector stays off if the mapped column is missing. On
+PostgreSQL, even a disabled connector needs the existing table updated:
+the new Gateway validates mapped columns at startup.
 
 ## Pairing and revocation
 
