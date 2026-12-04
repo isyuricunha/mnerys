@@ -689,6 +689,7 @@ def test_settings_and_history_reads_need_no_session_hydration(v1_app, client, mo
     monkeypatch.setattr(manager, "get_session", do_not_hydrate)
     settings = client.get("/api/v1/sessions/read-only-meta/settings")
     assert settings.status_code == 200 and settings.json()["name"] == "Owned"
+    assert settings.json()["archived"] is False
     page = client.get("/api/v1/sessions/read-only-meta")
     assert page.status_code == 200 and page.headers["Cache-Control"] == "private, no-store"
     assert page.json()["history"] == [{"role": "assistant", "content": "Saved response", "metadata": {}}]

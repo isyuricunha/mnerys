@@ -9,10 +9,13 @@ export function initSessionCliHandoff(apiBase, getSessionId, toolsButton) {
   const status = byId('status'), commands = byId('commands');
   const history = byId('history'), chat = byId('chat'), copy = byId('copy');
 
+  const continueInstruction = chat.closest('p');
+
   let generation = 0, verified = '';
   function reset(note = '') {
     verified = '';
     commands.hidden = true;
+    continueInstruction.hidden = true;
     copy.hidden = true;
     history.textContent = chat.textContent = '';
     status.textContent = note;
@@ -38,10 +41,17 @@ export function initSessionCliHandoff(apiBase, getSessionId, toolsButton) {
       if (generation !== request || !dialog.open) return;
       verified = id;
       history.textContent = 'mnerys sessions show ' + id;
-      chat.textContent = 'mnerys chat --session ' + id;
+      // The conversation may have been archived in another client since
+      // this tab opened. An older Gateway may not report archive state.
+      if (data.archived === false) {
+        chat.textContent = 'mnerys chat --session ' + id;
+        continueInstruction.hidden = false;
+      }
       commands.hidden = false;
       copy.hidden = !navigator.clipboard?.writeText;
-      status.textContent = '';
+      status.textContent = data.archived === true
+        ? 'This conversation is archived and read-only.'
+        : data.archived === false ? '' : 'Could not verify that this conversation is still active.';
     } catch {
       if (generation === request && dialog.open) reset('Could not verify this saved conversation.');
     }

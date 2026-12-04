@@ -753,6 +753,8 @@ socket.getaddrinfo = checked_resolve
                     env={
                         **os.environ, "MNERYS_CONVERSATION_LINK_FIXTURE": link,
                         "MNERYS_CONVERSATION_LINK_COOKIE": cookie,
+                        "MNERYS_CONVERSATION_LINK_CLI": live_env["entry"],
+                        **_profile_env(tmp_path),
                     },
                     capture_output=True, text=True, timeout=45,
                 )

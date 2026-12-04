@@ -126,7 +126,8 @@ def archived_conversation_link(session_id: str, *, owner: str) -> dict:
 def read_session_settings(session_id: str, *, owner: str) -> dict:
     """Metadata-only lookup; never hydrate or touch the conversation."""
     with _db() as db:
-        return _public_session_metadata(_read_session_metadata(db, session_id, owner))
+        parent = _read_session_metadata(db, session_id, owner)
+        return {**_public_session_metadata(parent), "archived": parent.archived is True}
 
 
 def read_session_limits_route(session_id: str, *, owner: str | None, incarnation_id: str | None):

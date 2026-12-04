@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import { chromium } from 'playwright';
 
@@ -86,6 +87,41 @@ test('installed CLI link selects exactly one Web conversation and a stale handof
     const mismatchedPrompt = await openCliHandoff(matching);
     await mismatchedPrompt.getByText('Could not verify this saved conversation.').waitFor();
     assert.equal(await mismatchedPrompt.getByText(exactCli, {exact: true}).count(), 0);
+    await matching.keyboard.press('Escape');
+    await matching.unroute(staleSettings);
+
+    // Another client can archive this exact conversation while the Web tab remains open.
+    const settingsPath = link.origin + '/api/v1/sessions/' + sessionId + '/settings';
+    const cli = process.env.MNERYS_CONVERSATION_LINK_CLI;
+    assert.ok(cli);
+    const fixtureProfileEnv = {...process.env};
+    delete fixtureProfileEnv.MNERYS_ENDPOINT;
+    delete fixtureProfileEnv.MNERYS_TOKEN;
+    function changeArchive(verb, revision) {
+      return JSON.parse(execFileSync(cli, [
+        'sessions', verb, sessionId, '--expected-revision', String(revision), '--json',
+      ], {env: fixtureProfileEnv, encoding: 'utf8', timeout: 10000}));
+    }
+    const beforeArchive = await (await context.request.get(settingsPath)).json();
+    const archiveReceipt = changeArchive('archive', beforeArchive.revision);
+    assert.equal(archiveReceipt.archived, true);
+    assert.ok(archiveReceipt.revision > beforeArchive.revision);
+    try {
+      const archivedPrompt = await openCliHandoff(matching);
+      await archivedPrompt.getByText(exactCli, {exact: true}).waitFor();
+      assert.equal(await archivedPrompt.locator('#session-cli-chat').isVisible(), false);
+      await archivedPrompt.getByText('This conversation is archived and read-only.').waitFor();
+      await matching.keyboard.press('Escape');
+    } finally {
+      const restored = changeArchive('restore', archiveReceipt.revision);
+      assert.equal(restored.archived, false);
+    }
+
+    await matching.route(staleSettings, route => route.fulfill({status: 200, json: {id: sessionId}}));
+    const olderGateway = await openCliHandoff(matching);
+    await olderGateway.getByText(exactCli, {exact: true}).waitFor();
+    assert.equal(await olderGateway.locator('#session-cli-chat').isVisible(), false);
+    await olderGateway.getByText('Could not verify that this conversation is still active.').waitFor();
     await matching.keyboard.press('Escape');
     await matching.unroute(staleSettings);
 
