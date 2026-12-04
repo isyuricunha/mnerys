@@ -93,6 +93,52 @@ def test_envelope_denial_and_cross_bot_edit_dont_counts_as_success():
         api.edit_text(TelegramMessageReceipt(18, CHAT, 7), "Wrong sender")
 
 
+@pytest.mark.parametrize("response", [
+    _body({"ok": False, "error_code": 403.0}, status=403),
+    _body({"ok": False, "error_code": "403"}, status=403),
+    _body({"ok": False, "error_code": 401}, status=403),
+    _body({"ok": False, "error_code": 429.0, "parameters": {"retry_after": 17}}, status=429),
+    _body({"ok": True, "result": {"chat": {"id": CHAT}, "message_id": 7}}, status=200.0),
+])
+def test_malformed_status_and_error_code_preserve_delivery_uncertainty(response):
+    calls = []
+
+    def post(path, _):
+        calls.append(path.rsplit("/", 1)[-1])
+        return response
+
+    api = TelegramBotApi(TOKEN, transport=post)
+    with pytest.raises(TelegramDeliveryUnknown):
+        api.send_text(CHAT, "Result")
+    assert calls == ["sendMessage"]
+
+
+@pytest.mark.parametrize(("webhook", "exception"), [
+    ("https://webhook.example.invalid/private-path", TelegramDeliveryRejected),
+    (None, TelegramDeliveryUnknown),
+    ("", None),
+])
+def test_polling_preflight_checks_mode_without_changing_or_exposing_webhook(webhook, exception):
+    calls = []
+
+    def post(path, body):
+        calls.append((path.rsplit("/", 1)[-1], json.loads(body)))
+        return _body({"ok": True, "result": {"url": webhook, "last_error_message": "private details"}})
+
+    api = TelegramBotApi(TOKEN, transport=post)
+    if exception is None:
+        api.verify_polling_available()
+    else:
+        with pytest.raises(exception) as error:
+            api.verify_polling_available()
+        assert TOKEN not in str(error.value)
+        assert "private-path" not in str(error.value)
+        assert "private details" not in str(error.value)
+        if isinstance(error.value, TelegramDeliveryRejected):
+            assert error.value.status_code == 409
+    assert calls == [("getWebhookInfo", {})]
+
+
 def test_bounds_are_checked_before_transport():
     def unexpected(*_):
         pytest.fail("invalid user input reached the Telegram network adapter")

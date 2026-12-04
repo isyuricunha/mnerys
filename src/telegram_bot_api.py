@@ -155,11 +155,15 @@ class TelegramBotApi:
             result = json.loads(raw)
         except (ValueError, RecursionError, HTTPException, OSError):
             raise TelegramDeliveryUnknown("Telegram delivery could not be confirmed") from None
-        if not isinstance(result, dict):
+        if type(status) is not int or not isinstance(result, dict):
             raise TelegramDeliveryUnknown("Telegram returned an invalid API response")
         if status == 200 and result.get("ok") is True and isinstance(result.get("result"), result_type):
             return result["result"]
-        if result.get("ok") is False and type(status) is int and 400 <= status < 500 and result.get("error_code") == status:
+        # The documented API error code is an Integer, not merely a value
+        # that compares equal to one. Preserve ambiguous delivery for a
+        # malformed envelope instead of recording a definitive rejection.
+        code = result.get("error_code")
+        if result.get("ok") is False and 400 <= status < 500 and type(code) is int and code == status:
             params = result.get("parameters")
             after = params.get("retry_after") if isinstance(params, dict) else None
             if status == 429 and type(after) is int and 1 <= after <= 86400:
