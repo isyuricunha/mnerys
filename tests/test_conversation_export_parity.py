@@ -3,6 +3,7 @@
 from contextlib import closing
 from datetime import datetime
 import json
+import secrets
 import sqlite3
 
 from tests.test_mcp_native_live import _native_app
@@ -10,7 +11,7 @@ from tests.test_mnerys_cli_live_gateway import live_env
 
 
 def test_installed_cli_json_matches_authenticated_web_saved_export(live_env, tmp_path):
-    account = {"username": "export-fixture-owner", "password": "Export-Fixture-Only-19!"}
+    account = {"username": "export-owner", "password": secrets.token_urlsafe(32)}
     with _native_app(live_env["entry"], tmp_path) as (web, cli, endpoint):
         assert web.post("/api/auth/setup", json=account).status_code == 200
         assert web.post("/api/auth/login", json=account).status_code == 200
