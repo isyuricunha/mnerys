@@ -384,3 +384,69 @@ async def test_rejected_text_document_has_bounded_private_guidance(sqlite, monke
     assert posted == ([
         "Mnerys could not use that document. Try sending a non-empty UTF-8 .txt or .md file up to 32 KiB."
     ] if outcome == "invalid-utf8" else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ("unsupported", "oversize", "archive", "topic", "album", "group", "foreign", "malformed", "stale"),
+)
+async def test_unusable_documents_only_get_guidance_on_a_verified_private_link(sqlite, monkeypatch, case):
+    enrollment = SqlTelegramEnrollment(sqlite, BOT, clock=lambda: BASE_TIME)
+    _enroll(enrollment)
+    item = _message(90, actor=ACTOR + 1 if case == "foreign" else ACTOR)
+    message = item["message"]
+    del message["text"]
+    message["caption"] = "Private caption fixture"
+    message["document"] = {
+        "file_id": "fixture-id", "file_unique_id": "fixture-unique",
+        "file_name": "private-fixture.pdf", "mime_type": "application/pdf", "file_size": 7,
+    }
+    if case == "archive":
+        with sqlite.begin() as db:
+            db.get(Session, "session").archived = True
+    elif case == "topic":
+        message["message_thread_id"] = 12
+    elif case == "album":
+        message["media_group_id"] = "fixture-album"
+    elif case == "group":
+        message["chat"] = {"id": -ACTOR, "type": "group"}
+    elif case == "malformed":
+        del message["document"]["file_unique_id"]
+    elif case == "stale":
+        message["date"] = BASE_TIME
+    elif case == "oversize":
+        message["document"].update(file_name="private-fixture.txt", mime_type="text/plain", file_size=32769)
+
+    cursor = SqlTelegramPollCursor(sqlite, BOT)
+    posted = []
+
+    def transport(path, body):
+        payload = json.loads(body)
+        method = path.rsplit("/", 1)[-1]
+        if method == "getUpdates":
+            return _result({"ok": True, "result": [item] if payload.get("offset", 0) <= 90 else []})
+        assert method == "sendMessage" and payload["chat_id"] == ACTOR
+        assert cursor.read().offset(BASE_TIME + 1) == 91
+        posted.append(payload["text"])
+        return 200, b"unconfirmed receipt"
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("Unsupported documents must not reach any file download, session load, or turn")
+
+    monkeypatch.setattr("src.telegram_poll.start_linked_telegram_text", unexpected)
+    monkeypatch.setattr("src.telegram_poll.start_linked_telegram_attachment", unexpected)
+    api = TelegramBotApi(f"{BOT}:synthetic", transport=transport, download_transport=unexpected)
+    services = SimpleNamespace(gateway_turn_records=object(), auth_manager=SimpleNamespace(users={"alice": object()}))
+
+    async def cycle():
+        return await run_telegram_poll_cycle(
+            services, api=api, cursor=SqlTelegramPollCursor(sqlite, BOT),
+            enrollment=enrollment, load_session=unexpected, clock=lambda: BASE_TIME + 1,
+        )
+
+    assert await cycle() == TelegramPollCycle(1, 0, 0, paused=False)
+    assert await cycle() == TelegramPollCycle(0, 0, 0, paused=False)
+    assert posted == ([
+        "Mnerys could not use that document. Send a non-empty UTF-8 .txt or .md file up to 32 KiB, "
+        "or a PNG or JPEG file up to 2 MiB and 2048 × 2048 pixels with a vision-enabled model."
+    ] if case in ("unsupported", "oversize") else [])

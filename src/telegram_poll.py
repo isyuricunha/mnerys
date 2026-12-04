@@ -12,7 +12,7 @@ from src.gateway_text_launch import GatewaySessionBusy
 from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryError, TelegramRateLimited
 from src.telegram_enrollment import SqlTelegramEnrollment, TelegramEnrollmentDenied
 from src.telegram_gateway import (
-    current_private_input_binding, is_current_telegram_owner, require_current_private_binding,
+    current_private_delivery_route, is_current_telegram_owner, require_current_private_binding,
     require_telegram_delivery_window,
     start_linked_telegram_attachment,
     start_linked_telegram_text,
@@ -67,20 +67,32 @@ def _reply_to_link_status(
         pass
 
 
-def _reply_to_rejected_text_document(
+def _reply_to_rejected_document(
     services: Any, update: TelegramInbound, *, api: TelegramBotApi, enrollment: SqlTelegramEnrollment, now: int,
 ) -> None:
+    require_telegram_inbound(update)
+    if (update.bot_id != api.bot_id or update.sender_id != update.chat_id or update.thread_id is not None):
+        return
+    if update.kind == "unsupported_document":
+        message = (
+            "Mnerys could not use that document. Send a non-empty UTF-8 .txt or .md file up to 32 KiB, "
+            "or a PNG or JPEG file up to 2 MiB and 2048 × 2048 pixels with a vision-enabled model."
+        )
+    elif update.kind == "document" and isinstance(update.attachment, TelegramTextDocument):
+        message = "Mnerys could not use that document. Try sending a non-empty UTF-8 .txt or .md file up to 32 KiB."
+    else:
+        return
     try:
-        current = current_private_input_binding(update, bot_id=api.bot_id, bindings=enrollment, now=now)
+        current = current_private_delivery_route(
+            chat_id=update.chat_id, message_date=update.message_date, link_id=update.binding.link_id,
+            bindings=enrollment, now=now,
+        )
     except AdmissionDenied:
         return
-    if not is_current_telegram_owner(services, current.owner_id):
+    if current != update.binding or not is_current_telegram_owner(services, current.owner_id):
         return
     try:
-        api.send_text(
-            update.chat_id,
-            "Mnerys could not use that document. Try sending a non-empty UTF-8 .txt or .md file up to 32 KiB.",
-        )
+        api.send_text(update.chat_id, message)
     except TelegramRateLimited:
         raise  # The cursor already covers the rejected input.
     except TelegramDeliveryError:
@@ -127,7 +139,7 @@ async def run_telegram_poll_cycle(
             else:
                 update = await asyncio.to_thread(
                     accept_polled_update, item, bindings=enrollment,
-                    private_status_binding=enrollment.private_status_binding,
+                    private_status_binding=enrollment.private_status_binding, notify_unsupported_document=True,
                 )
                 if update is not None and update.kind == "link_status":
                     # Record the command before sending any optional reply. A crash or lost
@@ -144,6 +156,13 @@ async def run_telegram_poll_cycle(
                     await asyncio.to_thread(
                         reply_to_turn_status, services, update, api=api, enrollment=enrollment,
                         statuses=turn_statuses, now=int(clock()),
+                    )
+                    continue
+                if update is not None and update.kind == "unsupported_document":
+                    position = await asyncio.to_thread(cursor.advance, position, item, now=int(clock()))
+                    handled += 1
+                    await asyncio.to_thread(
+                        _reply_to_rejected_document, services, update, api=api, enrollment=enrollment, now=int(clock()),
                     )
                     continue
                 if update is not None and update.kind == "text":
@@ -163,7 +182,7 @@ async def run_telegram_poll_cycle(
                         position = await asyncio.to_thread(cursor.advance, position, item, now=int(clock()))
                         handled += 1
                         await asyncio.to_thread(
-                            _reply_to_rejected_text_document, services, update,
+                            _reply_to_rejected_document, services, update,
                             api=api, enrollment=enrollment, now=int(clock()),
                         )
                         continue

@@ -140,7 +140,7 @@ class TelegramInbound:
     thread_id: int | None
     message_id: int
     message_date: int
-    kind: Literal["text", "document", "photo", "callback", "link_status", "turn_status"]
+    kind: Literal["text", "document", "photo", "callback", "link_status", "turn_status", "unsupported_document"]
     content: str = field(repr=False)
     callback_id: str | None = field(repr=False)
     binding: TelegramBinding
@@ -287,6 +287,7 @@ def _private_status_reply(message: dict, actor: int, message_id: int) -> tuple[i
 def _accept_bot_update(
     update: dict, *, bot_id: int, bindings: TelegramBindingLookup,
     private_status_binding: Callable[[tuple[int, int, int | None]], TelegramBinding | None] | None = None,
+    notify_unsupported_document: bool = False,
 ) -> TelegramInbound | None:
     if type(update) is not dict:
         raise TelegramIngressDenied("Invalid Telegram update")
@@ -327,6 +328,14 @@ def _accept_bot_update(
                     "Describe the attached image." if isinstance(attachment, TelegramImageDocument)
                     else "Please use the attached text as reference."
                 )
+            elif notify_unsupported_document and "media_group_id" not in message:
+                document = message["document"]
+                if type(document) is dict and all(
+                    isinstance(document.get(field), str) and _DOCUMENT_ID.fullmatch(document[field])
+                    for field in ("file_id", "file_unique_id")
+                ):
+                    # A receipt carries neither the uploader's metadata nor their caption.
+                    kind, content = "unsupported_document", "Unsupported Telegram document"
         elif content is None and "photo" in message and "media_group_id" not in message:
             attachment = _input_photo(message["photo"])
             if attachment is not None:
@@ -357,6 +366,8 @@ def _accept_bot_update(
     thread_id = message.get("message_thread_id")
     if thread_id is not None:
         thread_id = _id(thread_id)
+    if kind == "unsupported_document" and (chat_kind != "private" or thread_id is not None):
+        return None
     command = kind == "text" and isinstance(content, str) and _has_native_command_prefix(content, message.get("entities"))
     turn_status_control = kind == "text" and isinstance(content, str) and _TURN_STATUS_CONTROL.match(content)
     if turn_status_control and (
@@ -462,8 +473,9 @@ def read_polled_pairing_claim(value: TelegramPolledUpdate) -> TelegramPairingCla
 def accept_polled_update(
     value: TelegramPolledUpdate, *, bindings: TelegramBindingLookup,
     private_status_binding: Callable[[tuple[int, int, int | None]], TelegramBinding | None] | None = None,
+    notify_unsupported_document: bool = False,
 ) -> TelegramInbound | None:
     return _accept_bot_update(
         _unpack_poll_result(value), bot_id=value.bot_id, bindings=bindings,
-        private_status_binding=private_status_binding,
+        private_status_binding=private_status_binding, notify_unsupported_document=notify_unsupported_document,
     )
