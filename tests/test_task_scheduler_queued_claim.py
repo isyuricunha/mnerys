@@ -401,3 +401,73 @@ async def test_failed_manual_run_only_advances_the_admitted_schedule(store, monk
             "pause": None,
             "replacement": new_deadline,
         }[change]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("output", "enabled", "toggle_in_flight", "expected_notice"),
+    [
+        ("notification", True, False, True),
+        ("notification", False, False, False),
+        ("session", True, False, False),
+        ("notification", True, True, False),
+        ("notification", False, True, False),
+    ],
+)
+async def test_scheduled_action_honors_explicit_notification_output(
+    store, monkeypatch, output, enabled, toggle_in_flight, expected_notice,
+):
+    from datetime import datetime, timedelta
+
+    from src.gateway_workflow_views import GatewayWorkflowViews
+
+    now = datetime(2090, 12, 3, 12)
+    due = now - timedelta(minutes=1)
+    with store.begin() as db:
+        task = db.get(database.ScheduledTask, "selected")
+        task.trigger_type = "schedule"
+        task.schedule = "once"
+        task.scheduled_date = due
+        task.next_run = due
+        task.output_target = output
+        task.notifications_enabled = enabled
+
+    async def quiet(_reason):
+        pass
+
+    async def fixture_action(task, *, run_id):
+        assert task.id == "selected"
+        if toggle_in_flight:
+            with store.begin() as db:
+                db.get(database.ScheduledTask, task.id).notifications_enabled = not enabled
+        return "Inert workflow result", True
+
+    monkeypatch.setattr("src.task_scheduler._utcnow", lambda: now)
+    monkeypatch.setattr("src.interactive_gate.wait_for_interactive_quiet", quiet)
+    first = TaskScheduler(None)
+    monkeypatch.setattr(first, "_execute_action", fixture_action)
+    await first._execute_task("selected", scheduled_for=due)
+
+    # A different account must neither see nor consume the queued notice.
+    assert first.pop_notifications("bob") == []
+    views = GatewayWorkflowViews(store)
+    assert views.notifications("bob", limit=10)["notifications"] == []
+    history = views.notifications("alice", limit=10)["notifications"]
+    live = first.pop_notifications("alice")
+    assert first.pop_notifications("alice") == []
+    if expected_notice:
+        assert len(history) == len(live) == 1
+        assert history[0]["workflow_id"] == live[0]["task_id"] == "selected"
+        assert history[0]["status"] == live[0]["status"] == "success"
+        assert "body" not in history[0]
+        assert live[0]["body"] == "Inert workflow result"
+    else:
+        assert history == live == []
+
+    # A fresh scheduler neither replays the past notification nor removes
+    # its durable read-only receipt after Web consumed the original queue.
+    assert TaskScheduler(None).pop_notifications("alice") == []
+    assert GatewayWorkflowViews(store).notifications("alice", limit=10)["notifications"] == history
+    with store() as db:
+        assert db.query(database.TaskRun).one().status == "success"
+        assert db.get(database.ScheduledTask, "selected").status == "completed"

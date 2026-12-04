@@ -1285,6 +1285,10 @@ class TaskScheduler:
                 return
 
             task_type = task.task_type or "llm"
+            action_notification = (
+                task_type == "action" and task.output_target == "notification"
+                and task.notifications_enabled
+            )
             # Capture scheduling fields independently of updated_at: normal
             # result delivery can attach a session, which is not a schedule edit.
             admitted_schedule = {
@@ -1463,9 +1467,15 @@ class TaskScheduler:
             # defaults to True at column level), but skip when the user has
             # explicitly turned them off for this task — quiets chatty
             # housekeeping cron tasks without disabling them entirely.
-            should_notify = (
+            # Action successes remain quiet by default. Honor the explicit
+            # notification destination only if the admitted action opted in
+            # and the current task still has the same owner and destination.
+            should_notify = getattr(task, "notifications_enabled", True) and (
                 (task.task_type or "llm") in {"llm", "research"}
-                and getattr(task, "notifications_enabled", True)
+                or (
+                    success and action_notification and task.task_type == "action"
+                    and output == "notification" and task.owner == admitted_schedule["owner"]
+                )
             )
             if should_notify:
                 self.add_notification(
