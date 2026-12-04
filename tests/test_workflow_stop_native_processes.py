@@ -183,16 +183,15 @@ def test_native_gateway_and_worker_share_the_stop_receipt_with_installed_cli(liv
 
         web_page = web.get(history)
         assert web_page.status_code == 200
-        web_message = "Worker stopped responding; final outcome not confirmed."
-        cli_message = "Worker outcome not confirmed; delivery may have occurred."
+        message = "Worker outcome not confirmed; delivery may have occurred."
         cli_view = cli("workflows", "runs", "orchard")
         if worker_outcome == "disappears":
             assert run.get("worker_outcome_unconfirmed") is True
             assert payload["schedule_state"] == {"status": "paused", "next_run": None}
-            assert web_message in web_page.text and cli_message in cli_view
+            assert message in web_page.text and message in cli_view
             for view in (web_page.text, cli_view):
                 assert "Check before rerunning." in view
                 assert "Worker ownership expired while task was running" not in view
         else:
             assert "worker_outcome_unconfirmed" not in run
-            assert web_message not in web_page.text and cli_message not in cli_view
+            assert message not in web_page.text and message not in cli_view

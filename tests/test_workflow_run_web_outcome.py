@@ -10,7 +10,7 @@ from routes.workflow_view_routes import router
 
 
 def test_workflow_history_distinguishes_unconfirmed_outcome_from_other_aborts():
-    warning = "Worker stopped responding; final outcome not confirmed. Check before rerunning."
+    warning = "Worker outcome not confirmed; delivery may have occurred. Check before rerunning."
     cases = {
         "recovered-run": {"status": "aborted", "worker_outcome_unconfirmed": True},
         "legacy-run": {"status": "aborted"},

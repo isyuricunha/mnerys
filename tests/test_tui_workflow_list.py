@@ -164,7 +164,7 @@ async def test_workflow_run_tui_distinguishes_recovered_outcome_from_normal_abor
         app.push_screen(WorkflowRunsScreen(ReadOnlyClient(), "selected"))
         await _screen_contains(pilot, "Showing 3 saved runs.")
         rows = str(app.screen.query_one("#workflow-runs-rows", Label).render()).splitlines()
-        assert "Worker stopped responding; final outcome not confirmed. Check before rerunning." in rows[0]
+        assert "Worker outcome not confirmed; delivery may have occurred. Check before rerunning." in rows[0]
         assert "private worker details" not in rows[0]
         assert rows[1] == "ordinary · aborted · Started: 2026-12-04T10:00:00Z"
         assert "Worker lease expired; outcome unconfirmed." in rows[2]
