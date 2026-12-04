@@ -81,7 +81,7 @@ class SessionsScreen(ModalScreen[str]):
             self.notice = Label("", classes="help-line", markup=True)
             yield self.notice
             yield Label(
-                "[class='help-line']enter open · n new · c model · v view · x archive/restore · escape close[/]",
+                "[class='help-line']enter open · n new · c open session model · v view · x archive/restore · escape close[/]",
                 classes="help-line", markup=True,
             )
 
@@ -218,6 +218,13 @@ class SessionsScreen(ModalScreen[str]):
         session_id = self.current_session_id
         if session_id is None or self.app.screen is not self:
             return
+        if self._archive_view:
+            await self._notify("Return to active conversations to change a model.")
+            return
+        selected = self._highlighted_session()
+        if selected is not None and selected["id"] != session_id:
+            await self._notify("Open the highlighted conversation before changing its model.")
+            return
         try:
             models = await self.client.models()
             settings = await self.client.session_settings(session_id)
@@ -274,7 +281,8 @@ class ModelScreen(ModalScreen[str]):
 
     def compose(self):
         with Vertical(id="model-panel"):
-            yield Label("Select the session model", classes="help-title", markup=True)
+            yield Label(f"Select the session model · ID: {safe_markup(self.session_id)}",
+                        classes="help-title", markup=True)
             self.list_view = ListView(id="model-list")
             yield self.list_view
             self.notice = Label("", classes="help-line", markup=True)

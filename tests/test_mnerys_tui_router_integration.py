@@ -83,11 +83,14 @@ async def test_tui_model_picker_preserves_exact_route_and_refuses_an_old_selecti
             ))
         db.get(Session, "web-1").endpoint_id = "one"
 
+    other_session = await fixture_client.create_session(name="Other conversation")
+    other_id = other_session["id"]
+    other_before = await fixture_client.session_settings(other_id)
     app = _Harness(fixture_client, "web-1")
 
     async def picker(pilot):
         await pilot.press("c")
-        await _settle(pilot, "Select the session model")
+        await _settle(pilot, "Select the session model · ID: web-1")
         screen = app.screen
         assert {(route.model, route.endpoint_id) for route in screen.routes} == {("m1", "one"), ("m1", "two")}
         screen.list_view.index = next(i for i, route in enumerate(screen.routes) if route.endpoint_id == "two")
@@ -97,6 +100,29 @@ async def test_tui_model_picker_preserves_exact_route_and_refuses_an_old_selecti
         await _settle(pilot, "model m1 · route one · context 65,536 (provider)")
         await pilot.press("ctrl+s")
         await _settle(pilot, "enter open")
+        await _settle(pilot, "Other conversation")
+        sessions = app.screen
+        for _ in range(2):
+            await pilot.press("down")
+            if sessions.list_view.highlighted_child.id == f"session-{other_id}":
+                break
+        assert sessions.list_view.highlighted_child.id == f"session-{other_id}"
+        await pilot.press("c")
+        assert app.screen is sessions
+        await _settle(pilot, "Open the highlighted conversation before changing its model.")
+        assert (await fixture_client.session_settings("web-1"))["revision"] == 0
+        assert (await fixture_client.session_settings(other_id)) == other_before
+        await pilot.press("v", "c")
+        assert app.screen is sessions
+        await _settle(pilot, "Return to active conversations to change a model.")
+        await pilot.press("v")
+        await _settle(pilot, "Other conversation")
+        # Reopen the currently selected chat explicitly before changing settings.
+        for _ in range(2):
+            await pilot.press("down")
+            if sessions.list_view.highlighted_child.id == "session-web-1":
+                break
+        assert sessions.list_view.highlighted_child.id == "session-web-1"
         model_screen = await picker(pilot)
         assert model_screen.revision == 0
         # A second client updates the same persisted settings after the picker loads.
@@ -128,3 +154,4 @@ async def test_tui_model_picker_preserves_exact_route_and_refuses_an_old_selecti
         saved = await fixture_client.session_settings("web-1")
         assert (saved["model"], saved["endpoint_id"], saved["revision"]) == ("m1", "two", 2)
         await _settle(pilot, "model m1 · route two · context 131,072 (provider)")
+        assert (await fixture_client.session_settings(other_id)) == other_before
