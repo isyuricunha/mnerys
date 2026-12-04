@@ -1,8 +1,10 @@
 """The opt-in runtime completes the actual owner → bot → Gateway → bot path."""
 import asyncio
 import json
+from pathlib import Path
 from threading import Lock
 from types import SimpleNamespace
+from uuid import uuid4
 
 from fastapi import FastAPI
 import httpx
@@ -28,7 +30,7 @@ from test_mnerys_gateway_text_sqlite_integration import LegacySqlitePorts, isola
 BOT = 875121
 ACTOR = (1 << 40) + 99
 DOCUMENT = "The garden has six lavender plants.\n"
-FILE_SIZE = len(DOCUMENT.encode())
+PLAIN_DOCUMENT = "A revisão está pronta.\r\nPróxima etapa: café.\r\n"
 
 
 class NativeUploadPorts(LegacySqlitePorts):
@@ -37,7 +39,10 @@ class NativeUploadPorts(LegacySqlitePorts):
     upload_manifest = chat_helpers.LegacyChatContextPorts.upload_manifest
 
 
-@pytest.mark.parametrize("attachment_format", [None, "md", "png", "photo"], ids=["text", "document", "image", "photo"])
+@pytest.mark.parametrize(
+    "attachment_format", [None, "md", "txt", "png", "photo"],
+    ids=["text", "document", "plaintext", "image", "photo"],
+)
 @pytest.mark.asyncio
 async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
     isolated_legacy_session_database, monkeypatch, tmp_path, attachment_format,
@@ -50,8 +55,11 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
     image_attachment = photo or attachment_format == "png"
     file_suffix = "jpg" if photo else attachment_format or "md"
     image_input_enabled = []
-    body = picture("JPEG" if photo else "PNG", metadata=True) if image_attachment else DOCUMENT.encode()
-    mime = "image/jpeg" if photo else "image/png" if image_attachment else "text/markdown"
+    document = PLAIN_DOCUMENT if attachment_format == "txt" else DOCUMENT
+    body = picture("JPEG" if photo else "PNG", metadata=True) if image_attachment else document.encode()
+    mime = {
+        "jpg": "image/jpeg", "png": "image/png", "txt": "text/plain", "md": "text/markdown",
+    }[file_suffix]
     path_suffix = "photos/variant" if photo else f"documents/test.{file_suffix}"
     model_session, manager, engine, _admission, ports, services, persisted = isolated_legacy_session_database
     factory = sessionmaker(bind=engine)
@@ -75,7 +83,7 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
     app = FastAPI()
     app.include_router(gateway_api.router)
     app.state.session_manager = manager
-    app.state.auth_manager = SimpleNamespace(users={"alice": {}}, get_privileges=lambda owner: {})
+    app.state.auth_manager = SimpleNamespace(users={"alice": {"created": 1.0}}, get_privileges=lambda owner: {})
     app.state.gateway_turn_records = SqlTurnRecords(factory, GatewayTurn, GatewayTurnEvent, GatewayApproval)
     app.state.gateway_turns = GatewayTurns(actual_gateway)
     app.state.turn_service = actual_gateway
@@ -88,7 +96,12 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
         app.state.chat_handler = ChatHandler(manager, None, None, None, None, uploader)
     app.state.chat_processor = services["chat_processor"]
     app.state.text_persistence = services["persistence"]
-    monkeypatch.setattr(gateway_api, "principal_for_chat_request", lambda _req: Principal("alice", "browser"))
+    fixture_authorization = "Bearer " + uuid4().hex
+    monkeypatch.setattr(gateway_api, "principal_for_chat_request", lambda request: (
+        Principal("alice", "bearer", frozenset({"chat"}))
+        if request.headers.get("authorization") == fixture_authorization
+        else Principal("alice", "browser")
+    ))
 
     seen_requests, send_messages, wire_updates, prompts = [], [], [], []
     lock = Lock()
@@ -214,7 +227,8 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
         if attach_document:
             assert len(downloads) == 1
             attachment = json.loads(rows[0][2])["attachments"][0]
-            assert attachment["name"] == (f"image-attachment.{file_suffix}" if image_attachment else "telegram-attachment.md")
+            expected_name = f"image-attachment.{file_suffix}" if image_attachment else f"telegram-attachment.{file_suffix}"
+            assert attachment["name"] == expected_name
             assert uploader.resolve_upload(attachment["id"], owner="alice") is not None
             assert uploader.resolve_upload(attachment["id"], owner="bob") is None
             if image_attachment:
@@ -225,10 +239,28 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
             else:
                 assert prompts[0][-1]["content"] == "Question from the fixture"
                 context = prompts[0][-2]
-                assert DOCUMENT.strip() in context["content"]
+                for line in document.splitlines():
+                    assert line in context["content"]
                 assert context["metadata"]["trusted"] is False
                 assert context["metadata"]["tool_gate_untrusted"] is True
             assert policies[0].block_all_tool_calls
+            if attachment_format == "txt":
+                # The CLI's text-upload contract sees the same owner-scoped
+                # attachment and bytes, not a second copy or Bot API details.
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app), base_url="http://mnerys.test",
+                ) as terminal:
+                    imported = await terminal.post(
+                        "/api/v1/attachments/text?format=txt",
+                        headers={"Content-Type": "text/plain", "Authorization": fixture_authorization},
+                        content=body,
+                    )
+                assert imported.status_code == 201
+                assert imported.json() == {"attachment_id": attachment["id"]}
+                stored = uploader.resolve_upload(attachment["id"], owner="alice")
+                assert stored["mime"] == "text/plain"
+                assert Path(stored["path"]).read_bytes() == body
+                assert "stable_A" not in rows[0][2] and path_suffix not in rows[0][2]
         else:
             assert downloads == []
         with factory() as db:
