@@ -314,3 +314,31 @@ async def test_limits_for_unreviewed_saved_route_not_displayed(endpoint, revisio
     screen.session_model, screen.session_endpoint_id, screen.session_revision = "same-model", "same-route", 9
     await screen._refresh_model_limits()
     assert screen.model_limits is None
+
+
+async def test_session_picker_disambiguates_duplicate_titles_without_renaming(monkeypatch):
+    from textual.widgets import Label
+
+    client, _state = _session_gateway()
+
+    async def listed_sessions(*, archived=False):
+        return [
+            {"id": "s1", "name": "Alpha"},
+            {"id": "s2", "name": "Same title", "model": "vendor/big"},
+            {"id": "s3", "name": "Same title", "model": "vendor/big"},
+        ]
+
+    monkeypatch.setattr(client, "sessions", listed_sessions)
+    async with client:
+        async with _Harness(client).run_test(size=(110, 36)) as pilot:
+            await _settle(pilot, "model m1")
+            await pilot.press("ctrl+s")
+            await _settle(pilot, "Same title")
+            picker = pilot.app.screen
+            assert "(ID: s2)" in str(picker.query_one("#session-s2 Label", Label).render())
+            assert "(ID: s3)" in str(picker.query_one("#session-s3 Label", Label).render())
+            assert "(ID: s1)" not in str(picker.query_one("#session-s1 Label", Label).render())
+            picker.list_view.index = 2
+            await pilot.press("enter")
+            await _settle(pilot, "model vendor/new")
+            assert pilot.app.screen.session_id == "s3"

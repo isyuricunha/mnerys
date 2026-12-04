@@ -6,6 +6,7 @@ modals on top of the conversation; opening a session replaces the leading
 ChatScreen so the current session survives ordinary navigation.
 """
 
+from collections import Counter
 from dataclasses import dataclass
 
 from textual.binding import Binding
@@ -103,15 +104,19 @@ class SessionsScreen(ModalScreen[str]):
             return
         self._items = sessions
         widgets = []
-        for item in sessions:
-            session_id = str(item.get("id") or "")
-            name = str(item.get("name") or session_id)
+        names = [strip_control(item.get("name") or item["id"]).strip() or item["id"] for item in sessions]
+        counts = Counter(names)
+        for item, name in zip(sessions, names):
+            session_id = item["id"]
+            title = safe_markup(name)
+            if counts[name] > 1:
+                title += f"  (ID: {safe_markup(session_id)})"
             model = str(item.get("model") or "?")
             mode = str(item.get("mode") or "chat")
             marker = "▸" if session_id == self.current_session_id else " "
             widgets.append(
                 ListItem(Label(
-                    f"{marker} {safe_markup(name)}  [class='help-line']{safe_markup(model)} / {safe_markup(mode)}[/]",
+                    f"{marker} {title}  [class='help-line']{safe_markup(model)} / {safe_markup(mode)}[/]",
                     markup=True,
                 ), id=f"session-{session_id}"),
             )
