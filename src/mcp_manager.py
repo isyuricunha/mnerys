@@ -1012,8 +1012,7 @@ class McpManager:
         if not tools:
             return ""
 
-        lines = ["\n\nYou also have access to external MCP tool servers. These tools are called via native function calling:"]
-        by_server = {}
+        by_server: dict[str, list[dict]] = {}
         for t in tools:
             # Skip builtin Python servers that are already in the agent prompt.
             # Email is an exception: it also participates in native MCP schemas,
@@ -1022,26 +1021,26 @@ class McpManager:
                 continue
             if t.get("is_disabled"):
                 continue
-            sn = t["server_name"]
-            if sn not in by_server:
-                by_server[sn] = []
-            by_server[sn].append(t)
+            if allowed_names is not None and not (
+                t["name"] in allowed_names or t["qualified_name"] in allowed_names
+            ):
+                continue
+            # A display name is neither unique nor part of the turn's allowed set.
+            # Do not label an admitted tool with an unrelated connection's identity.
+            by_server.setdefault(t["server_id"], []).append(t)
 
         if not by_server:
             return ""
 
-        for server_name, server_tools in by_server.items():
-            # Include identity (e.g. email address) if available
-            sid = server_tools[0]["server_id"] if server_tools else ""
+        lines = ["\n\nYou also have access to external MCP tool servers. These tools are called via native function calling:"]
+        for sid, server_tools in by_server.items():
+            # Add headings only for connections with at least one admitted tool.
+            server_name = server_tools[0]["server_name"]
             identity = self._connections.get(sid, {}).get("identity", "")
             label = f"{server_name} ({identity})" if identity else server_name
             lines.append(f"\n**{label}:**")
             for t in server_tools:
-                qualified = f"mcp__{t['server_id']}__{t['name']}"
-                if allowed_names is not None and not (
-                    t["name"] in allowed_names or qualified in allowed_names
-                ):
-                    continue
+                qualified = t["qualified_name"]
                 # Truncate long descriptions
                 desc = t['description'][:120] + '...' if len(t['description']) > 120 else t['description']
                 # Include the tool's declared inputs so the model calls it with

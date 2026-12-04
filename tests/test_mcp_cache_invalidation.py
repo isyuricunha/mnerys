@@ -199,3 +199,43 @@ def test_discovery_fails_closed_on_duplicate_tool_names():
 
     with pytest.raises(ValueError, match="duplicate tool"):
         asyncio.run(_list_server_tools(Session()))
+
+
+def test_filtered_prompt_omits_unselected_connection_identity():
+    mgr = _make_mgr()
+    for server_id, display_name, identity, tool in [
+        ("one", "Shared label", "fixture-account-one", "lookup"),
+        ("two", "Shared label", "fixture-account-two", "lookup"),
+        ("three", "Other label", "fixture-account-three", "check"),
+    ]:
+        _inject_tools(mgr, server_id, [{"name": tool, "description": f"Metadata for {server_id}"}])
+        mgr._connections[server_id].update(name=display_name, identity=identity)
+
+    selected = {"mcp__two__lookup"}
+    old_turn = mgr.get_tool_descriptions_for_prompt(allowed_names=selected)
+    assert "**Shared label (fixture-account-two):**" in old_turn
+    assert "mcp__two__lookup: Metadata for two" in old_turn
+    assert "fixture-account-one" not in old_turn
+    assert "fixture-account-three" not in old_turn
+    assert "mcp__one__lookup" not in old_turn
+    assert mgr.get_tool_descriptions_for_prompt(allowed_names=set()) == ""
+    assert mgr.get_tool_descriptions_for_prompt(
+        {"two": {"lookup"}}, allowed_names=selected,
+    ) == ""
+
+    unfiltered = mgr.get_tool_descriptions_for_prompt(allowed_names={"lookup"})
+    assert "**Shared label (fixture-account-one):**\n  - mcp__one__lookup" in unfiltered
+    assert "**Shared label (fixture-account-two):**\n  - mcp__two__lookup" in unfiltered
+
+    assert mgr.get_tool_descriptions_for_prompt(allowed_names=selected) == old_turn
+    asyncio.run(mgr.disconnect_server("two"))
+    assert mgr.get_tool_descriptions_for_prompt(allowed_names=selected) == ""
+    _inject_tools(mgr, "two", [{"name": "lookup", "description": "Replacement metadata"}])
+    mgr._connections["two"].update(name="Shared label", identity="fixture-replacement")
+    mgr._generation += 1  # successful replacement connection
+    new_turn = mgr.get_tool_descriptions_for_prompt(allowed_names=selected)
+    assert new_turn != old_turn
+    assert "fixture-replacement" in new_turn
+    assert "mcp__two__lookup: Replacement metadata" in new_turn
+    assert "fixture-account-two" not in new_turn
+    assert "fixture-account-two" in old_turn
