@@ -508,7 +508,7 @@ class TaskScheduler:
 
     def _finish_cancelled_run(
         self, task_id: str, run_id: str, message: str, foreground: bool,
-        *, lease_holder: str | None = None, scheduled_for: datetime | None = None,
+        *, admitted_schedule: dict, lease_holder: str | None = None,
     ):
         """Persist running-task cancellation using a worker-owned DB session."""
         from core.database import SessionLocal, ScheduledTask, TaskRun
@@ -525,8 +525,12 @@ class TaskScheduler:
             run.error = message
             run.result = run.result or message
             run.finished_at = _utcnow()
-            task = db.get(ScheduledTask, task_id)
-            if task is not None and (scheduled_for is None or task.next_run == scheduled_for):
+            # The receipt belongs to this run; the current schedule might not.
+            # Compare the admitted definition in the UPDATE as well as this
+            # read, without sending ORM objects across threads.
+            occurrence = db.query(ScheduledTask).filter_by(id=task_id, **admitted_schedule)
+            task = occurrence.one_or_none()
+            if task is not None:
                 now = _utcnow()
                 if foreground:
                     next_run = now + timedelta(minutes=15)
@@ -537,11 +541,10 @@ class TaskScheduler:
                     )
                 else:
                     next_run = None
-                db.query(ScheduledTask).filter(
-                    ScheduledTask.id == task_id, ScheduledTask.status == task.status,
-                    ScheduledTask.next_run == task.next_run,
-                    ScheduledTask.schedule == task.schedule,
-                ).update({ScheduledTask.last_run: now, ScheduledTask.next_run: next_run}, synchronize_session=False)
+                occurrence.update(
+                    {ScheduledTask.last_run: now, ScheduledTask.next_run: next_run},
+                    synchronize_session=False,
+                )
             db.commit()
 
     def add_notification(self, task_name: str, status: str, task_id: str = None, owner: str = None, body: str = None):
@@ -1410,7 +1413,7 @@ class TaskScheduler:
                 await asyncio.to_thread(
                     self._finish_cancelled_run, task_id, run_id, msg,
                     bool(foreground_cancel.get('hit')), lease_holder=lease_holder,
-                    scheduled_for=scheduled_for,
+                    admitted_schedule=admitted_schedule,
                 )
                 return
             except TaskNoop as noop:

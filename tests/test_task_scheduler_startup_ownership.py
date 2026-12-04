@@ -572,3 +572,55 @@ async def test_overlapping_manual_runs_keep_model_provenance(store, monkeypatch,
         else:
             assert second_run.status == "success"
             assert second_run.model == delivered["different"] == "fixture-bob"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ("pause", "replace", "unchanged"))
+async def test_exact_stop_settles_receipt_without_overwriting_new_schedule(store, monkeypatch, change):
+    now = datetime(2090, 12, 3, 12, 0)
+    due = now - timedelta(minutes=1)
+    replacement = now + timedelta(hours=1)
+    stop_at = now
+    _schedule(store, due)
+    entered, hold = asyncio.Event(), asyncio.Event()
+
+    async def inert_action(_task, _run_id=None, **_kwargs):
+        entered.set()
+        await hold.wait()
+        pytest.fail("The aborted fixture must not run to completion")
+
+    monkeypatch.setattr("src.task_scheduler._utcnow", lambda: stop_at)
+    worker = TaskScheduler(None)
+    monkeypatch.setattr(worker, "_execute_action", inert_action)
+    pending = asyncio.create_task(worker._execute_task("selected", bypass_model_slot=True))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        with store.begin() as db:
+            task = db.get(database.ScheduledTask, "selected")
+            run_id = db.query(database.TaskRun).filter_by(task_id="selected", status="running").one().id
+            if change == "pause":
+                task.status = "paused"
+            elif change == "replace":
+                task.schedule = "once"
+                task.scheduled_date = replacement
+                task.next_run = replacement
+        if change == "replace":
+            # A different occurrence became due while this manual run was active.
+            stop_at = replacement + timedelta(minutes=1)
+
+        assert await worker.stop_task_run("selected", run_id)
+    finally:
+        if not pending.done():
+            pending.cancel()
+        await asyncio.wait_for(pending, timeout=5)
+
+    with store() as db:
+        receipt = db.get(database.TaskRun, run_id)
+        assert receipt.status == "aborted" and receipt.finished_at == stop_at
+        task = db.get(database.ScheduledTask, "selected")
+        if change == "pause":
+            assert task.status == "paused" and task.next_run == due
+        elif change == "replace":
+            assert task.schedule == "once" and task.scheduled_date == task.next_run == replacement
+        else:
+            assert task.status == "active" and task.next_run == now.replace(hour=13)
