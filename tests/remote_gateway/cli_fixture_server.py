@@ -36,6 +36,7 @@ from core.database import (
     Session as DbSession,
 )
 from routes import gateway_api
+from routes.chat_helpers import LegacyChatContextPorts
 from routes.gateway_api import router as gateway_router
 from src import gateway_image_input, llm_core
 from src.upload_handler import UploadHandler
@@ -257,7 +258,8 @@ if prefs_path:
     )
 
 app.state.chat_processor = SimpleNamespace()
-app.state.chat_context_ports = SimpleNamespace()
+# Use the same owner-scoped upload manifest as the production Gateway.
+app.state.chat_context_ports = LegacyChatContextPorts()
 app.state.tool_approval_store = StubStore()
 app.state.model_discovery = [
     {"id": "m1", "host": "example.com"},
