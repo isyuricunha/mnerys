@@ -5,6 +5,7 @@ import httpx
 import pytest
 
 from mnerys_cli.async_client import AsyncGatewayClient
+from mnerys_cli.tui.app import MnerysTui
 from mnerys_cli.tui.chat import ChatInput
 from textual.widgets import Label
 from tests.remote_gateway.v1_app_router import build_v1_app
@@ -183,3 +184,44 @@ async def test_notification_history_ignores_busy_key_and_late_response_after_clo
             await _screen_contains(pilot, "Receipt 002")
             assert "Receipt 001" not in str(app.screen.query_one("#receipt-rows", Label).render())
     assert limits == [20, 40, 20]
+
+
+async def test_notification_history_refresh_retries_and_preserves_latest_snapshot(tmp_path, monkeypatch):
+    gateway = httpx.ASGITransport(app=build_v1_app(monkeypatch, tmp_path, seed_session_id="web-1"))
+    reads = []
+
+    async def dispatch(request):
+        if request.url.path == "/api/health":
+            return httpx.Response(200, text="ok")
+        if request.url.path == "/api/v1/models":
+            return httpx.Response(200, json={"models": []})
+        if request.url.path == "/api/v1/agents":
+            return httpx.Response(200, json={"agents": []})
+        if request.url.path != "/api/v1/workflows/notifications":
+            return await gateway.handle_async_request(request)
+        reads.append((request.method, request.url.params["limit"]))
+        if len(reads) in {1, 3}:
+            return httpx.Response(503, json={"detail": "private diagnostic"})
+        return httpx.Response(200, json={
+            "notifications": [_receipt(2), _receipt(1)] if len(reads) == 4 else [_receipt(1)],
+            "has_more": False,
+        })
+
+    async with AsyncGatewayClient("http://gateway.test", "tok",
+                                  transport=httpx.MockTransport(dispatch)) as tui:
+        app = MnerysTui(tui, "http://gateway.test")
+        async with app.run_test(size=(84, 24)) as pilot:
+            await _screen_contains(pilot, "web reply")
+            await pilot.press("f7")
+            await _screen_contains(pilot, "Could not read saved notifications.")
+            await pilot.press("r")
+            await _screen_contains(pilot, "Receipt 001")
+            await pilot.press("r")
+            await _screen_contains(pilot, "Could not refresh receipts")
+            await _screen_contains(pilot, "Receipt 001")
+            await pilot.press("r")
+            await _screen_contains(pilot, "Receipt 002")
+            rows = str(app.screen.query_one("#receipt-rows", Label).render()).splitlines()
+            assert [row.split(" · ")[0] for row in rows] == ["Receipt 002", "Receipt 001"]
+            assert all("private diagnostic" not in str(label.render()) for label in app.screen.query("Label"))
+    assert reads == [("GET", "20")] * 4

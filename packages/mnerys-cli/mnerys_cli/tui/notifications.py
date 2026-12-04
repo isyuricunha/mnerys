@@ -15,10 +15,12 @@ class NotificationHistoryScreen(ModalScreen[None]):
     BINDINGS = [
         Binding("escape", "close", "Close", priority=True, show=False),
         Binding("m", "load_more", "Load older receipts", show=False),
+        Binding("r", "refresh_receipts", "Refresh receipts", show=False),
     ]
     _STEP = 20
     _MAX_LIMIT = 100
     _WORKER_GROUP = "notification-history"
+    _KEYS = "Read-only · ↑↓ scroll · R refresh · Esc close"
 
     DEFAULT_CSS = """
     NotificationHistoryScreen { align: center middle; }
@@ -49,7 +51,7 @@ class NotificationHistoryScreen(ModalScreen[None]):
             yield Label("Loading saved notifications…", markup=False, id="receipt-notice")
             with VerticalScroll(id="receipt-list", can_focus=True):
                 yield Label("", markup=False, id="receipt-rows")
-            yield Label("Read-only · ↑↓ scroll · Esc close", markup=False, id="receipt-keys")
+            yield Label(self._KEYS, markup=False, id="receipt-keys")
 
     def on_mount(self) -> None:
         self.query_one("#receipt-list", VerticalScroll).focus()
@@ -64,12 +66,15 @@ class NotificationHistoryScreen(ModalScreen[None]):
         if self._has_more and self._limit < self._MAX_LIMIT:
             self._request_history(min(self._limit + self._STEP, self._MAX_LIMIT))
 
+    def action_refresh_receipts(self) -> None:
+        self._request_history(self._limit)
+
     def _request_history(self, limit: int) -> None:
         if self._loading or self._leaving:
             return
         self._loading = True
-        if self._shown:
-            self.query_one("#receipt-notice", Label).update("Loading older receipts…")
+        loading = "Loading older receipts…" if limit > self._limit else "Loading saved notifications…"
+        self.query_one("#receipt-notice", Label).update(loading)
         self.run_worker(self._load_history(limit), group=self._WORKER_GROUP)
 
     async def _load_history(self, limit: int) -> None:
@@ -88,13 +93,17 @@ class NotificationHistoryScreen(ModalScreen[None]):
         except MnerysCliError:
             if not self._leaving and self.is_mounted:
                 notice = self.query_one("#receipt-notice", Label)
-                if self._shown:
+                if limit > self._limit:
                     notice.update(
                         f"Showing {self._shown} saved receipts. Could not load older receipts; "
                         "press M to retry."
                     )
+                elif self._shown:
+                    notice.update(
+                        f"Showing {self._shown} saved receipts. Could not refresh receipts; press R to retry."
+                    )
                 else:
-                    notice.update("Could not read saved notifications.")
+                    notice.update("Could not read saved notifications. Press R to retry.")
             return
         finally:
             self._loading = False
@@ -114,7 +123,7 @@ class NotificationHistoryScreen(ModalScreen[None]):
             for row in rows
         ))
         status = f"Showing {self._shown} saved receipts." if rows else "No saved notification receipts."
-        keys = "Read-only · ↑↓ scroll · Esc close"
+        keys = self._KEYS
         if has_more and limit < self._MAX_LIMIT:
             status += " Older receipts are not shown."
             keys += " · M load older"
