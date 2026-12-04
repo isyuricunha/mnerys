@@ -254,7 +254,7 @@ try {
   assert.equal(notice.task_id, taskId);
   assert.equal(notice.task_name, name);
   assert.equal(notice.body, body);
-  const toast = mine.page.locator('#toast.show').filter({hasText: name + ': ' + body});
+  const toast = mine.page.locator('#toast.show .toast-message').filter({hasText: name + ': ' + body});
   await toast.waitFor();
   assert.equal(await toast.textContent(), name + ': ' + body);
   const repoll = mine.page.waitForResponse(noticePoll);
