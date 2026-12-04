@@ -72,7 +72,7 @@ def turn_view(request: Request, turn_id: str) -> HTMLResponse:
 </head><body><main data-turn-id="{turn_id}" data-status-url="{watch_url}"{" data-awaiting-review" if awaiting_review else ""}>
 <a href="{home}">Back to Mnerys</a>
 <h1>Saved turn</h1>
-<p><strong id="saved-turn-status" aria-live="polite">{status}</strong> · <span>Read only</span></p>
+<p><strong id="saved-turn-status" tabindex="-1" aria-live="polite">{status}</strong> · <span>Read only</span></p>
 <p id="saved-turn-effects" class="hint" role="status"{" hidden" if not interrupted else ""}>
 Effects could not be confirmed. Verify what happened before trying again.</p>
 <p class="turn-id"><span>Turn ID:</span> <code>{turn_id}</code></p>

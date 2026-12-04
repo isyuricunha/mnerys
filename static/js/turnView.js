@@ -31,6 +31,8 @@
   }
 
   function stop(message) {
+    // A now-disabled watch control would drop keyboard focus to the page.
+    const returnFocus = terminal && document.activeElement === button;
     active = false;
     generation++;
     clearTimeout(timer);
@@ -38,6 +40,7 @@
     button.textContent = idleLabel();
     button.disabled = terminal;
     detail.textContent = message;
+    if (returnFocus) status.focus();
   }
 
   async function check(epoch) {

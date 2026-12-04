@@ -29,7 +29,8 @@ a {
   text-underline-offset: .2em;
 }
 
-a:focus-visible {
+a:focus-visible,
+#saved-turn-status:focus-visible {
   outline: .15rem solid currentColor;
   outline-offset: .2rem;
 }

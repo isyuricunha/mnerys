@@ -72,7 +72,7 @@ for (const [finalState, finalLabel] of [['approval_decided', 'Review recorded'],
       headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
     });
     try {
-      const context = await browser.newContext({viewport: {width: 340, height: 680}});
+      const context = await browser.newContext({viewport: {width: 320, height: 680}});
       await context.addCookies([{name:'odysseus_session', value:'owner-cookie', url:base}]);
       const created = await context.request.post(base + '/api/v1/turns', {
         headers: {Authorization:'Bearer test-token'},
@@ -84,10 +84,13 @@ for (const [finalState, finalLabel] of [['approval_decided', 'Review recorded'],
       const requests = [];
       let savedStatus = 'awaiting_approval';
       let unavailable = false;
-      await page.route(base + '/api/**', route => {
+      let releaseFinal;
+      const holdFinal = new Promise(resolve => { releaseFinal = resolve; });
+      await page.route(base + '/api/**', async route => {
         const request = route.request();
         requests.push([request.method(), new URL(request.url()).pathname]);
         if (unavailable) return route.fulfill({status:503});
+        if (savedStatus === finalState) await holdFinal;
         return route.fulfill({json: {
           turn_id: turnId, status: savedStatus, text: null, preview: '', next_after_text: 0,
         }});
@@ -108,8 +111,19 @@ for (const [finalState, finalLabel] of [['approval_decided', 'Review recorded'],
       await refresh.waitFor();
       unavailable = false;
       savedStatus = finalState;
-      await refresh.click();
+      await refresh.focus();
+      await page.keyboard.press('Enter');
+      if (finalState === 'approval_decided') {
+        await page.keyboard.press('Shift+Tab');
+        assert.equal(await page.getByRole('link', {name:'Approval history'}).evaluate(
+          node => document.activeElement === node), true);
+      }
+      releaseFinal();
       await page.getByText(finalLabel, {exact:true}).waitFor();
+      const expectedFocus = finalState === 'approval_decided'
+        ? page.getByRole('link', {name:'Approval history'})
+        : page.locator('#saved-turn-status');
+      assert.equal(await expectedFocus.evaluate(node => document.activeElement === node), true);
       assert.equal(await page.getByRole('button', {name:'Finished watching'}).isEnabled(), false);
       assert.deepEqual(requests, Array.from({length:4}, () => [
         'GET', '/api/v1/turns/' + turnId + '/saved-view',
