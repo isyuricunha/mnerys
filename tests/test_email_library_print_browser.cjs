@@ -176,7 +176,7 @@ async function run() {
     let filePath = path.join(ROOT, url.pathname);
     if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
       const ext = path.extname(filePath);
-      const mime = ext === '.js' ? 'application/javascript' : ext === '.html' ? 'text/html' : ext === '.css' ? 'text/css' : 'text/plain';
+      const mime = ['.js', '.mjs'].includes(ext) ? 'application/javascript' : ext === '.html' ? 'text/html' : ext === '.css' ? 'text/css' : 'text/plain';
       res.writeHead(200, { 'Content-Type': mime });
       res.end(fs.readFileSync(filePath));
       return;

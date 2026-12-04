@@ -118,8 +118,26 @@ def control_app(tmp_path, monkeypatch):
 async def test_real_local_tool_dispatch_reaches_real_model_route(control_app, tool, args):
     app, spawned, work = control_app
     authority = RequestAuthority('request', 'alice', 'thread', str(work), (OperationGrant(tool),))
-    _, result = await tool_execution.execute_tool_block(ToolBlock(tool, json.dumps(args)), owner='alice',
-        session_id='thread', workspace=str(work), request_authority=authority, security_context=ToolRunSecurityContext())
+    from src.tool_approvals import ToolApprovalStore
+    from src.tool_capabilities import capabilities_for_action
+
+    command = json.dumps(args)
+    context = ToolRunSecurityContext()
+    kwargs = dict(owner='alice', session_id='thread', workspace=str(work),
+                  request_authority=authority, security_context=context)
+    _, denied = await tool_execution.execute_tool_block(ToolBlock(tool, command), **kwargs)
+    assert denied['blocked'] and 'requires approval' in denied['error']
+    assert not spawned
+
+    store = ToolApprovalStore()
+    pending = store.create(owner='alice', session_id='thread', origin_run_id=context.run_id,
+                           tool_name=tool, content=command, workspace=str(work),
+                           capabilities=capabilities_for_action(tool, command),
+                           external_untrusted_context_seen=False, request_authority=authority)
+    approval = store.consume(pending.approval_id, decision='approve', owner='alice', session_id='thread')
+    _, result = await tool_execution.execute_tool_block(
+        ToolBlock(tool, command), exact_approval=approval, **kwargs,
+    )
     assert result['exit_code'] == 0, result
     assert result['session_id'].startswith('cookbook-' if tool == 'download_model' else 'serve-')
     assert len(spawned) == 1 and 'tmux new-session' in spawned[0]

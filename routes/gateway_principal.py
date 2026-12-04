@@ -15,6 +15,16 @@ from src.auth_helpers import (
 from src.gateway_admission import Principal
 
 
+def _account_epoch(request: Request, owner: str | None) -> float | None:
+    if not owner:
+        return None
+    from src.gateway_reminders import active_account_epoch
+
+    app = getattr(request, "scope", {}).get("app")
+    auth = getattr(getattr(app, "state", None), "auth_manager", None)
+    return active_account_epoch(getattr(auth, "users", None), owner)
+
+
 def principal_for_chat_request(request: Request) -> Principal:
     """Project the existing validated browser/bearer identity into the Core.
 
@@ -27,11 +37,12 @@ def principal_for_chat_request(request: Request) -> Principal:
             owner_id=validated_owner,
             credential_kind="bearer",
             scopes=frozenset(getattr(request.state, "api_token_scopes", ()) or ()),
+            account_epoch=_account_epoch(request, validated_owner),
         )
 
     owner = effective_user(request)
     if owner:
-        return Principal(owner_id=owner, credential_kind="browser")
+        return Principal(owner_id=owner, credential_kind="browser", account_epoch=_account_epoch(request, owner))
     if _auth_disabled():
         return Principal(owner_id=None, credential_kind="single_user")
     return Principal(owner_id=None, credential_kind="browser")

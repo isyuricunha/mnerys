@@ -1442,3 +1442,21 @@ body.right-dock-active:not(.email-doc-split-active) .doc-editor-pane {
   box-shadow: -4px 0 14px rgba(0, 0, 0, 0.18);
   border-radius: 0;
 }
+
+/* Import preview is independent of the Settings overlay's z-index. */
+#adm-importReview {
+  width: min(30rem, calc(100vw - 1.5rem));
+  max-height: 85dvh;
+  box-sizing: border-box;
+  overflow: auto;
+  padding: 1rem;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+}
+#adm-importReview::backdrop { background: rgb(0 0 0 / 0.55); }
+#adm-importReview p { margin-block: 0.5rem; }
+#adm-importReview ul { margin-block: 0.75rem; padding-inline-start: 1.5rem; }
+#adm-importReview form { display: flex; justify-content: end; flex-wrap: wrap; gap: 0.5rem; }
+#adm-importReview button { min-height: 2.5rem; }

@@ -5,6 +5,14 @@ on:
     branches: [main]
     paths:
       - "core/database.py"
+      - "src/database_schema.py"
+      - "src/gateway_reminders.py"
+      - "src/gateway_turn_records.py"
+      - "scripts/ci_postgres17.sh"
+      - "scripts/odysseus-backup"
+      - "tests/test_mnerys_pg17_restore_drill.py"
+      - "tests/test_mnerys_pg17_native_recovery.py"
+      - "tests/test_mnerys_sqlite_pg17_transition.py"
       - "scripts/migrate_sqlite_to_postgres.py"
       - "tests/test_postgresql_support.py"
       - "tests/test_sqlite_postgres_migration.py"
@@ -12,6 +20,14 @@ on:
   pull_request:
     paths:
       - "core/database.py"
+      - "src/database_schema.py"
+      - "src/gateway_reminders.py"
+      - "src/gateway_turn_records.py"
+      - "scripts/ci_postgres17.sh"
+      - "scripts/odysseus-backup"
+      - "tests/test_mnerys_pg17_restore_drill.py"
+      - "tests/test_mnerys_pg17_native_recovery.py"
+      - "tests/test_mnerys_sqlite_pg17_transition.py"
       - "scripts/migrate_sqlite_to_postgres.py"
       - "tests/test_postgresql_support.py"
       - "tests/test_sqlite_postgres_migration.py"

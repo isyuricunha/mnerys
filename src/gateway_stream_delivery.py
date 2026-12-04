@@ -2,7 +2,8 @@
 
 Only server-issued admission authorizes a turn. Client runtime hints select
 disconnect behavior but cannot grant session access, tool authority or change
-ownership. The raw SSE buffer stays process-local; durable Web audit is metadata only.
+ownership. The raw SSE buffer stays process-local. The durable audit can reference the
+exact saved reply, but stores no raw stream or copy of the conversation.
 """
 from dataclasses import dataclass
 from typing import Any, AsyncGenerator, AsyncIterator, Optional
@@ -18,6 +19,7 @@ class TurnDelivery:
     events: AsyncIterator[str]
     detached: bool
     run_id: Optional[str] = None
+    has_saved_view: bool = False
 
 
 def should_detach_stream(
@@ -70,7 +72,8 @@ def open_admitted_stream(
         records = client_runtime_context.get("_web_records")
         incarnation_id = incarnation_id or client_runtime_context.get("_incarnation_id", "")
 
-    if records is not None and admission.principal.owner_id and incarnation_id:
+    has_saved_view = bool(records is not None and admission.principal.owner_id and incarnation_id)
+    if has_saved_view:
         from src.gateway_web_recovery import WebRunJournal
         journal = WebRunJournal(records, owner=admission.principal.owner_id,
                                 session_id=session_id, incarnation_id=incarnation_id)
@@ -78,4 +81,4 @@ def open_admitted_stream(
                                    run_id=journal.turn_id, on_drained=journal.drained)
     else:
         run = turns.start_detached(session_id, stream)
-    return TurnDelivery(events=run.events, detached=True, run_id=run.run_id)
+    return TurnDelivery(events=run.events, detached=True, run_id=run.run_id, has_saved_view=has_saved_view)

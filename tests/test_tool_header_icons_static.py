@@ -40,7 +40,7 @@ def test_tool_icon_stays_before_label_when_stream_finishes_and_after_reload():
     chat = (ROOT / "static/js/chat.js").read_text(encoding="utf-8")
     renderer = (ROOT / "static/js/chatRenderer.js").read_text(encoding="utf-8")
 
-    live_done = chat[chat.index('currentToolBubble.innerHTML = `<div class="agent-thread-dot"'):][:700]
+    live_done = chat[chat.index('outputToolBubble.innerHTML = `<div class="agent-thread-dot"'):][:700]
     saved_done = renderer[renderer.index('node.innerHTML = `<div class="agent-thread-dot"', renderer.index("const evToolIcon")):][:700]
     assert live_done.index("${toolIcon2}") < live_done.index('class="agent-thread-tool"')
     assert saved_done.index("${evToolIcon}") < saved_done.index('class="agent-thread-tool"')

@@ -135,6 +135,7 @@ def test_status(user, name, *, deps: AuditDependencies):
         "log": job.get("log", []),
         "verdict": job.get("verdict"),
         "approval": job.get("approval"),
+        **{flag: True for flag in ("verdict_stale", "audit_record_error") if job.get(flag)},
     }
 
 

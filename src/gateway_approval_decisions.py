@@ -8,6 +8,7 @@ durable approval persistence or a remote approval API.
 
 import logging
 from dataclasses import dataclass
+import time
 from typing import Any
 from src.agent_core_events import CoreApprovalEvent
 from src.gateway_admission import AdmittedSession, AdmissionDenied, require_admitted_session
@@ -52,6 +53,7 @@ def consume_admitted_tool_approval(
     store: ToolApprovalStore,
     records: Any = None,
     session: Any = None,
+    telegram_decision: Any = None,
 ) -> ToolApprovalDecision:
     """Validate and consume an existing sealed action for one admitted session.
 
@@ -67,6 +69,7 @@ def consume_admitted_tool_approval(
     pending, normalized_decision = inspect_admitted_tool_approval(
         admission, approval_id, decision, plan_mode=plan_mode,
         internal_tool_request=internal_tool_request, store=store,
+        session=session, telegram_decision=telegram_decision,
     )
     session_id = require_admitted_session(admission)
     owner = admission.principal.owner_id
@@ -175,6 +178,34 @@ def consume_admitted_tool_approval(
     return ToolApprovalDecision(normalized_decision, pending, exact, saved_rule)
 
 
+def _require_telegram_approval_boundary(
+    admission: AdmittedSession, session: Any, approval_id: Any, decision: Any, proof: Any,
+) -> None:
+    from src.telegram_approval_cards import require_exact_telegram_decision
+
+    require_exact_telegram_decision(proof)
+    if (
+        admission.principal.credential_kind != "telegram"
+        or proof.owner != admission.principal.owner_id or proof.session_id != admission.session_id
+        or getattr(session, "id", None) != proof.session_id or getattr(session, "owner", None) != proof.owner
+        or getattr(session, "incarnation_id", None) != proof.incarnation_id
+        or proof.approval_id != approval_id or proof.choice != decision or decision not in {"allow_once", "deny"}
+        or proof.expires_at <= time.time()
+    ):
+        raise AdmissionDenied(403, "Telegram approval is not valid for this exact current action")
+
+
+def require_telegram_approval_authority(
+    admission: AdmittedSession, session: Any, pending: PendingToolApproval, decision: str, proof: Any,
+) -> None:
+    _require_telegram_approval_boundary(admission, session, pending.approval_id, decision, proof)
+    if (
+        pending.origin_profile != "notes_v1" or pending.tool_name != "manage_notes"
+        or pending.digest != proof.digest or pending.origin_run_id != proof.origin_turn_id
+    ):
+        raise AdmissionDenied(409, "This is not the original reviewed Notes action")
+
+
 def inspect_admitted_tool_approval(
     admission: AdmittedSession,
     approval_id: Any,
@@ -183,6 +214,8 @@ def inspect_admitted_tool_approval(
     plan_mode: bool,
     internal_tool_request: bool,
     store: ToolApprovalStore,
+    session: Any = None,
+    telegram_decision: Any = None,
 ) -> tuple[PendingToolApproval, str]:
     """Validate a pending decision without consuming it or issuing a grant.
 
@@ -192,8 +225,10 @@ def inspect_admitted_tool_approval(
     session_id = require_admitted_session(admission)
     if type(plan_mode) is not bool or type(internal_tool_request) is not bool:
         raise AdmissionDenied(403, "Invalid server tool approval context")
-    if admission.principal.delegated or internal_tool_request:
+    if internal_tool_request or (admission.principal.delegated and telegram_decision is None):
         raise AdmissionDenied(403, "Tool approvals require an interactive user request")
+    if telegram_decision is not None:
+        _require_telegram_approval_boundary(admission, session, approval_id, decision, telegram_decision)
 
     owner = admission.principal.owner_id
     pending = store.peek(approval_id)
@@ -206,6 +241,9 @@ def inspect_admitted_tool_approval(
         raise AdmissionDenied(
             409, "This tool approval is invalid, expired, or belongs to another thread."
         )
+
+    if telegram_decision is not None:
+        require_telegram_approval_authority(admission, session, pending, decision, telegram_decision)
 
     normalized_decision = str(decision or "").strip().lower()
     if normalized_decision not in VALID_APPROVAL_DECISIONS:

@@ -372,17 +372,37 @@ def consistent_backup(data: Path, backups: Path, revision: str) -> Path:
     return destination
 
 
+class _NoProbeRedirect(request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _probe_json(status: int, body: bytes) -> dict:
+    if status != 200:
+        return {}
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
 def checks(base: str, revision: str) -> None:
-    import urllib.parse
+    # Read this private application directly, without an ambient proxy or
+    # redirects. Require cache revalidation for every post-promotion probe.
+    opener = request.build_opener(request.ProxyHandler({}), _NoProbeRedirect())
+
     def fetch(path: str) -> tuple[int, bytes]:
+        probe = request.Request(base + path, headers={"Cache-Control": "no-cache"})
         try:
-            with request.urlopen(base + path, timeout=3) as response:
+            with opener.open(probe, timeout=3) as response:
                 return response.status, response.read(150_000)
         except error.HTTPError as exc:
-            return exc.code, exc.read(2048)
+            with exc:
+                return exc.code, exc.read(2048)
 
     status, body = fetch("/api/health")
-    if status != 200 or json.loads(body).get("status") != "healthy":
+    if _probe_json(status, body).get("status") != "healthy":
         raise DeployError("Application liveness failed")
     status, body = fetch("/login")
     if status != 200 or b"Mnerys" not in body:
@@ -391,7 +411,12 @@ def checks(base: str, revision: str) -> None:
     if status not in (401, 403):
         raise DeployError("Readiness authentication guard failed")
     status, body = fetch("/api/version")
-    if status != 200 or revision not in body.decode("utf-8", errors="replace"):
+    source = _probe_json(status, body).get("source_commit")
+    if not isinstance(source, str) or re.fullmatch(r"(?:[a-f0-9]{12}|[a-f0-9]{40}|[a-f0-9]{64})", source) is None:
+        raise DeployError("Live application is not the expected release")
+    # The current promotion passes a full Git ID; rollback may have only
+    # the 12-character previous release directory name.
+    if source != revision and not (len(revision) == 12 and source.startswith(revision)):
         raise DeployError("Live application is not the expected release")
 
 

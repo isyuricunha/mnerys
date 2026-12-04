@@ -32,6 +32,15 @@ def safe_markup(value: object) -> str:
     return escape(strip_control(value))
 
 
+def connection_profile_label(profile: object) -> str:
+    """Display the local profile selection, never an inferred account or persona."""
+    if profile is None:
+        return "unnamed"
+    if isinstance(profile, str) and profile.isprintable():
+        return f"named profile {profile}"
+    return "profile name unavailable"
+
+
 class UserMessage(Static):
     """One user message, rendered literally."""
 
@@ -66,15 +75,19 @@ class ApprovalBar(Static):
         super().__init__(markup=True, **kwargs)
         self.approval_id = approval_id
         self.add_class("approval")
-        # The pending card owns the decision keys: it must be able to
-        # receive focus while the text composer keeps typing otherwise.
-        self.can_focus = True
-        self.update(
-            f"[b]Approval required[/b]  {'  '.join(safe_markup(part) for part in line_parts)}\n"
-            "[class='help-line']a approve · d deny (decision recorded server-side)[/]",
+        self.can_focus = False
+        self.update(f"[b]Approval required[/b]  {'  '.join(safe_markup(part) for part in line_parts)}")
+
+    def set_pending(self, question: str, *, can_decide: bool) -> None:
+        self.can_focus = can_decide
+        hint = (
+            "a approve · d deny (decision recorded server-side)"
+            if can_decide else "Review in Web as the signed-in owner."
         )
+        self.update(f"[b]Approval required[/b]  {safe_markup(question)}\n[class='help-line']{hint}[/]")
 
     def set_outcome(self, outcome: str) -> None:
+        self.can_focus = False
         self.update(f"[b]Approval {safe_markup(outcome)}[/]")
 
 

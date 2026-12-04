@@ -95,9 +95,11 @@ async def test_attachment_failure_after_execution_does_not_claim_no_execution(wo
     def failure(*args):
         raise OSError("attachment publication failed")
     monkeypatch.setattr(resources, "attach_containment_processes", failure)
-    # M5.3 increment 3: a file-writing REDIRECTION is risk-gated; the test's
-    # real-execution evidence uses a low-risk pipeline writer instead.
-    _, result = await dispatch(authority(workspace), "bash", "echo occurred | tee effect")
+    # The pipeline mutates a file, so admit that concrete operation with a
+    # one-shot approval before testing the post-execution linkage failure.
+    admitted = authority(workspace)
+    command = "echo occurred | tee effect"
+    _, result = await dispatch(admitted, "bash", command, approval_for(admitted, "bash", command))
     assert (workspace / "effect").read_text().strip() == "occurred"
     assert result["exit_code"] == 1 and result["failure_kind"] == "resource_linkage_unavailable"
     assert result["containment"]["executed"] is True and result["teardown"]["dead"] is True

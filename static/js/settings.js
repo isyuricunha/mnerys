@@ -8,6 +8,7 @@ import { postSettings as _postSettings } from './settings/api.js';
 import { initTtsSettings, initSttSettings } from './settings/speech.js';
 import { initDocumentWritingStyle } from './settings/writingStyle.js';
 import { initImageSettings } from './settings/imageModels.js';
+import { bindProviderHealth } from './settings/providerHealth.js';
 import { initAgentSettings } from './settings/agent.js';
 import { getSettingsRegistryIssues } from './settings/registry.js';
 import { bindSettingsSearch } from './settings/search.js';
@@ -29,6 +30,8 @@ import { invalidateSettings } from './appConfig.js';
 import { SEARCH_PROVIDER_LOGOS as _SEARCH_PROVIDER_LOGOS } from './searchProviderIcons.js';
 
 let initialized = false;
+let refreshAccountReasoning = null;
+let resetProviderHealth = null;
 let modalEl = null;
 let _authPolicy = { password_min_length: 8 };
 
@@ -61,6 +64,7 @@ const _shell = createSettingsShell({
   ensureInitialized: () => { if (!initialized) initAll(); },
   syncAppearanceCheckboxes: () => syncAppearanceCheckboxes(),
   refreshAiModelEndpoints: () => refreshAiModelEndpoints(),
+  refreshAccountReasoning: () => refreshAccountReasoning?.(),
   isAdmin: () => !!window._isAdmin,
   getAdminModule: () => window.adminModule,
 });
@@ -375,7 +379,93 @@ async function initDefaultChat() {
   var effortHelp = el('set-defaultReasoningEffortHelp');
   var msg = el('set-defaultChatMsg');
   var _endpoints = [];
-  var _levelsByEndpoint = {};
+  const levels = ['auto', 'off', 'low', 'medium', 'high', 'max'];
+  const help = 'Account-wide for Chat, Utility and Research on Web, CLI and TUI. '
+    + 'The Gateway maps or omits unsupported provider effort values.';
+  let reasoningRead = null;
+  let reasoningSaving = false;
+  let reasoningEpoch = 0;
+  let defaultSaving = false;
+  let defaultNotice = null;
+  let storedDefault = null;
+
+  // Unknown/ambiguous results must not be presented as "Auto" or as saved.
+  function showReasoningPreference(effort, notice = '') {
+    if (!effortSel) return;
+    const label = levels.includes(effort) ? '' : (notice || 'Preference unavailable');
+    effortSel.replaceChildren();
+    if (label) {
+      const option = new Option(label, '');
+      effortSel.appendChild(option);
+    } else {
+      for (const level of levels) {
+        effortSel.appendChild(new Option(level[0].toUpperCase() + level.slice(1), level));
+      }
+    }
+    effortSel.value = label ? '' : effort;
+    effortSel.disabled = Boolean(label);
+    effortSel.setAttribute('aria-busy', String(notice === 'Loading…' || notice === 'Saving…'));
+    if (effortRow) effortRow.style.display = '';
+    if (effortHelp) {
+      effortHelp.style.display = '';
+      effortHelp.textContent = label ? label + '. ' + help : help;
+    }
+  }
+
+  function notifyReasoningPreference(effort) {
+    window.dispatchEvent(new CustomEvent('mnerys:reasoning-changed', { detail: { effort } }));
+  }
+
+  if (effortSel) {
+    window.addEventListener('mnerys:reasoning-changed', event => {
+      const effort = event?.detail?.effort;
+      if (!levels.includes(effort)) return;
+      reasoningEpoch++;
+      if (!reasoningSaving) showReasoningPreference(effort);
+    });
+    refreshAccountReasoning = function () {
+      if (reasoningSaving) return;
+      if (reasoningRead) return reasoningRead;
+      const epoch = reasoningEpoch;
+      showReasoningPreference(null, 'Loading…');
+      reasoningRead = (async () => {
+        const response = await fetch('/api/v1/reasoning', { credentials: 'same-origin', cache: 'no-store' });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const {effort} = await response.json();
+        if (!levels.includes(effort)) throw new Error('Unexpected Gateway reasoning preference');
+        if (epoch === reasoningEpoch) notifyReasoningPreference(effort);
+      })().catch(error => {
+        if (epoch === reasoningEpoch) showReasoningPreference(null);
+        console.warn('Failed to load shared reasoning setting', error);
+      }).finally(() => { reasoningRead = null; });
+      return reasoningRead;
+    };
+    refreshAccountReasoning();
+
+    effortSel.addEventListener('change', async () => {
+      const selected = effortSel.value;
+      if (reasoningRead || reasoningSaving || !levels.includes(selected)) return;
+      reasoningSaving = true;
+      showReasoningPreference(null, 'Saving…');
+      let confirmed = null;
+      try {
+        const response = await fetch('/api/v1/reasoning', {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin', body: JSON.stringify({ effort: selected }),
+        });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const {effort} = await response.json();
+        if (effort !== selected) throw new Error('Gateway did not confirm the selected preference');
+        confirmed = effort;
+      } catch (error) {
+        uiModule.showError('Unable to confirm global reasoning: ' + (error.message || error));
+      } finally {
+        reasoningSaving = false;
+        if (confirmed) notifyReasoningPreference(confirmed);
+        else showReasoningPreference(null);
+      }
+    });
+  }
 
   // Fill any <select> with the models for a given endpoint id.
   function fillModels(selectEl, epId, selected) {
@@ -385,91 +475,104 @@ async function initDefaultChat() {
 
   try {
     _endpoints = await _fetchModelEndpoints();
-    _fillEndpointSelect(epSel, _endpoints, epSel.value, false);
   } catch (e) { console.warn('Failed to load endpoints for default chat', e); }
 
-  // This is one account setting, not a separate selector per model/endpoint.
-  function refreshEffort(selected) {
-    if (!effortSel) return;
-    const levels = ['auto', 'off', 'low', 'medium', 'high', 'max'];
-    effortSel.replaceChildren();
-    levels.forEach(function(level) {
-      const option = document.createElement('option');
-      option.value = level;
-      option.textContent = level.charAt(0).toUpperCase() + level.slice(1);
-      effortSel.appendChild(option);
-    });
-    const wanted = String(selected || 'auto').toLowerCase();
-    effortSel.value = levels.includes(wanted) ? wanted : 'auto';
-    if (effortRow) effortRow.style.display = '';
-    if (effortHelp) {
-      effortHelp.style.display = '';
-      effortHelp.textContent =
-        'Account-wide for Chat, Utility and Research on Web, CLI and TUI. '
-        + 'The Gateway maps or omits unsupported provider effort values.';
-    }
-  }
-
   function refreshModels(selectedModel) { fillModels(modelSel, epSel.value, selectedModel); }
-  function refreshEndpointOptions(selectedEndpoint, selectedModel) {
-    _fillEndpointSelect(epSel, _endpoints, selectedEndpoint !== undefined ? selectedEndpoint : epSel.value, false);
-    refreshModels(selectedModel !== undefined ? selectedModel : modelSel.value);
-    refreshEffort(effortSel?.value || '');
+
+  async function readStoredDefault() {
+    const response = await fetch('/api/auth/settings', {credentials: 'same-origin', cache: 'no-store'});
+    if (!response.ok) throw new Error('Stored settings unavailable');
+    const {default_endpoint_id: endpoint, default_model: model} = await response.json();
+    if (typeof endpoint !== 'string' || typeof model !== 'string') throw new Error('Invalid stored default');
+    return {endpoint, model};
+  }
+
+  function drawStoredDefault() {
+    const visible = showDefaultPair(storedDefault?.endpoint || '', storedDefault?.model || '');
+    msg.style.color = 'var(--fg)';
+    msg.textContent = !storedDefault ? 'Stored default unavailable.'
+      : visible ? (storedDefault.endpoint || storedDefault.model ? '' : 'No default selected.')
+        : 'The stored default is not in the current catalog.';
   }
 
   try {
-    var res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-    var settings = await res.json();
-    if (settings.default_endpoint_id
-        && _endpoints.some(function(ep) { return ep.id === settings.default_endpoint_id && ep.is_enabled; })) {
-      epSel.value = settings.default_endpoint_id;
-    }
-    refreshModels(settings.default_model || '');
+    storedDefault = await readStoredDefault();
   } catch (e) { console.warn('Failed to load default chat settings', e); }
-  refreshEffort('auto');
-  try {
-    const res = await fetch('/api/v1/reasoning', { credentials: 'same-origin' });
-    if (res.ok) refreshEffort((await res.json()).effort || 'auto');
-  } catch (e) { console.warn('Failed to load shared reasoning setting', e); }
+  drawStoredDefault();
 
-  epSel.addEventListener('change', function() { refreshModels(''); saveDefault(); });
+  epSel.addEventListener('change', function() {
+    if (defaultSaving) return;
+    refreshModels('');
+    saveDefault();
+  });
   modelSel.addEventListener('change', saveDefault);
-  if (effortSel) effortSel.addEventListener('change', async function() {
-    const selected = effortSel.value;
-    try {
-      const res = await fetch('/api/v1/reasoning', {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin', body: JSON.stringify({ effort: selected }),
-      });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const result = await res.json();
-      refreshEffort(result.effort);
-      window.dispatchEvent(new CustomEvent('mnerys:reasoning-changed', {
-        detail: { effort: result.effort },
-      }));
-    } catch (error) {
-      uiModule.showError('Unable to save global reasoning: ' + (error.message || error));
-    }
-  });
-  window.addEventListener('mnerys:reasoning-changed', function(event) {
-    refreshEffort(event?.detail?.effort || 'auto');
-  });
+
+  function showDefaultPair(endpoint, model) {
+    _fillEndpointSelect(epSel, _endpoints, endpoint, false);
+    // The catalog may no longer contain the stored selection. Do not
+    // present the first available option as a confirmed stored value.
+    epSel.value = endpoint;
+    refreshModels(model);
+    modelSel.value = model;
+    _syncEndpointLogo(epSel);
+    _syncModelLogo(modelSel);
+    return epSel.value === endpoint && modelSel.value === model;
+  }
 
   async function saveDefault() {
+    if (defaultSaving) return;
+    const selected = {
+      default_endpoint_id: epSel.value,
+      default_model: modelSel.value,
+    };
+    const disabled = [epSel.disabled, modelSel.disabled];
+    const focused = document.activeElement;
+    defaultSaving = epSel.disabled = modelSel.disabled = true;
+    clearTimeout(defaultNotice);
+    msg.textContent = 'Saving…';
+    msg.style.color = 'var(--fg)';
     try {
-      var response = await _postSettings({
-        default_endpoint_id: epSel.value,
-        default_model: modelSel.value
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      msg.textContent = 'Saved'; msg.style.color = 'var(--fg)';
-      setTimeout(function() { msg.textContent = ''; }, 2000);
-    } catch (e) { msg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save'; msg.style.color = 'var(--red)'; }
+      const response = await _postSettings(selected);
+      const saved = await response.json();
+      if (saved?.default_endpoint_id !== selected.default_endpoint_id
+          || saved?.default_model !== selected.default_model) throw new Error('Default chat save not confirmed');
+      storedDefault = {endpoint: saved.default_endpoint_id, model: saved.default_model};
+      if (showDefaultPair(storedDefault.endpoint, storedDefault.model)) {
+        msg.textContent = 'Saved';
+        defaultNotice = setTimeout(() => { msg.textContent = ''; }, 2000);
+      } else {
+        msg.textContent = 'Saved, but the default is not in the current catalog.';
+      }
+    } catch (error) {
+      msg.style.color = 'var(--red)';
+      msg.textContent = error.status === 403 ? 'Admin access is required to change these settings.'
+        : 'Save not confirmed. Checking the stored default…';
+      try {
+        storedDefault = await readStoredDefault();
+        const visible = showDefaultPair(storedDefault.endpoint, storedDefault.model);
+        if (error.status !== 403) {
+          msg.textContent = visible
+            ? 'Save not confirmed. Showing the stored default.'
+            : 'Save not confirmed. The stored default is not in the current catalog.';
+        }
+      } catch {
+        storedDefault = null;
+        showDefaultPair('', '');
+        if (error.status !== 403) msg.textContent = 'Save not confirmed. Stored default unavailable.';
+      }
+    } finally {
+      defaultSaving = false;
+      [epSel.disabled, modelSel.disabled] = disabled;
+      if ((focused === epSel || focused === modelSel) && document.activeElement === document.body) focused.focus();
+    }
   }
 
   _registerAiEndpointRefresh(function(endpoints) {
     _endpoints = endpoints;
-    refreshEndpointOptions(epSel.value, modelSel.value);
+    if (!defaultSaving) {
+      clearTimeout(defaultNotice);
+      drawStoredDefault();
+    }
   });
 }
 
@@ -1546,7 +1649,7 @@ function _formatKeyCaps(combo) {
     else if (p === '/') label = '/';
     else if (p === 'space') label = 'Space';
     else label = p.charAt(0).toUpperCase() + p.slice(1);
-    return `<kbd>${label}</kbd>`;
+    return `<kbd>${esc(label)}</kbd>`;
   }).join('');
 }
 
@@ -1569,27 +1672,52 @@ function _comboFromEvent(e) {
 async function initShortcuts() {
   const listEl = el('shortcuts-list');
   const resetBtn = el('shortcuts-reset-btn');
-  if (!listEl) return;
+  const status = el('shortcuts-save-status');
+  if (!listEl || !status) return;
 
-  // Load saved keybinds
   let keybinds = { ...SHORTCUT_DEFAULTS };
-  try {
-    const res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-    const settings = await res.json();
-    if (settings.keybinds) keybinds = { ...keybinds, ...settings.keybinds };
+  let canEdit = false;
+  let saving = false;
+  let cancelRebind;
+
+  function shortcutSet(settings) {
+    const raw = settings?.keybinds;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)
+        || Object.values(raw).some(combo => typeof combo !== 'string')) {
+      throw new Error('Invalid stored shortcuts');
+    }
+    return raw;
+  }
+
+  async function readStoredShortcuts() {
+    const response = await fetch('/api/auth/settings', {credentials: 'same-origin', cache: 'no-store'});
+    if (!response.ok) throw new Error('Stored shortcuts unavailable');
+    return shortcutSet(await response.json());
+  }
+
+  function applyStoredShortcuts(raw) {
+    keybinds = {...SHORTCUT_DEFAULTS, ...raw};
     if (keybinds.toggle_sidebar === 'ctrl+b') {
       keybinds.toggle_sidebar = SHORTCUT_DEFAULTS.toggle_sidebar;
     }
-  } catch (e) {}
+    window._odysseusKeybinds = keybinds;
+    canEdit = true;
+  }
+
+  function updateControls() {
+    const disabled = !canEdit || saving;
+    if (resetBtn) resetBtn.disabled = disabled;
+    listEl.querySelectorAll('button').forEach(button => { button.disabled = disabled; });
+  }
 
   function _findConflicts() {
-    const comboMap = {};
+    const comboMap = new Map();
     for (const [action, combo] of Object.entries(keybinds)) {
-      if (!comboMap[combo]) comboMap[combo] = [];
-      comboMap[combo].push(action);
+      if (!comboMap.has(combo)) comboMap.set(combo, []);
+      comboMap.get(combo).push(action);
     }
     const conflicts = new Set();
-    for (const actions of Object.values(comboMap)) {
+    for (const actions of comboMap.values()) {
       if (actions.length > 1) actions.forEach(a => conflicts.add(a));
     }
     return conflicts;
@@ -1640,29 +1768,27 @@ async function initShortcuts() {
 
     listEl.querySelectorAll('.shortcut-action-btn.is-reset').forEach(btn => {
       btn.addEventListener('click', () => {
+        if (!btn.classList.contains('is-reset')) return;
         const action = btn.dataset.action;
-        keybinds[action] = SHORTCUT_DEFAULTS[action];
-        saveKeybinds();
-        render();
+        void saveKeybinds({...keybinds, [action]: SHORTCUT_DEFAULTS[action]}, 'Shortcut reset to default.');
       });
     });
+    updateControls();
   }
 
   function startRebind(btn) {
+    if (!canEdit || saving) return;
+    cancelRebind?.();
     const action = btn.dataset.action;
     const row = btn.closest('.shortcut-row');
     const actionBtn = row.querySelector('.shortcut-action-btn');
     const hintEl = row.querySelector('.shortcut-hint');
 
-    // Remove any other active rebind
-    listEl.querySelectorAll('.shortcut-key.listening').forEach(b => {
-      b.classList.remove('listening');
-      b.innerHTML = _formatKeyCaps(keybinds[b.dataset.action]);
-      const otherRow = b.closest('.shortcut-row');
-      const otherAction = otherRow.querySelector('.shortcut-action-btn');
-      if (otherAction && !otherAction.classList.contains('is-reset')) otherAction.style.visibility = 'hidden';
-    });
-
+    const priorKeyMarkup = btn.innerHTML;
+    const priorActionMarkup = actionBtn.innerHTML;
+    const priorActionClass = actionBtn.className;
+    const priorActionTitle = actionBtn.title;
+    const priorActionVisibility = actionBtn.style.visibility;
     btn.classList.add('listening');
     btn.textContent = 'Press keys...';
     // Show confirm button
@@ -1681,11 +1807,10 @@ async function initShortcuts() {
     // Wire confirm button
     const confirmHandler = () => {
       if (pendingCombo) {
-        keybinds[action] = pendingCombo;
-        saveKeybinds();
+        void saveKeybinds({...keybinds, [action]: pendingCombo}, 'Shortcut saved.');
+      } else {
+        cancel();
       }
-      cleanup();
-      render();
     };
     actionBtn.addEventListener('click', confirmHandler, { once: true });
 
@@ -1694,16 +1819,7 @@ async function initShortcuts() {
       e.stopPropagation();
 
       if (e.key === 'Escape') {
-        cleanup();
-        btn.innerHTML = _formatKeyCaps(keybinds[action]);
-        const isCustom = keybinds[action] !== SHORTCUT_DEFAULTS[action];
-        if (isCustom) {
-          actionBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>';
-          actionBtn.classList.add('is-reset');
-          actionBtn.title = 'Reset to default';
-        } else {
-          actionBtn.style.visibility = 'hidden';
-        }
+        cancel();
         return;
       }
 
@@ -1725,37 +1841,71 @@ async function initShortcuts() {
       if (hintEl) hintEl.textContent = '\u21B5 Enter to save';
     }
 
-    function cleanup() {
+    function cancel() {
+      cancelRebind = undefined;
       btn.classList.remove('listening');
+      btn.innerHTML = priorKeyMarkup;
+      actionBtn.innerHTML = priorActionMarkup;
+      actionBtn.className = priorActionClass;
+      actionBtn.title = priorActionTitle;
+      actionBtn.style.visibility = priorActionVisibility;
       if (hintEl) { hintEl.hidden = true; hintEl.textContent = ''; }
       document.removeEventListener('keydown', onKey, true);
       actionBtn.removeEventListener('click', confirmHandler);
     }
 
+    cancelRebind = cancel;
     document.addEventListener('keydown', onKey, true);
   }
 
-  async function saveKeybinds() {
+  async function saveKeybinds(requested, successMessage) {
+    if (!canEdit || saving) return;
+    cancelRebind?.();
+    saving = true;
+    updateControls();
+    status.textContent = 'Saving shortcuts…';
     try {
-      await _postSettings({ keybinds });
-      // Update global keybinds so they take effect immediately
-      window._odysseusKeybinds = keybinds;
-      if (uiModule && uiModule.showToast) uiModule.showToast('Shortcut saved');
-    } catch (e) {
-      console.error('Failed to save keybinds:', e);
-      if (uiModule && uiModule.showToast) uiModule.showToast('Failed to save shortcut');
+      const response = await _postSettings({keybinds: requested});
+      const saved = shortcutSet(await response.json());
+      if (Object.keys(requested).length !== Object.keys(saved).length
+          || Object.entries(requested).some(([action, value]) => !Object.hasOwn(saved, action) || saved[action] !== value)) {
+        throw new Error('Shortcut save not confirmed');
+      }
+      applyStoredShortcuts(saved);
+      status.textContent = successMessage;
+    } catch (error) {
+      const failure = error.status === 403
+        ? 'Admin access is required to change shortcuts.'
+        : 'Save not confirmed.';
+      try {
+        applyStoredShortcuts(await readStoredShortcuts());
+        status.textContent = failure + ' Showing stored shortcuts.';
+      } catch {
+        // A lost response doesn't establish whether the write applied. Don't
+        // send another complete binding set based on unverified state.
+        canEdit = false;
+        status.textContent = failure + ' Stored shortcuts unavailable. Reload before making more changes.';
+      }
+    } finally {
+      saving = false;
+      render();
     }
   }
 
   if (resetBtn) {
-    resetBtn.addEventListener('click', async () => {
-      keybinds = { ...SHORTCUT_DEFAULTS };
-      render();
-      await saveKeybinds();
-      if (uiModule && uiModule.showToast) uiModule.showToast('Shortcuts reset to defaults');
+    resetBtn.addEventListener('click', () => {
+      void saveKeybinds({...SHORTCUT_DEFAULTS}, 'Shortcuts reset to defaults.');
     });
   }
 
+  updateControls();
+  status.textContent = 'Loading shortcuts…';
+  try {
+    applyStoredShortcuts(await readStoredShortcuts());
+    status.textContent = '';
+  } catch {
+    status.textContent = 'Stored shortcuts unavailable. Reload before making changes.';
+  }
   render();
 }
 
@@ -1925,6 +2075,7 @@ function initAccount() {
     logoutBtn.addEventListener('mouseenter', () => { logoutBtn.style.opacity = '1'; logoutBtn.style.borderColor = 'var(--red)'; logoutBtn.style.color = 'var(--red)'; });
     logoutBtn.addEventListener('mouseleave', () => { logoutBtn.style.opacity = ''; logoutBtn.style.borderColor = ''; logoutBtn.style.color = ''; });
     logoutBtn.addEventListener('click', async () => {
+      resetProviderHealth?.();
       try { await fetch('/api/auth/logout', { method: 'POST' }); } catch (_) {}
       // SECURITY: wipe all client-side state on logout so the next user that
       // signs in on this browser doesn't inherit the previous account's
@@ -1950,6 +2101,7 @@ function initAccount() {
 
 function initAll() {
   modalEl = el('settings-modal');
+  resetProviderHealth = bindProviderHealth(modalEl);
 
   bindSettingsNavigation(modalEl, {
     openAdminTab: _shell.openAdminTab,
@@ -2499,7 +2651,7 @@ async function initEmailAccountsSettings() {
     tasksBtn.dataset.bound = '1';
     tasksBtn.addEventListener('click', async () => {
       try {
-        const mod = await import('./tasks.js?v=20260914taskmodel1');
+        const mod = await import('./tasks.js?v=20261204noticepoll1');
         const openTasks = mod.openTasks || (mod.default && mod.default.openTasks);
         if (typeof openTasks === 'function') openTasks(null, { filter: 'Email' });
         else document.getElementById('tool-tasks-btn')?.click();
@@ -5396,7 +5548,10 @@ async function initUnifiedIntegrations() {
    PUBLIC API
    ═══════════════════════════════════════════ */
 export function open(tab) { _shell.open(tab); }
-export function close() { _shell.close(); }
+export function close() {
+  resetProviderHealth?.();
+  _shell.close();
+}
 function syncAdminVisibility() { _shell.syncAdminVisibility(); }
 
 handleSettingsOauthReturn({ openSettings: open });

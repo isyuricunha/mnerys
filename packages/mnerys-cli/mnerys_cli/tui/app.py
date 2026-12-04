@@ -5,9 +5,12 @@ application is a client adapter: it renders only what the authenticated
 Gateway returns and owns no session, policy or approval state.
 """
 
+import sys
+
 from textual.app import App, ComposeResult
+from textual.content import Content
 from textual.binding import Binding
-from textual.containers import Vertical
+from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Footer, Header, Static
 
@@ -65,18 +68,34 @@ Screen {
     color: $eclipse-text;
 }
 
-HelpScreen {
+HelpScreen, ConversationLinkScreen {
     align: center middle;
     background: rgba(23, 25, 28, 0.92);
 }
 
-#help-panel {
+#help-panel, #conversation-link-panel {
     width: 72;
     height: auto;
     max-height: 90%;
     padding: 1 2;
     background: $eclipse-surface-high;
     border: round $eclipse-border;
+}
+
+#help-panel {
+    width: 94%;
+    max-width: 72;
+    height: 90%;
+    max-height: 24;
+}
+
+#help-shortcuts {
+    height: 1fr;
+}
+
+#help-panel Label {
+    width: 1fr;
+    height: auto;
 }
 
 #help-panel .help-title {
@@ -97,7 +116,7 @@ HelpScreen {
 
 
 class HelpScreen(ModalScreen[None]):
-    """Keyboard shortcut discovery; closes with any key or click."""
+    """Keyboard shortcut discovery with native scrolling."""
 
     BINDINGS = [
         Binding("escape", "close", "Close"),
@@ -112,31 +131,63 @@ class HelpScreen(ModalScreen[None]):
             yield Label(
                 "Mnerys keyboard shortcuts", classes="help-title", markup=True,
             )
-            for keys, description in (
-                ("q / ctrl+q", "exit Mnerys (cancels an active turn first)"),
-                ("?", "show this help"),
-                ("r", "re-check the Gateway connection"),
-                ("ctrl+s", "open the session list"),
-                ("enter", "send the composed message"),
-                ("alt+enter", "insert a newline in the composer"),
-                ("escape", "cancel the streaming turn / close a modal"),
-            ):
-                yield Label(
-                    f"[class='help-keys']{keys}[/]  [class='help-line']{description}[/]",
-                    classes="help-line", markup=True,
-                )
-            yield Label(
-                "[class='help-line']More surfaces arrive with each M4 "
-                "submilestone: sessions, tools and approvals.[/]",
-                classes="help-line", markup=True,
-            )
-            yield Label(
-                "[class='help-keys']escape[/]  [class='help-line']close this help[/]",
-                classes="help-line", markup=True,
-            )
+            with VerticalScroll(id="help-shortcuts", can_focus=True):
+                for keys, description in (
+                    ("q / ctrl+q", "exit Mnerys (cancels an active turn first)"),
+                    ("? / F1", "show this help (F1 works while composing)"),
+                    ("r", "re-check the Gateway connection"),
+                    ("ctrl+s", "open the session list"),
+                    ("ctrl+f", "search saved messages"),
+                    ("F2", "read setup checklist progress"),
+                    ("F3", "read the saved working directory"),
+                    ("F4", "list active or paused saved workflows"),
+                    ("F6", "read saved turns for this conversation"),
+                    ("F7", "read recent workflow notification receipts"),
+                    ("F8", "show the Web URL and export command for the active conversation"),
+                    ("F9", "read saved conversation history"),
+                    ("F10", "read advertised tool names"),
+                    ("ctrl+r", "refresh the saved account reasoning preference"),
+                    ("enter", "send the composed message"),
+                    ("alt+enter", "insert a newline in the composer"),
+                    ("escape", "cancel the streaming turn / close a modal"),
+                ):
+                    yield Label(
+                        f"[class='help-keys']{keys}[/]  [class='help-line']{description}[/]",
+                        classes="help-line", markup=True,
+                    )
+            yield Label("↑/↓ · Home/End · Esc close", markup=False)
+
+    def on_mount(self) -> None:
+        self.query_one("#help-shortcuts", VerticalScroll).focus()
 
     def action_close(self) -> None:
         self.app.pop_screen()
+
+
+class ConversationLinkScreen(ModalScreen[None]):
+    """Display the verified link and manual export command as plain text."""
+
+    BINDINGS = [Binding("escape", "close", "Close", show=False)]
+
+    def __init__(self, url: str, export_command: str | None) -> None:
+        super().__init__()
+        self.url = url
+        self.export_command = export_command
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="conversation-link-panel"):
+            yield Static("Conversation Web URL", markup=False)
+            yield Static(self.url, id="conversation-web-url", markup=False)
+            terminal = "PowerShell" if sys.platform == "win32" else "shell"
+            yield Static(f"Export JSON manually ({terminal})", markup=False)
+            yield Static(
+                self.export_command or "Cannot safely display the active profile name.",
+                id="conversation-export-command", markup=False,
+            )
+            yield Static("Escape to close", markup=False)
+
+    def action_close(self) -> None:
+        self.dismiss()
 
 
 class MnerysTui(App[None]):
@@ -150,6 +201,7 @@ class MnerysTui(App[None]):
         Binding("question_mark", "help", "Help"),
         Binding("f1", "help", "Help"),  # works while composing
         Binding("r", "refresh", "Refresh"),
+        Binding("f8", "show_conversation_link", "Conversation Web URL", show=False),
     ]
 
     def __init__(self, client, endpoint: str, *, profile: str | None = None):
@@ -157,6 +209,8 @@ class MnerysTui(App[None]):
         self.client = client
         self.endpoint = endpoint
         self.profile = profile
+        self._refreshing = False
+        self._startup_creation_unconfirmed = False
 
     def compose(self) -> ComposeResult:
         yield Header(icon="◆")
@@ -172,16 +226,25 @@ class MnerysTui(App[None]):
 
     async def action_refresh(self) -> None:
         """Re-check the Gateway connection with real discovery data."""
+        if self._refreshing:
+            return  # In particular, do not cancel a startup POST to refresh.
+        self._refreshing = True
         status = self.query_one("#connection-status", Static)
         detail = self.query_one("#dashboard-detail", Static)
         status.remove_class("ok")
         status.remove_class("error")
         status.update("connecting to the Gateway…")
         detail.update("")
-        self.run_worker(self._refresh_connection, exclusive=True, group="connect")
+        self.run_worker(self._connection_cycle, group="connect")
+
+    async def _connection_cycle(self) -> None:
+        try:
+            await self._refresh_connection()
+        finally:
+            self._refreshing = False
 
     async def _refresh_connection(self) -> None:
-        from mnerys_cli.tui.widgets import safe_markup
+        from mnerys_cli.tui.widgets import connection_profile_label, safe_markup
         status = self.query_one("#connection-status", Static)
         detail = self.query_one("#dashboard-detail", Static)
         code, _body = await self.client.health()
@@ -197,7 +260,7 @@ class MnerysTui(App[None]):
             status.update(f"Gateway rejected the connection: {safe_markup(exc)}")
             return
         status.add_class("ok")
-        status.update(f"connected as {safe_markup(self.profile or 'default')} profile")
+        status.update(Content(f"connected · connection: {connection_profile_label(self.profile)}"))
         detail.update(
             f"[b]Endpoint[/b] {safe_markup(self.endpoint)}\n"
             f"[b]Version[/b] {safe_markup(self._version())}\n"
@@ -208,6 +271,7 @@ class MnerysTui(App[None]):
 
     async def _open_conversation(self) -> None:
         """Open the most recent session, or create one when none exists."""
+        from mnerys_cli.async_client import SessionCreationUnconfirmed
         from mnerys_cli.errors import MnerysCliError
         from mnerys_cli.tui.chat import ChatScreen
 
@@ -223,9 +287,19 @@ class MnerysTui(App[None]):
                 session_id = str(sessions[0].get("id") or "")
                 name = str(sessions[0].get("name") or "")
             else:
+                if self._startup_creation_unconfirmed:
+                    await self._notify(
+                        "No saved conversation appeared. Refresh to check again, "
+                        "or create a conversation explicitly from Web or CLI."
+                    )
+                    return
                 created = await self.client.create_session(name="TUI")
                 session_id = str(created.get("id") or "")
                 name = str(created.get("name") or "")
+        except SessionCreationUnconfirmed as exc:
+            self._startup_creation_unconfirmed = True
+            await self._notify(f"{exc} Press R to refresh the list.")
+            return
         except MnerysCliError as exc:
             await self._notify(f"could not open a session: {exc}")
             return
@@ -247,6 +321,34 @@ class MnerysTui(App[None]):
             return distribution_version()
         except Exception:
             return "unavailable"
+
+    def action_show_conversation_link(self) -> None:
+        from mnerys_cli.tui.chat import ChatScreen
+
+        screen = self.screen
+        if isinstance(screen, ChatScreen):
+            self.run_worker(
+                self._show_conversation_link(screen, screen.session_id),
+                exclusive=True, group="conversation-link",
+            )
+
+    async def _show_conversation_link(self, screen, session_id: str) -> None:
+        from mnerys_cli.errors import MnerysCliError
+        from mnerys_cli.tui.conversation_link import (
+            confirmed_conversation_url, conversation_export_command,
+        )
+
+        try:
+            url = await confirmed_conversation_url(screen.client, session_id)
+        except MnerysCliError:
+            # Gateway/network exceptions can carry private server details.
+            if self.screen is screen and screen.session_id == session_id:
+                self.notify("Could not confirm the conversation Web URL.", severity="error")
+            return
+        # A session switch replaces ChatScreen. Confirm both identity and
+        # presence on top after the await, also excluding modal overlays.
+        if self.screen is screen and screen.session_id == session_id:
+            self.push_screen(ConversationLinkScreen(url, conversation_export_command(session_id, self.profile)))
 
     async def action_quit(self) -> None:
         """Quit after asking the Gateway to cancel any active turn."""

@@ -8,6 +8,7 @@ These are simple datacontainers. All persistence is handled by SessionManager.
 from dataclasses import dataclass, field
 from typing import Dict, List, Any, Optional, TYPE_CHECKING
 
+from src.private_profile_lineage import PRIVATE_PROFILE_LINEAGE, has_private_profile_lineage
 from src.tool_approval_scopes import (
     CHAT_SESSION_APPROVAL_CONTEXT_MARKER,
 )
@@ -127,8 +128,7 @@ class Session:
         message_count. Delegates to SessionManager for persistence
         if available.
         """
-        self.history.append(message)
-        self.message_count = len(self.history)
+        self._append_to_history(message)
 
         # Only the exact Session instance registered with the process-wide
         # manager may persist through it. Unmanaged/standalone objects must
@@ -141,6 +141,15 @@ class Session:
             and manager._persist_message(self.id, message) is False
         ):
             self._discard_failed_message(message)
+
+    def _append_to_history(self, message: ChatMessage) -> None:
+        # A reply can inherit private details even after the per-turn profile
+        # switches off. Mark subsequent history so deleting the original turn
+        # cannot expose those derivatives to automatic learning later.
+        if self.history and has_private_profile_lineage(self.history[-1:]):
+            message.metadata = {**(message.metadata or {}), PRIVATE_PROFILE_LINEAGE: True}
+        self.history.append(message)
+        self.message_count = len(self.history)
 
     def _discard_failed_message(self, message: ChatMessage) -> None:
         """Remove only this uncommitted append, preserving later messages.

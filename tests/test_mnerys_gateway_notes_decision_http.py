@@ -20,7 +20,8 @@ from tests.test_mnerys_gateway_web_native_notes_integration import (
 
 
 @pytest.mark.asyncio
-async def test_original_review_is_registered_before_card_and_reserved_before_effect(monkeypatch):
+@pytest.mark.parametrize("decision", ["approve_task", "allow_once"])
+async def test_original_review_is_registered_before_card_and_reserved_before_effect(monkeypatch, decision):
     admission, session, ports, writes, partials, store, gateway, endpoints = (
         route_fixture(monkeypatch)
     )
@@ -66,6 +67,7 @@ async def test_original_review_is_registered_before_card_and_reserved_before_eff
         async def continuation(_url, _model, _msgs, **kw):
             proof = kw["exact_approval"]
             assert proof.pending is pending
+            assert proof.allow_remaining_actions is (decision == "approve_task")
             reserved = fence.status(
                 owner="alice", session_id=session.id,
                 approval_id=pending.approval_id,
@@ -92,7 +94,7 @@ async def test_original_review_is_registered_before_card_and_reserved_before_eff
         second = await endpoints["/api/chat_stream"](
             request({
                 "tool_approval_id": pending.approval_id,
-                "tool_approval_decision": "approve_task",
+                "tool_approval_decision": decision,
             }),
         )
         second_frames = [x async for x in second.body_iterator]
@@ -332,5 +334,40 @@ async def test_durable_fence_denies_a_replayed_review_before_store_consume(monke
         assert denied.value.status_code == 409
         assert store.peek(pending.approval_id) is pending
         assert len(session.history) == 1 and not writes and not partials
+    finally:
+        await clear_runs(session.id)
+
+
+@pytest.mark.asyncio
+async def test_deny_is_durable_without_starting_the_model_or_consuming_a_second_time(monkeypatch):
+    from tests.test_mnerys_gateway_web_notes_ui_recovery import open_pending_note
+
+    _admission, session, _ports, writes, _partials, store, _gateway, endpoints = route_fixture(monkeypatch)
+    proposals = []
+    await open_pending_note(monkeypatch, proposals, session, store)
+    call = endpoints["/api/chat_stream"]
+    fence = routes.server_notes_decision_fence()
+    try:
+        started = await call(request({"message": "List my notes"}))
+        _ = [frame async for frame in started.body_iterator]
+        pending, = proposals
+
+        async def forbidden(*args, **kwargs):
+            pytest.fail("Deny must not start a model or tool")
+            if False:
+                yield None
+
+        monkeypatch.setattr(runtime, "stream_agent_loop", forbidden)
+        denied = await call(request({
+            "tool_approval_id": pending.approval_id, "tool_approval_decision": "deny",
+        }))
+        frames = "".join([frame async for frame in denied.body_iterator])
+        assert "denied" in frames.lower()
+        assert fence.status(owner="alice", session_id=session.id, approval_id=pending.approval_id).state == "denied"
+        assert store.peek(pending.approval_id) is None
+        assert [message.role for message in session.history] == ["user", "assistant"]
+        assert len(writes) == 1 and session.history[-1].content == "The action was denied."
+        with pytest.raises(HTTPException):
+            await call(request({"tool_approval_id": pending.approval_id, "tool_approval_decision": "approve_task"}))
     finally:
         await clear_runs(session.id)

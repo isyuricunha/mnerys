@@ -3,6 +3,7 @@
 This suite uses only fake providers and in-memory preferences, never real DB or APIs.
 """
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -63,16 +64,12 @@ def test_unknown_provider_does_not_get_fabricated_effort(monkeypatch):
     )=={"requested":"max","applied":None,"status":"unsupported"}
 
 
-def test_gateway_account_read_write_owner_isolated(monkeypatch):
+def test_gateway_account_read_write_owner_isolated(tmp_path, monkeypatch):
     from routes import gateway_api
     import routes.prefs_routes as prefs
-    saved={"alice":{},"bob":{"default_reasoning_effort":"low"}}
+    monkeypatch.setattr(prefs, "PREFS_FILE", str(tmp_path / "preferences.json"))
     monkeypatch.setattr(gateway_api,"_require_owner",lambda request:request.owner)
-    monkeypatch.setattr(prefs,"_load_for_user",lambda owner:dict(saved[owner]))
-    monkeypatch.setattr(prefs,"_save_for_user",lambda owner,record:saved.__setitem__(owner,record))
-    monkeypatch.setattr(reasoning,"global_preference",lambda owner: reasoning.normalize_preference(
-        saved[owner].get("default_reasoning_effort","auto")
-    ))
+    prefs.set_user_preference("bob", "default_reasoning_effort", "low")
     alice=SimpleNamespace(owner="alice")
     bob=SimpleNamespace(owner="bob")
     from routes.gateway_api import ReasoningPreferenceBody
@@ -80,13 +77,53 @@ def test_gateway_account_read_write_owner_isolated(monkeypatch):
         ReasoningPreferenceBody(effort="max"),alice
     ))
     assert result["effort"]=="max"
-    assert saved["alice"]["default_reasoning_effort"]=="max"
-    assert saved["bob"]["default_reasoning_effort"]=="low"
+    assert prefs._load_for_user("alice")["default_reasoning_effort"]=="max"
+    assert prefs._load_for_user("bob")["default_reasoning_effort"]=="low"
     assert asyncio.run(gateway_api.get_reasoning_preference(bob))["effort"]=="low"
     auto=asyncio.run(gateway_api.put_reasoning_preference(
         ReasoningPreferenceBody(effort="auto"),alice
     ))
-    assert auto["effort"]=="auto" and saved["alice"]["default_reasoning_effort"]=="auto"
+    assert auto["effort"]=="auto" and prefs._load_for_user("alice")["default_reasoning_effort"]=="auto"
+
+
+
+def test_reasoning_update_preserves_newer_preferences_from_another_client(tmp_path, monkeypatch):
+    from routes import gateway_api, prefs_routes
+
+    store = tmp_path / "preferences.json"
+    monkeypatch.setattr(prefs_routes, "PREFS_FILE", str(store))
+    monkeypatch.setattr(gateway_api, "_require_owner", lambda request: request.owner)
+    prefs_routes.set_user_preference("alice", "theme", "old-theme")
+    snapshot = prefs_routes._load_for_user("alice")
+    prefs_routes.set_user_preference("alice", "theme", "current-theme")
+    prefs_routes.set_user_preference("bob", "default_reasoning_effort", "low")
+    # Simulate an obsolete copy taken before another client saved its theme.
+    monkeypatch.setattr(prefs_routes, "_load_for_user", lambda owner: dict(snapshot))
+    reply = asyncio.run(gateway_api.put_reasoning_preference(
+        gateway_api.ReasoningPreferenceBody(effort="max"), SimpleNamespace(owner="alice"),
+    ))
+    assert reply["effort"] == "max"
+    assert json.loads(store.read_text(encoding="utf-8"))["_users"] == {
+        "alice": {"theme": "current-theme", "default_reasoning_effort": "max"},
+        "bob": {"default_reasoning_effort": "low"},
+    }
+
+
+def test_reasoning_update_with_unavailable_store_fails_closed(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    from routes import gateway_api, prefs_routes
+
+    store = tmp_path / "preferences.json"
+    broken = '{"_users":['
+    store.write_text(broken, encoding="utf-8")
+    monkeypatch.setattr(prefs_routes, "PREFS_FILE", str(store))
+    monkeypatch.setattr(gateway_api, "_require_owner", lambda request: request.owner)
+    with pytest.raises(HTTPException) as refusal:
+        asyncio.run(gateway_api.put_reasoning_preference(
+            gateway_api.ReasoningPreferenceBody(effort="high"), SimpleNamespace(owner="alice"),
+        ))
+    assert refusal.value.status_code == 503
+    assert store.read_text(encoding="utf-8") == broken
 
 
 def test_provider_session_creation_does_not_snapshot_account_effort():

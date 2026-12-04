@@ -11,6 +11,7 @@ import logging
 
 from core.session_manager import SessionManager
 from core.models import ChatMessage
+from src.private_profile_lineage import has_private_profile_lineage
 from src.request_models import SessionResponse
 from core.database import Session as DbSession, SessionLocal, Document, GalleryImage, utcnow_naive
 from src.auth_helpers import (
@@ -27,6 +28,15 @@ from src.tool_approval_scopes import sanitize_client_message_metadata
 from src.gateway_admission import AdmissionDenied, gateway_admission
 from src.session_repository import SqlSessionOwnershipLookup
 from routes.gateway_principal import principal_for_chat_request
+
+
+
+async def _session_cwd_form(request: Request, cwd: str | None = Form(None)) -> str | None:
+    # FastAPI treats an empty optional form string like a missing field.
+    # Clearing the saved directory and omitting a directory change differ.
+    if cwd is None and (await request.form()).get("cwd") == "":
+        return ""
+    return cwd
 
 
 def _sanitize_export_filename(name: str) -> str:
@@ -491,7 +501,7 @@ def setup_session_routes(
                     "folder": s.folder,
                     "cwd": s.cwd,
                     "yolo_enabled": bool(s.yolo_enabled),
-                    "revision": s.revision or 0,
+                    "revision": s.revision,
                     "total_tokens": (s.total_input_tokens or 0) + (s.total_output_tokens or 0),
                     "total_cost_usd": s.total_cost_usd or 0.0,
                     "is_important": s.is_important or False,
@@ -543,6 +553,7 @@ def setup_session_routes(
         # to them, so a default directory would be dead state).
         from src.tool_security import owner_is_admin_or_single_user
         from src.session_cwd import (
+            configured_web_session_cwd,
             default_session_cwd_for_surface,
             vetted_session_cwd,
         )
@@ -554,12 +565,11 @@ def setup_session_routes(
             if owner_is_admin_or_single_user(user):
                 session_cwd = canonical
         elif owner_is_admin_or_single_user(user):
-            canonical, _reason = default_session_cwd_for_surface(
-                "web",
-                invoking_cwd=None,
-                remote=False,
-            )
-            session_cwd = canonical
+            session_cwd = configured_web_session_cwd()
+            if session_cwd is None:
+                session_cwd, _reason = default_session_cwd_for_surface(
+                    "web", invoking_cwd=None, remote=False,
+                )
         if endpoint_id and endpoint_id.strip():
             from core.database import ModelEndpoint
             from src.auth_helpers import owner_filter
@@ -679,15 +689,33 @@ def setup_session_routes(
             archived=False,
             cwd=session.cwd,
         )    
+    @router.get("/session/{sid}/workspace")
+    def workspace_settings(request: Request, response: Response, sid: str):
+        from src.tool_security import owner_is_admin_or_single_user
+
+        _verify_session_owner(request, sid)
+        owner = effective_user(request)
+        if (is_delegated_credential(request) or not owner_is_admin_or_single_user(owner)
+                or (owner is None and not _auth_disabled())):
+            raise HTTPException(403, "Workspace selection is unavailable for this account")
+        with SessionLocal() as db:
+            row = db.query(DbSession.cwd, DbSession.revision).filter(
+                DbSession.id == sid, DbSession.owner == owner,
+            ).first()
+        if row is None:
+            raise HTTPException(404, "Conversation not found")
+        response.headers["Cache-Control"] = "private, no-store"
+        return {"id": sid, "cwd": row.cwd, "revision": row.revision}
+
     @router.patch("/session/{sid}")
     def rename_session(
         request: Request, sid: str,
         name: str = Form(None), folder: str = Form(None),
         model: str = Form(None), endpoint_url: str = Form(None),
         endpoint_id: str = Form(None),
-        cwd: str = Form(None),
+        cwd: str | None = Depends(_session_cwd_form),
         yolo: str = Form(None), yolo_confirm: str = Form(None),
-        reasoning_effort: str = Form(None),
+        reasoning_effort: str = Form(None), expected_revision: int = Form(None),
     ):
         user = effective_user(request)
         _verify_session_owner(request, sid)
@@ -696,6 +724,51 @@ def setup_session_routes(
         except KeyError:
             raise HTTPException(404, f"Session {sid} not found")
         result = {"id": sid}
+        account_settings = {"name": name, "cwd": cwd, "reasoning_effort": reasoning_effort}
+        owned = bool(user and getattr(session, "owner", None) == user)
+        registered_pick = (
+            owned and isinstance(model, str) and bool(model.strip())
+            and isinstance(endpoint_id, str) and bool(endpoint_id.strip())
+        )
+        ordinary_settings = (
+            owned and any(isinstance(value, str) for value in account_settings.values())
+            and all(value is None for value in (folder, model, endpoint_url, endpoint_id, yolo, yolo_confirm))
+        )
+        standalone_workspace = (
+            user is None and getattr(session, "owner", None) is None and _auth_disabled()
+            and not is_delegated_credential(request)
+            and isinstance(cwd, str)
+            and all(value is None for value in (
+                name, folder, model, endpoint_url, endpoint_id, yolo, yolo_confirm, reasoning_effort,
+            ))
+        )
+        if registered_pick or ordinary_settings or standalone_workspace:
+            from src.gateway_session_store import SessionStoreError, update_owner_session
+
+            if registered_pick and any(isinstance(value, str) for value in (folder, yolo, yolo_confirm)):
+                raise HTTPException(400, "Save folder and approval settings separately from the model.")
+
+            try:
+                saved = update_owner_session(
+                    session_manager, session, user,
+                    name=name if isinstance(name, str) else None,
+                    cwd=cwd.strip() if isinstance(cwd, str) else None,
+                    reasoning_effort=reasoning_effort if isinstance(reasoning_effort, str) else None,
+                    expected_revision=expected_revision if type(expected_revision) is int else None,
+                    endpoint_id=endpoint_id.strip() if registered_pick else None,
+                    model_hint=model.strip() if registered_pick else None,
+                    allow_live_model_bootstrap=not registered_pick,
+                    allow_standalone_cwd=standalone_workspace,
+                )
+            except SessionStoreError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+            response_fields = {key for key, value in account_settings.items() if isinstance(value, str)}
+            if registered_pick:
+                response_fields.update(("model", "endpoint_url", "endpoint_id"))
+            return {
+                **result, "revision": getattr(saved, "revision", None),
+                **{key: getattr(saved, key, None) for key in sorted(response_fields)},
+            }
         if name is not None:
             session_manager.update_session_name(sid, name)
             result["name"] = name
@@ -853,6 +926,7 @@ def setup_session_routes(
                 db.close()
             result["model"] = model
             result["endpoint_url"] = endpoint_url
+            result["endpoint_id"] = session.endpoint_id
         return result
     
     @router.post("/session/{sid}/inject_messages")
@@ -1031,73 +1105,27 @@ def setup_session_routes(
         finally:
             db.close()
 
+    def _change_archive_state(request: Request, sid: str, archived: bool):
+        from src.gateway_session_store import SessionStoreError, set_session_archived
+
+        admission = _verify_session_owner(request, sid)
+        try:
+            set_session_archived(
+                session_manager, admission, archived=archived,
+            )
+        except SessionStoreError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from exc
+        return {"status": "archived" if archived else "unarchived"}
+
     @router.post("/session/{sid}/archive")
     def archive_session(request: Request, sid: str):
         """Archive a session, keeping its data but removing it from active sessions."""
-        _verify_session_owner(request, sid)
-        try:
-            # First check if session exists
-            session_manager.get_session(sid)
-            
-            # Archive the session
-            db = SessionLocal()
-            try:
-                db_session = db.query(DbSession).filter(DbSession.id == sid).first()
-                if db_session:
-                    db_session.archived = True
-                    db_session.updated_at = utcnow_naive()
-                    db.commit()
-                    
-                    # Update in memory if it exists
-                    if sid in session_manager.sessions:
-                        session_manager.sessions[sid].archived = True
-                        
-                    logger.info(f"Archived session {sid}")
-                    return {"status": "archived"}
-                else:
-                    raise HTTPException(404, f"Session {sid} not found")
-                    
-            except HTTPException:
-                raise
-            except Exception as e:
-                db.rollback()
-                logger.error(f"Error archiving session {sid}: {e}")
-                raise HTTPException(500, "Failed to archive session")
-            finally:
-                db.close()
+        return _change_archive_state(request, sid, True)
 
-        except KeyError:
-            raise HTTPException(404, f"Session '{sid}' not found")
-    
     @router.post("/session/{sid}/unarchive")
     def unarchive_session(request: Request, sid: str):
         """Restore an archived session back to the active session list."""
-        _verify_session_owner(request, sid)
-        db = SessionLocal()
-        try:
-            db_session = db.query(DbSession).filter(DbSession.id == sid).first()
-            if not db_session:
-                raise HTTPException(404, f"Session {sid} not found")
-            db_session.archived = False
-            db_session.updated_at = utcnow_naive()
-            db.commit()
-            # Reload into session manager so it appears in the active list
-            try:
-                if sid in session_manager.sessions:
-                    session_manager.sessions[sid].archived = False
-                else:
-                    session_manager._load_session_from_db(sid)
-            except Exception:
-                pass  # Non-fatal — session will load on next access
-            return {"status": "unarchived"}
-        except HTTPException:
-            raise
-        except Exception as e:
-            db.rollback()
-            logger.error(f"Error unarchiving session {sid}: {e}")
-            raise HTTPException(500, "Failed to unarchive session")
-        finally:
-            db.close()
+        return _change_archive_state(request, sid, False)
 
     @router.get("/sessions/archived")
     def list_archived_sessions(request: Request, search: str = "", offset: int = 0, limit: int = 20, sort: str = "recent", model: str = ""):
@@ -1146,94 +1174,62 @@ def setup_session_routes(
 
     @router.get("/session/{sid}/export")
     def export_session(request: Request, sid: str, fmt: str = "md", filename: str = ""):
-        """Export conversation history as a downloadable file.
+        """Download a saved transcript without internal context or attachment bytes."""
+        admission = _verify_session_owner(request, sid)
+        from src.gateway_session_export import read_session_export
+        from src.gateway_session_store import SessionStoreError
 
-        Supported formats: md (markdown), txt (plain text), json, html
-        """
-        _verify_session_owner(request, sid)
         try:
-            session = session_manager.get_session(sid)
-        except KeyError:
-            raise HTTPException(404, f"Session {sid} not found")
+            doc = read_session_export(
+                sid, owner=admission.principal.owner_id,
+                local_single_user=admission.principal.credential_kind == "single_user",
+            )
+        except SessionStoreError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from exc
 
-        safe_name = re.sub(r'[^\w\-_]', '_', session.name)
+        safe_name = _sanitize_export_filename(doc["name"]) or "chat"
         timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
         filename = _sanitize_export_filename(filename)
 
+        def download(content: str, media_type: str, ext: str):
+            out_name = filename or f"conversation_{safe_name}_{timestamp}.{ext}"
+            return Response(content=content, media_type=media_type, headers={
+                "Content-Disposition": f"attachment; filename={out_name}",
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            })
+
         if fmt == "json":
-            import json as _json
-            data = {
-                "name": session.name,
-                "model": session.model,
-                "exported": datetime.now().isoformat(),
-                "messages": [{"role": m.role, "content": m.content} for m in session.history],
-            }
-            out_name = filename or f"conversation_{safe_name}_{timestamp}.json"
-            return Response(
-                content=_json.dumps(data, indent=2, ensure_ascii=False),
-                media_type="application/json",
-                headers={"Content-Disposition": f"attachment; filename={out_name}"},
-            )
+            return download(json.dumps(doc, indent=2, ensure_ascii=False), "application/json", "json")
 
         if fmt == "txt":
-            lines = []
-            for m in session.history:
-                lines.append(f"[{m.role.upper()}]")
-                lines.append(_content_to_text(m.content))
-                lines.append("")
-            out_name = filename or f"conversation_{safe_name}_{timestamp}.txt"
-            return Response(
-                content="\n".join(lines),
-                media_type="text/plain",
-                headers={"Content-Disposition": f"attachment; filename={out_name}"},
-            )
+            return download("\n".join(f"[{m['role'].upper()}]\n{m['content']}\n" for m in doc["messages"]),
+                            "text/plain", "txt")
 
         if fmt == "html":
-            safe_title = html.escape(session.name or "")
+            safe_title = html.escape(doc["name"])
             html_parts = [
-                "<!DOCTYPE html><html><head>",
+                "<!DOCTYPE html><html lang='en'><head>",
                 f"<meta charset='utf-8'><title>{safe_title}</title>",
                 "<style>body{font-family:monospace;max-width:800px;margin:2rem auto;padding:0 1rem;background:#111;color:#ddd}",
                 ".msg{margin:1rem 0;padding:0.8rem;border-radius:6px;border:1px solid #333}",
                 ".user{background:#1a1a2e}.ai{background:#1a2e1a}",
                 ".role{font-weight:bold;margin-bottom:0.4rem;opacity:0.7;text-transform:uppercase;font-size:0.85em}",
-                "pre{background:#000;padding:0.5rem;border-radius:4px;overflow-x:auto}</style></head><body>",
+                "pre{white-space:pre-wrap;overflow-wrap:anywhere}</style></head><body>",
                 f"<h1>{safe_title}</h1>",
             ]
-            for m in session.history:
-                cls = "user" if m.role == "user" else "ai"
-                content = _content_to_text(m.content).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-                content = content.replace("\n", "<br>")
-                html_parts.append(f'<div class="msg {cls}"><div class="role">{m.role}</div>{content}</div>')
+            for message in doc["messages"]:
+                cls = "user" if message["role"] == "user" else "ai"
+                role = html.escape(message["role"])
+                content = html.escape(message["content"])
+                html_parts.append(f'<div class="msg {cls}"><div class="role">{role}</div><pre>{content}</pre></div>')
             html_parts.append("</body></html>")
-            out_name = filename or f"conversation_{safe_name}_{timestamp}.html"
-            return Response(
-                content="\n".join(html_parts),
-                media_type="text/html",
-                headers={"Content-Disposition": f"attachment; filename={out_name}"},
-            )
+            return download("\n".join(html_parts), "text/html", "html")
 
-        # Default: markdown
-        markdown_lines = []
-        markdown_lines.append(f"# Conversation: {session.name}")
-        markdown_lines.append(f"*Exported on: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}*")
-        markdown_lines.append(f"*Model: {session.model}*")
-        markdown_lines.append("\n---\n")
-        for message in session.history:
-            role = message.role.upper()
-            content = _content_to_text(message.content)
-            markdown_lines.append(f"### {role}")
-            markdown_lines.append(f"{content}\n")
-            markdown_lines.append("---\n")
-        if len(markdown_lines) > 3:
-            markdown_lines.pop()
-        out_name = filename or f"conversation_{safe_name}_{timestamp}.md"
-        return Response(
-            content="\n".join(markdown_lines),
-            media_type="text/markdown",
-            headers={"Content-Disposition": f"attachment; filename={out_name}"},
-        )
-    
+        header = f"# Conversation: {doc['name']}\n*Exported on: {doc['exported']}*\n*Model: {doc['model']}*"
+        messages = [f"### {m['role'].upper()}\n{m['content']}" for m in doc["messages"]]
+        return download("\n\n---\n\n".join([header, *messages]), "text/markdown", "md")
+
     @router.post("/sessions/save")
     def sessions_save_now(request: Request):
         user = effective_user(request)
@@ -1317,6 +1313,8 @@ def setup_session_routes(
         _reject_compact_during_active_run(session_id)
 
         history = list(session.history or [])
+        if has_private_profile_lineage(history):
+            raise HTTPException(409, "Chats with private profile context cannot be sent to a summary model")
         if len(history) < 6:
             raise HTTPException(400, "Not enough messages to compact")
 

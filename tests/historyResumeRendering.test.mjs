@@ -64,6 +64,9 @@ async function setup() {
     const receipts = await import('/static/js/toolReceiptPresentation.mjs');
     window.toolReceiptStatus = receipts.toolReceiptStatus;
     window.toolOutputHeading = receipts.toolOutputHeading;
+    const identity = await import('/static/js/toolEventIdentity.mjs');
+    window.toolEventCallId = identity.toolEventCallId;
+    window.toolNodeForEvent = identity.toolNodeForEvent;
     window.projectToolRoundText = (await import('/static/js/toolRoundPresentation.mjs')).projectToolRoundText;
     window.addMessage = (0, eval)('(' + addMessage + ')');
     window.resumeStream = (0, eval)('(' + resume + ')');

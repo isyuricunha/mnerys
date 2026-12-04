@@ -12,15 +12,10 @@
 # host's numeric render group id when needed. See docker/gpu.amd.yml for details.
 services:
   odysseus:
-    # Official multi-arch GHCR image (linux/amd64 + linux/arm64), published by
-    # the "ci / docker publish" workflow on every push to main and dev.
-    # Docker pulls this image when it is reachable, and only falls back to the
-    # local build below when the pull fails (e.g. no network on the host), so
-    # hosts without a build toolchain (Portainer stacks, etc.) get the
-    # registry build. For production, pin an immutable tag via ODYSSEUS_IMAGE
-    # - e.g. ghcr.io/odysseus-dev/odysseus:1.0.2-7c8070f (X.Y.Z-<sha>) - since
-    # :latest and bare :X.Y.Z tags move on every main push.
-    image: ${ODYSSEUS_IMAGE:-ghcr.io/odysseus-dev/odysseus:latest}
+    # Mnerys release-family image (linux/amd64 and linux/arm64).
+    # Pin a verified digest with ODYSSEUS_IMAGE for repeatable deployments.
+    # When no image is available, Compose can build this checkout instead.
+    image: ${ODYSSEUS_IMAGE:-ghcr.io/isyuricunha/mnerys:v0}
     build: .
     ports:
       - "${APP_BIND:-127.0.0.1}:${APP_PORT:-7011}:7000"
@@ -82,7 +77,7 @@ services:
       - ODYSSEUS_EDITOR_DRAFT_MAX_BYTES=${ODYSSEUS_EDITOR_DRAFT_MAX_BYTES:-268435456}
       - ODYSSEUS_STT_MAX_AUDIO_BYTES=${ODYSSEUS_STT_MAX_AUDIO_BYTES:-26214400}
       - ODYSSEUS_ICS_MAX_BYTES=${ODYSSEUS_ICS_MAX_BYTES:-10485760}
-      - ODYSSEUS_TTS_CACHE_MAX_BYTES=${ODYSSEUS_TTS_CACHE_MAX_BYTES}
+      - ODYSSEUS_TTS_CACHE_MAX_BYTES=${ODYSSEUS_TTS_CACHE_MAX_BYTES:-}
       # Host workspace translation is opt-in. Keep the public compose file
       # user-neutral; configure these in a local .env or use the host-workspace
       # overlay with ODYSSEUS_HOST_WORKSPACE_DIR.
@@ -112,6 +107,29 @@ services:
       # Find yours with:  id -u  /  id -g
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
+    healthcheck:
+      # Liveness only: protected readiness and optional integrations stay separate.
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import http.client, json, os, sys
+          host = os.getenv("APP_BIND") or "127.0.0.1"
+          host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
+          try:
+              conn = http.client.HTTPConnection(host, int(os.getenv("APP_PORT") or "7000"), timeout=3)
+              conn.request("GET", "/api/health")
+              response = conn.getresponse()
+              data = json.loads(response.read(2048))
+              healthy = response.status == 200 and isinstance(data, dict) and data.get("status") == "healthy"
+          except (OSError, ValueError, http.client.HTTPException):
+              healthy = False
+          sys.exit(0 if healthy else 1)
+      interval: 10s
+      timeout: 5s
+      start_period: 40s
+      retries: 3
     depends_on:
       searxng:
         condition: service_healthy
@@ -129,7 +147,7 @@ services:
   chromadb:
     image: docker.io/chromadb/chroma:1.5.9@sha256:1e0b73a187a28757c572acba508c46f48c9e8b0acaf5c20e6d95cdedce1acdf6
     ports:
-      - "${CHROMADB_BIND:-127.0.0.1}:8100:8000"
+      - "${CHROMADB_BIND:-127.0.0.1}:${CHROMADB_HOST_PORT:-8100}:8000"
     volumes:
       # The image runs `chroma run /config.yaml`, whose persist_path is "/data".
       # It declares no VOLUME, so anything written outside a mount lives in the
@@ -165,7 +183,7 @@ services:
         /usr/local/searxng/.venv/bin/python /tmp/migrate-searxng-settings.py /etc/searxng/settings.yml || true
         exec /usr/local/searxng/entrypoint.sh
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${SEARXNG_HOST_PORT:-8080}:8080"
     volumes:
       - searxng-data:/etc/searxng
       - ./config/searxng/settings.yml:/tmp/searxng-settings.yml.template:ro,z
@@ -199,11 +217,11 @@ services:
     image: docker.io/binwiederhier/ntfy:v2.32.0@sha256:59250e1d8be2ee2186c4560322f625faef22ace380331f05b63f8842dbd62602
     command: serve
     ports:
-      - "${NTFY_BIND:-127.0.0.1}:8091:80"
+      - "${NTFY_BIND:-127.0.0.1}:${NTFY_HOST_PORT:-8091}:80"
     volumes:
       - ntfy-cache:/var/cache/ntfy
     environment:
-      - NTFY_BASE_URL=${NTFY_BASE_URL:-http://localhost:8091}
+      - NTFY_BASE_URL=${NTFY_BASE_URL:-http://localhost:${NTFY_HOST_PORT:-8091}}
     restart: unless-stopped
 
 volumes:

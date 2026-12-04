@@ -31,7 +31,7 @@ class WebRoutePorts(FakePorts):
 
     def append_user_message(
         self, session, _handler, preprocessed, *,
-        incognito, interaction_mode, auto_escalated,
+        incognito, interaction_mode, auto_escalated, profile_scoped=False,
     ):
         assert incognito is False
         self.operations.append(("save_user", interaction_mode))
@@ -40,7 +40,8 @@ class WebRoutePorts(FakePorts):
         })
         session.history.append(ChatMessage(
             "user", preprocessed.user_content,
-            metadata={"_db_id": f"cutover-user-{len(session.history) + 1}"},
+            metadata={"_db_id": f"cutover-user-{len(session.history) + 1}",
+                      **({"private_profile_lineage": True} if profile_scoped else {})},
         ))
 
     def append_private_message(self, session_id, role, content, metadata):
@@ -64,7 +65,11 @@ def cutover_fixture(monkeypatch, store=None):
                               allow_attachment_preprocessing=False):
         return (message, message, message, [], [])
 
+    async def handle_memory_command(*_args):
+        return None
+
     chat_handler = SimpleNamespace(
+        handle_memory_command=handle_memory_command,
         upload_handler=None,
         validate_and_extract_preset=fake_extract_preset,
         preprocess_message=fake_preprocess,
@@ -110,6 +115,7 @@ def cutover_fixture(monkeypatch, store=None):
 
     def cutover_session():
         def add_message(message):
+            session.history.append(message)
             session.messages.append({
                 "role": message.role, "content": message.content,
             })
@@ -299,3 +305,158 @@ async def test_cutover_disabled_by_default_keeps_legacy_chain(monkeypatch):
     assert '"delta":"Legacy answer."' in text
     assert writes == ["Legacy answer."]
     assert not composed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cutover", ["0", "1"])
+@pytest.mark.parametrize("selected,expected", [
+    ("use-default", "DEFAULT PROFILE"), ("alternate", "SELECTED PROFILE"),
+    (None, None), ("", None),
+])
+async def test_profile_web_stream_shares_the_admitted_context_without_fallback(
+    monkeypatch, tmp_path, cutover, selected, expected,
+):
+    from src.agent_profiles import AgentProfileStore
+    from src import foreground_model_routing
+
+    _admission, session, _ports, writes, routes = cutover_fixture(monkeypatch)
+    monkeypatch.setenv("MNERYS_M21_WEB_CORE_CUTOVER", cutover)
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    store = AgentProfileStore(tmp_path)
+    store.put("alice", "default", "Default", {"SOUL.md": "DEFAULT PROFILE"}, make_default=True)
+    store.put("alice", "alternate", "Alternate", {"USER.md": "SELECTED PROFILE"})
+    lookups = []
+
+    def fallback_preferences(*args, **kwargs):
+        lookups.append(True)
+        return foreground_model_routing.ForegroundModelPolicy()
+
+    monkeypatch.setattr(foreground_model_routing, "resolve_foreground_model_policy", fallback_preferences)
+
+    async def fake_llm(candidates, messages, **_options):
+        assert len(candidates) == 1
+        if expected:
+            match = next(item for item in messages if expected in item["content"])
+            assert match["role"] == "user"
+            assert match["metadata"]["trusted"] is False
+            assert match["metadata"]["exclude_from_compaction_summary"] is True
+            other = "SELECTED PROFILE" if expected == "DEFAULT PROFILE" else "DEFAULT PROFILE"
+            assert other not in repr(messages)
+        else:
+            assert "PROFILE" not in repr(messages)
+        yield 'data: {"delta":"Fixture response."}\n\n'
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(chat_routes, "stream_llm_with_fallback", fake_llm)
+    form = {"message": "Say hello"}
+    if selected == "use-default":
+        form["use_default_profile"] = "true"
+    elif selected is not None:
+        form["profile_id"] = selected
+    response = await routes["/api/chat_stream"](chat_request(form))
+    frames = "".join([chunk async for chunk in response.body_iterator])
+    assert "Fixture response." in frames
+    assert "PROFILE" not in frames + repr(session.history)
+    assert writes == ["Fixture response."]
+    assert bool(lookups) is (expected is None)
+    from src.private_profile_lineage import has_private_profile_lineage
+
+    assert has_private_profile_lineage(session.history) is bool(expected)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag,value", [
+    ("incognito", "true"), ("compare_mode", "true"),
+    ("use_research", "true"), ("tool_approval_id", "opaque"),
+])
+async def test_web_profile_selection_is_rejected_before_restricted_turn(
+    monkeypatch, tmp_path, flag, value,
+):
+    from fastapi import HTTPException
+    from src.agent_profiles import AgentProfileStore
+
+    _admission, session, _ports, _writes, routes = cutover_fixture(monkeypatch)
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    AgentProfileStore(tmp_path).put("alice", "fixture", "Fixture", {"SOUL.md": "PRIVATE"})
+    with pytest.raises(HTTPException) as error:
+        await routes["/api/chat_stream"](chat_request({
+            "message": "Say hello", "profile_id": "fixture", flag: value,
+        }))
+    assert error.value.status_code == 403
+    assert session.history == []
+
+
+@pytest.mark.asyncio
+async def test_profile_web_non_streaming_has_no_cross_endpoint_retry(monkeypatch, tmp_path):
+    from src.agent_profiles import AgentProfileStore
+    from src.request_models import ChatRequest
+
+    _admission, session, _ports, _writes, routes = cutover_fixture(monkeypatch)
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    AgentProfileStore(tmp_path).put(
+        "alice", "default", "Default", {"AGENTS.md": "PRIVATE DIRECT WEB"}, make_default=True,
+    )
+    calls = []
+
+    async def fake_llm(candidates, messages, **options):
+        calls.append(messages)
+        assert len(candidates) == 1
+        assert options["candidate_request_factory"] is None
+        return "Fixture response.", candidates[0], session.model
+
+    monkeypatch.setattr(chat_routes, "llm_call_async_with_route_fallback", fake_llm)
+    monkeypatch.setattr(chat_routes, "output_budget_for_session", lambda *args: 128)
+    for selection in ({"use_default_profile": True}, {}):
+        payload = ChatRequest(session=session.id, message="Say hello", **selection)
+        reply = await routes["/api/chat"](chat_request({}), payload)
+        assert reply["response"] == "Fixture response."
+        assert "PRIVATE DIRECT WEB" not in repr(reply)
+    assert "PRIVATE DIRECT WEB" in repr(calls[0])
+    assert "PRIVATE DIRECT WEB" not in repr(calls[1]) + repr(session.history)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cutover", ["0", "1"])
+async def test_web_private_memory_uses_no_account_bank_or_background_learning(monkeypatch, tmp_path, cutover):
+    from src.agent_profiles import AgentProfileStore
+    from src.profile_memory import ProfileMemoryStore
+
+    _admission, _session, _ports, _writes, routes = cutover_fixture(monkeypatch)
+    monkeypatch.setenv("MNERYS_M21_WEB_CORE_CUTOVER", cutover)
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    profiles = AgentProfileStore(tmp_path)
+    row = profiles.put("alice", "mem", "Memory", {})
+    enabled = profiles.set_memory_enabled("alice", "mem", enabled=True, expected_revision=row["revision"])
+    ProfileMemoryStore(profiles).remember(
+        "alice", "mem", text="Unicorn release policy PRIVATE FACT", category="fact",
+        expected_revision=enabled["revision"],
+    )
+    prompts = []
+    prefaces = []
+    posts = []
+    original_preface = chat_routes.LegacyChatContextPorts.build_preface
+
+    def preface(self, processor, **options):
+        prefaces.append(options)
+        return original_preface(self, processor, **options)
+
+    async def model(_candidates, messages, **_options):
+        prompts.append(messages)
+        yield 'data: {"delta":"Fixture answer."}\n\n'
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(chat_routes.LegacyChatContextPorts, "build_preface", preface)
+    monkeypatch.setattr(chat_routes, "stream_llm_with_fallback", model)
+    monkeypatch.setattr(chat_routes, "run_post_response_tasks", lambda *args, **kwargs: posts.append(kwargs))
+    for request in ({"profile_id": "mem"}, {"profile_id": "mem", "no_memory": "true"}, {}):
+        response = await routes["/api/chat_stream"](chat_request({
+            "message": "What is the unicorn release policy?", **request,
+        }))
+        frames = "".join([event async for event in response.body_iterator])
+        assert "Fixture answer." in frames and "PRIVATE FACT" not in frames
+    assert "PRIVATE FACT" in repr(prompts[0])
+    assert "PRIVATE FACT" not in repr(prompts[1:])
+    assert [options["use_memory"] for options in prefaces][:2] == [False, False]
+    assert posts[0]["allow_background_extraction"] is False
+    assert posts[0]["allow_model_autoname"] is False
+    assert "allow_model_autoname" not in posts[-1]

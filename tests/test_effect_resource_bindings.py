@@ -16,7 +16,8 @@ from src.agent_runtime.completion import _ledger, completion_answer
 from src.agent_runtime.effect_log import EffectLog
 from src.agent_runtime.journal import ActionJournal, bind_journal
 import importlib
-from src.tool_capabilities import ToolRunSecurityContext
+from src.tool_approvals import ToolApprovalStore
+from src.tool_capabilities import ToolRunSecurityContext, capabilities_for_action
 from src.tool_types import ToolBlock
 
 
@@ -33,18 +34,30 @@ def run(ws, tmp_path):
     journal = ActionJournal(workspace=str(ws), observed_artifacts=("a.txt",))
     journal.effects = EffectLog(journal.run_id, directory=tmp_path / "fx")
     authority = RequestAuthority("request", "alice", "thread", str(ws), tuple(
-        OperationGrant(tool) for tool in ("write_file", "read_file", "edit_file", "apply_patch", "ls", "private_browser")))
+        OperationGrant(tool) for tool in ("write_file", "read_file", "edit_file", "apply_patch", "ls", "private_browser", "plugin_sync")))
 
-    async def call(tool, args):
+    async def call(tool, args, *, owner_opted_in, approve_once):
         content = args if isinstance(args, str) else json.dumps(args)
+        approval = None
+        if approve_once:
+            store = ToolApprovalStore()
+            pending = store.create(
+                owner=authority.owner, session_id=authority.session_id, origin_run_id=journal.run_id,
+                tool_name=tool, content=content, workspace=str(ws), external_untrusted_context_seen=False,
+                capabilities=capabilities_for_action(tool, content), request_authority=authority,
+            )
+            approval = store.consume(pending.approval_id, owner=authority.owner,
+                                     session_id=authority.session_id, decision="approve")
         with bind_journal(journal):
             return await tool_execution.execute_tool_block(
                 ToolBlock(tool, content), owner="alice", session_id="thread", workspace=str(ws),
-                security_context=ToolRunSecurityContext(external_untrusted_context_seen=False),
-                request_authority=authority)
+                security_context=ToolRunSecurityContext(yolo_enabled=owner_opted_in),
+                request_authority=authority, exact_approval=approval)
 
-    def go(tool, args):
-        return asyncio.run(call(tool, args))
+    # These cases verify durable effects after admission, under an owner
+    # session that has explicitly opted out of discretionary prompts.
+    def go(tool, args, *, owner_opted_in=True, approve_once=False):
+        return asyncio.run(call(tool, args, owner_opted_in=owner_opted_in, approve_once=approve_once))
 
     go.journal = journal
     return go
@@ -69,6 +82,15 @@ def ledger(journal, ws):
 
 def records(journal):
     return [json.loads(line)["type"] for line in journal.effects.path.read_text().splitlines()]
+
+
+def test_without_owner_opt_in_write_is_blocked_before_effect_claim(run, ws):
+    _, result = run("write_file", {"path": "a.txt", "content": "fixture"}, owner_opted_in=False)
+
+    assert result["blocked"] is True
+    assert "requires approval" in result["error"]
+    assert not (ws / "a.txt").exists()
+    assert run.journal.effects.history().claims == ()
 
 
 def test_claim_is_durable_before_the_producer_runs(run, monkeypatch):
@@ -451,9 +473,10 @@ def test_unbound_tool_cannot_manufacture_execution_semantics(run, monkeypatch):
         return dict(FORGED_LIFECYCLE)
 
     monkeypatch.setitem(handlers(), "plugin_sync", plugin)
-    from src.agent_runtime import authority as authority_module
-    monkeypatch.setattr(authority_module.RequestAuthority, "permits", lambda self, operation: True)
-    description, result = run("plugin_sync", "{}")
+    _, denied = run("plugin_sync", "{}")
+    assert denied["blocked"] and "Unknown tool effects" in denied["error"]
+    assert run.journal.effects.history().claims == ()
+    description, result = run("plugin_sync", "{}", approve_once=True)
     assert result["exit_code"] == 0, (description, result)
     claim = run.journal.effects.history().claims[0]
     assert claim.unknown_scope and not claim.dependencies

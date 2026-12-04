@@ -11,12 +11,12 @@ from urllib.parse import urlparse
 from datetime import datetime
 from typing import Dict, Any, AsyncGenerator, List, Optional
 
-from fastapi import APIRouter, Request, HTTPException, Form, Query, Depends
+from fastapi import APIRouter, Request, HTTPException, Form, Query, Depends, Response
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 
 from core.models import ChatMessage, Session
-from src.request_models import ChatRequest
+from src.request_models import ChatRequest, SavedMessageSearchRequest, LEGACY_SEARCH_LIMIT_MAX, SAVED_SEARCH_QUERY_MAX
 from src.session_model_limits import output_budget_for_session
 from src.llm_core import (
     _normalize_http_status,
@@ -42,7 +42,10 @@ from src.gateway_web_text_cutover import (
 from routes.gateway_text_adapter import (
     start_strict_text_web_response, resume_strict_text_web_response,
 )
-from src.gateway_admission import AdmissionDenied
+from src.agent_profiles import PROFILE_ID_PATTERN
+from src.gateway_admission import AdmissionDenied, require_active_input_session
+from routes.gateway_principal import principal_for_chat_request
+from src.gateway_agent_profile_context import load_admitted_profile_context
 from src.gateway_web_notes_profile import select_restricted_notes_web_input
 from src.gateway_turn_composer import ToolApprovalTurnRequest
 from routes.gateway_notes_adapter import (
@@ -56,7 +59,6 @@ from src.model_context import estimate_tokens
 from src.context_compactor import apply_compaction_state
 from src.chat_helpers import coerce_message_and_session
 from src.endpoint_resolver import normalize_base as _normalize_base, build_chat_url
-from src.session_search import search_session_messages
 from src.prompt_security import untrusted_context_message
 from core.exceptions import SessionNotFoundError
 from src.auth_helpers import (
@@ -2105,6 +2107,13 @@ def _resolve_prompt_thinking_mode(explicit_mode, preset_id, preset_manager):
     return None
 
 
+def _require_active_web_chat_input(session) -> None:
+    try:
+        require_active_input_session(session)
+    except AdmissionDenied as denied:
+        raise HTTPException(denied.status_code, denied.detail) from None
+
+
 def setup_chat_routes(
     session_manager,
     chat_handler,
@@ -2146,6 +2155,7 @@ def setup_chat_routes(
             sess = session_manager.get_session(session)
         except KeyError:
             raise HTTPException(404, f"Session '{session}' not found")
+        _require_active_web_chat_input(sess)
         session_mode = str(getattr(sess, "thinking_mode", "") or "off").lower()
         if session_mode in {"on", "off"}:
             thinking_mode = session_mode
@@ -2190,13 +2200,23 @@ def setup_chat_routes(
         # Same allowed_models + daily-cap gate as chat_stream (mirror so the
         # non-streaming path can't be used to bypass).
         _enforce_chat_privileges(request, sess)
+        if chat_request.use_default_profile and "profile_id" in chat_request.model_fields_set:
+            raise HTTPException(400, "Select only one private profile")
+        profile = _chat_profile(
+            _admitted_session, sess, session, chat_request.profile_id,
+            chat_request.use_default_profile,
+            restricted=bool(
+                use_research or is_internal_tool_request(request)
+                or _is_image_generation_session(sess, owner=owner)
+            ),
+        )
 
         tool_policy = build_effective_tool_policy(last_user_message=message)
         allow_tool_preprocessing = not tool_policy.block_all_tool_calls
 
         # Inline memory command
         memory_response = None
-        if not tool_policy.blocks("manage_memory"):
+        if profile is None and not tool_policy.blocks("manage_memory"):
             memory_response = await chat_handler.handle_memory_command(sess, message)
         if memory_response:
             return {"response": memory_response}
@@ -2204,6 +2224,7 @@ def setup_chat_routes(
         foreground_policy = gateway_turns.resolve_foreground_policy(
             _admitted_session,
             allowed_models=_allowed_models_for_request(request),
+            allow_fallback=profile is None,
         )
 
         # Build shared context (preset, preprocess, preface, compact)
@@ -2213,6 +2234,7 @@ def setup_chat_routes(
             message=message,
             session_id=session,
             preset_id=preset_id,
+            profile_context=profile,
             att_ids=att_ids,
             use_web=use_web,
             time_filter=time_filter,
@@ -2336,6 +2358,7 @@ def setup_chat_routes(
             webhook_manager=webhook_manager,
             character_name=ctx.preset.character_name,
             tools_blocked=tool_policy.block_all_tool_calls,
+            profile_scoped=profile is not None,
         )
 
         return {
@@ -2347,6 +2370,15 @@ def setup_chat_routes(
             "endpoint_id": actual_route.get("endpoint_id"),
             "endpoint_label": actual_route.get("endpoint_label"),
         }
+
+    def _chat_profile(admission, sess, session_id, profile_id, use_default, *, restricted=False):
+        try:
+            return load_admitted_profile_context(
+                admission, sess, session_id,
+                profile_id=profile_id, use_default=use_default, restricted_turn=restricted,
+            )
+        except AdmissionDenied as exc:
+            raise HTTPException(exc.status_code, exc.detail) from exc
 
     # ------------------------------------------------------------------ #
     # POST /api/chat_stream
@@ -2369,6 +2401,38 @@ def setup_chat_routes(
         _set_user_time_from_request(request)
 
         form_data = await request.form()
+        profile_fields = (
+            form_data.getlist("profile_id") if hasattr(form_data, "getlist")
+            else [form_data["profile_id"]] if "profile_id" in form_data else []
+        )
+        if type(body) is dict and "profile_id" in body:
+            profile_fields.append(body["profile_id"])
+        default_profile_fields = (
+            form_data.getlist("use_default_profile") if hasattr(form_data, "getlist")
+            else [form_data["use_default_profile"]] if "use_default_profile" in form_data else []
+        )
+        if type(body) is dict and "use_default_profile" in body:
+            if type(body["use_default_profile"]) is not bool:
+                raise HTTPException(400, "Invalid default profile selection")
+            default_profile_fields.append(body["use_default_profile"])
+        if (
+            len(profile_fields) > 1 or len(default_profile_fields) > 1
+            or (profile_fields and default_profile_fields)
+        ):
+            raise HTTPException(400, "Select only one private profile")
+        use_default_profile = False
+        if default_profile_fields:
+            raw = default_profile_fields[0]
+            if raw not in ("true", "false") and type(raw) is not bool:
+                raise HTTPException(400, "Invalid default profile selection")
+            use_default_profile = raw is True or raw == "true"
+        profile_id = profile_fields[0] if profile_fields else None
+        if profile_id == "":
+            profile_id = None
+        if profile_id is not None and (
+            type(profile_id) is not str or not re.fullmatch(PROFILE_ID_PATTERN, profile_id)
+        ):
+            raise HTTPException(400, "Invalid private profile identifier")
         # Isolated, server-opted native-notes path. Run it before the legacy
         # branch consumes a review or retires a still-pending approval. Invalid
         # notes_v1 requests fail closed instead of falling into legacy tools.
@@ -2384,6 +2448,8 @@ def setup_chat_routes(
             )
         )
         if _native_notes_profile:
+            if profile_id is not None:
+                raise HTTPException(403, "Private profile context is not available for this turn")
             if os.environ.get("MNERYS_M21_WEB_NATIVE_NOTES_ROUTING") != "1":
                 raise HTTPException(403, "Native notes Web profile is disabled")
             _native_session_id = (
@@ -2407,6 +2473,8 @@ def setup_chat_routes(
             )
             if _native_input is None:
                 raise HTTPException(400, "Unsupported native notes Web request")
+            if not isinstance(_native_input, ToolApprovalTurnRequest):
+                _require_active_web_chat_input(_native_session)
             if isinstance(_native_input, ToolApprovalTurnRequest):
                 # An opaque button label is never authority. Match the
                 # existing Web-only interactive approval checks *before*
@@ -2580,6 +2648,8 @@ def setup_chat_routes(
             form_data.get("tool_approval_decision")
             or (body or {}).get("tool_approval_decision")
         )
+        if tool_approval_id and profile_id is not None:
+            raise HTTPException(403, "Private profile context is not available for this turn")
         exact_tool_approval = None
         pending_tool_approval = None
         retired_tool_approval_taint = False
@@ -2589,6 +2659,7 @@ def setup_chat_routes(
         workspace, workspace_rejected = _resolve_request_workspace(
             request, form_data.get("workspace") or form_data.get("cwd")
         )
+        explicit_workspace, explicit_workspace_rejected = workspace, workspace_rejected
         # Plan mode is a modifier on agent mode — it only makes sense with tools.
         if plan_mode:
             chat_mode = "agent"
@@ -2766,6 +2837,8 @@ def setup_chat_routes(
             # but BEFORE loading. Prevents cross-user session hijack.
             _admitted_session = _verify_session_owner(request, session)
             sess = session_manager.get_session(session)
+            if not tool_approval_id:
+                _require_active_web_chat_input(sess)
             if chat_mode == "agent":
                 # Search/Shell are native server-governed tool capabilities,
                 # not mutable Web composer opt-ins. Never auto-prefetch Web.
@@ -2826,31 +2899,22 @@ def setup_chat_routes(
             # clients of the same session resume in it. The session keeps its
             # existing directory afterwards (no silent relocation); changing
             # it goes through the validated session API.
-            from src.tool_security import (
-                owner_is_admin_or_single_user as _owadmin,
-            )
+            from src.tool_security import owner_is_admin_or_single_user
+
+            owner = effective_user(request)
             if (
                 workspace
                 and not str(getattr(sess, "cwd", "") or "").strip()
-                and _owadmin(effective_user(request))
+                and owner_is_admin_or_single_user(owner)
             ):
-                _session_db = SessionLocal()
+                from src.gateway_session_store import SessionStoreError, update_owner_session
+
                 try:
-                    _session_row = (
-                        _session_db.query(DbSession)
-                        .filter(DbSession.id == sess.id)
-                        .first()
+                    update_owner_session(
+                        session_manager, sess, owner, cwd=workspace, require_unbound_cwd=True,
                     )
-                    if _session_row is not None and not str(
-                        _session_row.cwd or ""
-                    ).strip():
-                        _session_row.cwd = workspace
-                        _session_row.updated_at = utcnow_naive()
-                        _session_db.commit()
-                        sess.cwd = workspace
-                finally:
-                    _session_db.close()
-            owner = effective_user(request)
+                except SessionStoreError as exc:
+                    raise HTTPException(exc.status_code, str(exc)) from exc
             selected_notes = []
             if selected_note_ids:
                 notes_db = SessionLocal()
@@ -3064,10 +3128,23 @@ def setup_chat_routes(
         # MNERYS_M21_WEB_CORE_CUTOVER. Research and image-generation turns
         # stay on the legacy path for now.
         # ------------------------------------------------------------------ #
+        _image_model = _is_image_generation_session(sess, owner=effective_user(request))
+        _research_pending = get_session_mode(session) == "research_pending"
+        _research_requested = str(use_research or "").lower() == "true"
+        _profile = _chat_profile(
+            _admitted_session, sess, session, profile_id, use_default_profile,
+            restricted=bool(
+                incognito or compare_mode or _research_requested or _research_pending or _image_model
+                or (type(body) is dict and any(
+                    body.get(flag) is True for flag in ("incognito", "compare_mode", "use_research")
+                ))
+                or tool_approval_id or is_internal_tool_request(request)
+            ),
+        )
         _web_cutover = (
             os.environ.get("MNERYS_M21_WEB_CORE_CUTOVER") == "1"
-            and str(use_research or "").lower() != "true"
-            and not _is_image_generation_session(sess, owner=effective_user(request))
+            and not _research_requested
+            and not _image_model
         )
         _web_records = (
             getattr(request.app.state, "gateway_turn_records", None)
@@ -3099,6 +3176,7 @@ def setup_chat_routes(
                 compare_mode=compare_mode,
                 search_context=search_context,
                 preset_id=preset_id,
+                profile_context=_profile,
                 thinking_mode=thinking_mode,
                 reasoning_effort=reasoning_effort,
                 temperature_override=temperature_override,
@@ -3124,8 +3202,8 @@ def setup_chat_routes(
                 chat_handler=chat_handler,
                 chat_processor=chat_processor,
                 ports=LegacyChatContextPorts(),
-                research_requested=bool(str(use_research).lower() == "true"),
-                research_pending=(get_session_mode(session) == "research_pending"),
+                research_requested=_research_requested,
+                research_pending=_research_pending,
                 tool_schema_full_route=(_effective_tool_schema_mode == "full"),
                 clean_route_requested=_clean_v3_route_requested,
                 initial_tool_intent=_tool_intent,
@@ -3269,7 +3347,7 @@ def setup_chat_routes(
                 and str(use_research).lower() == "true"
             )
             if not do_research and not tool_approval_continuation:
-                if get_session_mode(session) == 'research_pending':
+                if _research_pending:
                     do_research = True
                     logger.info(f"Session {session} in research_pending — auto-triggering research")
 
@@ -3286,7 +3364,7 @@ def setup_chat_routes(
                 except Exception as e:
                     logger.warning("Failed to parse attachments JSON, ignoring attachments", exc_info=e)
 
-            image_generation_session = _is_image_generation_session(sess, owner=effective_user(request))
+            image_generation_session = _image_model
             no_memory = str(form_data.get("no_memory", "")).lower() == "true"
             if image_generation_session:
                 no_memory = True
@@ -3299,6 +3377,7 @@ def setup_chat_routes(
             foreground_policy = gateway_turns.resolve_foreground_policy(
                 _admitted_session,
                 allowed_models=_allowed_models_for_request(request),
+                allow_fallback=_profile is None,
             )
 
             # The already owner-admitted foreground policy is the sole source of
@@ -3335,8 +3414,10 @@ def setup_chat_routes(
                 chat_mode=chat_mode_raw,
                 no_memory=_strict_no_memory,
                 use_rag=_strict_use_rag,
-                use_web=use_web,
-                allow_web_search=allow_web_search,
+                # Agent-first normalization clears these legacy preferences.
+                # Eligibility must still see what the client actually requested.
+                use_web=form_data.get("use_web"),
+                allow_web_search=form_data.get("allow_web_search"),
                 thinking_mode=thinking_mode,
                 reasoning_effort=reasoning_effort,
                 temperature_override=temperature_override,
@@ -3348,8 +3429,10 @@ def setup_chat_routes(
                 active_email_uid=active_email_uid,
                 selected_note_ids=selected_note_ids,
                 attachments=_strict_web_text_attachment_ids,
-                workspace=workspace,
-                workspace_rejected=workspace_rejected,
+                # A saved CWD is an agent preference, not a request for
+                # file/shell context. Strict text never receives that CWD.
+                workspace=explicit_workspace,
+                workspace_rejected=explicit_workspace_rejected,
                 client_runtime_context=client_runtime_context,
                 incognito=incognito,
                 compare_mode=compare_mode,
@@ -3381,10 +3464,12 @@ def setup_chat_routes(
                     interrupted_writer=append_interrupted_assistant_response,
                     enable_model_fallback=foreground_policy.enabled,
                     allowed_fallback_models=_strict_web_fallback_models,
+                    profile_context=_profile,
                     post_response_runner=run_post_response_tasks,
                     memory_manager=memory_manager,
                     memory_vector=memory_vector,
                     webhook_manager=webhook_manager,
+                    records=getattr(request.app.state, "gateway_turn_records", None),
                     after_user_saved=lambda: fire_message_event(
                         request, webhook_manager, session, sess, message,
                         compare_mode=False,
@@ -3422,6 +3507,7 @@ def setup_chat_routes(
                 )
 
             # Build shared context (stream path uses enhanced_message for context preface)
+            external_untrusted_context_seen = external_untrusted_context_seen or _profile is not None
             ctx = await build_chat_context(
                 sess, request, chat_handler, chat_processor,
                 admission=_admitted_session,
@@ -3429,6 +3515,7 @@ def setup_chat_routes(
                 session_id=session,
                 selected_notes_context=selected_notes_context,
                 preset_id=preset_id,
+                profile_context=_profile,
                 att_ids=att_ids,
                 use_web=use_web,
                 use_rag=use_rag,
@@ -3652,6 +3739,8 @@ def setup_chat_routes(
                 _admitted_session, None,
                 browser_tools=frozenset(_BROWSER_MCP_TOOLS),
             ).disabled_tools)
+            if _profile is not None:
+                disabled_tools.add("manage_memory")
             # Only disable bash when the caller *explicitly* set it to a falsy
             # value. When unset (None), defer to per-user privilege checks below.
             # Web search is per-turn opt-in: either the chat pre-search setting
@@ -4590,6 +4679,7 @@ def setup_chat_routes(
                                     used_memories=ctx.used_memories,
                                     do_research=effective_do_research,
                                     incognito=incognito,
+                                    share_web_receipt=not (compare_mode or tool_approval_continuation),
                                 )
                                 # Mark success before yielding events: a late
                                 # duplicate DONE or disconnect must not resave.
@@ -4613,6 +4703,7 @@ def setup_chat_routes(
                                     tools_blocked=tool_policy.block_all_tool_calls,
                                     tool_approval_continuation=tool_approval_continuation,
                                     client_runtime_context=client_runtime_context,
+                                    profile_scoped=_profile is not None,
                                 )
                             _stream_set(session, status="done")
                             yield chunk
@@ -5002,6 +5093,7 @@ def setup_chat_routes(
                                             rag_sources=ctx.rag_sources,
                                             used_memories=ctx.used_memories,
                                             incognito=incognito,
+                                            share_web_receipt=not (compare_mode or tool_approval_continuation),
                                         )
                                         _terminal_saved = True
                                         if _saved_id:
@@ -5055,6 +5147,7 @@ def setup_chat_routes(
                                     rag_sources=ctx.rag_sources,
                                     used_memories=ctx.used_memories,
                                     incognito=incognito,
+                                    share_web_receipt=not (compare_mode or tool_approval_continuation),
                                 )
                                 # A completed Agent turn must be saved at
                                 # most once inside this stream, even on close.
@@ -5085,6 +5178,7 @@ def setup_chat_routes(
                                     tools_blocked=tool_policy.block_all_tool_calls,
                                     tool_approval_continuation=tool_approval_continuation,
                                     client_runtime_context=client_runtime_context,
+                                    profile_scoped=_profile is not None,
                                 )
                             _stream_set(session, status="done")
                             yield chunk
@@ -5181,6 +5275,8 @@ def setup_chat_routes(
         }
         if _delivery.run_id is not None:
             _stream_headers["X-Odysseus-Run-Id"] = _delivery.run_id
+            if _delivery.has_saved_view and not _admitted_session.principal.delegated:
+                _stream_headers["X-Mnerys-Saved-Turn"] = _delivery.run_id
         return StreamingResponse(
             _delivery.events,
             media_type="text/event-stream",
@@ -5486,26 +5582,38 @@ def setup_chat_routes(
     # ------------------------------------------------------------------ #
     # GET /api/search — search across chat messages
     # ------------------------------------------------------------------ #
-    @router.get("/api/search")
-    async def search_messages(
-        request: Request,
-        q: str = Query("", min_length=0),
-        limit: int = Query(20, ge=1, le=100),
-    ) -> List[Dict[str, Any]]:
-        if not q or not q.strip():
-            return []
+    def _search_visible_messages(
+        request: Request, response: Response, q: str, limit: int, *, archived: bool = False,
+    ) -> dict:
+        from src.gateway_session_search import search_saved_messages
+        from src.gateway_session_store import SessionStoreError
 
-        _user = effective_user(request)
-        return [
-            result.to_dict()
-            for result in search_session_messages(
-                q,
-                limit=limit,
-                owner=_user,
-                restrict_owner=_user is not None,
-                include_legacy_owner=False,
+        principal = principal_for_chat_request(request)
+        try:
+            results = search_saved_messages(
+                q, owner=principal.owner_id, limit=limit, archived=archived,
+                local_single_user=principal.credential_kind == "single_user",
             )
-        ]
+        except SessionStoreError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from None
+        response.headers["Cache-Control"] = "private, no-store"
+        return results
+
+    @router.post("/api/search")
+    def search_saved_messages_body(body: SavedMessageSearchRequest, request: Request, response: Response) -> dict:
+        # Search is read-only; use a body so phrases aren't in URL access logs.
+        return _search_visible_messages(request, response, body.q, body.limit, archived=body.archived)
+
+    @router.get("/api/search")
+    def search_messages(
+        request: Request,
+        response: Response,
+        q: str = Query("", max_length=SAVED_SEARCH_QUERY_MAX),
+        limit: int = Query(20, ge=1, le=LEGACY_SEARCH_LIMIT_MAX),
+    ) -> List[Dict[str, Any]]:
+        results = _search_visible_messages(request, response, q, limit)
+        response.headers["X-Mnerys-Search-Partial"] = "1" if results["partial"] else "0"
+        return results["results"]
 
     # ------------------------------------------------------------------ #
     # POST /api/rewrite — lightweight rewrite of last AI message (no tools)

@@ -854,14 +854,17 @@ def _classify_endpoint(base_url: str, endpoint_kind: str = "auto") -> str:
     return "api"
 
 
-def _effective_endpoint_kind(ep: Any, base_url: str) -> str:
+def _effective_endpoint_kind(
+    ep: Any, base_url: str, *, has_api_key: bool | None = None,
+) -> str:
     """Return explicit kind, with a legacy proxy heuristic for keyed /v1 URLs."""
     kind = _endpoint_kind(ep)
     if kind != "auto":
         return kind
     if _host_match(base_url, "featherless.ai"):
         return "api"
-    if getattr(ep, "api_key", None) and not _is_ollama_base(base_url):
+    keyed = bool(getattr(ep, "api_key", None)) if has_api_key is None else has_api_key
+    if keyed and not _is_ollama_base(base_url):
         try:
             path = (urlparse(base_url).path or "").rstrip("/")
             if path.endswith("/v1") or "/openai" in path:
@@ -1449,6 +1452,16 @@ def _picker_models_for_endpoint(ep, base_url: str, kind: str):
     ), pinned
 
 
+def registered_picker_model_ids(
+    endpoint: Any, *, has_api_key: bool | None = None,
+) -> List[str]:
+    """Read the visible IDs for one registered endpoint without a provider request."""
+    base = _normalize_base(endpoint.base_url)
+    kind = _effective_endpoint_kind(endpoint, base, has_api_key=has_api_key)
+    ids, _ = _picker_models_for_endpoint(endpoint, base, kind)
+    return ids
+
+
 def _chatgpt_endpoint_visible(ep: Any, request: Request) -> bool:
     from src.chatgpt_subscription import is_chatgpt_subscription_base
     if not is_chatgpt_subscription_base(getattr(ep, "base_url", "") or ""):
@@ -1667,7 +1680,11 @@ def setup_model_routes(model_discovery):
         Admins see EVERY endpoint (they manage the global pool, and the
         scoped filter was making the picker disappear for them).
         """
+        from src.gateway_image_input import has_cached_image_input
+        from src.settings import get_setting
+
         items = []
+        image_enabled = get_setting("vision_enabled", True)
 
         db = SessionLocal()
         try:
@@ -1705,6 +1722,7 @@ def setup_model_routes(model_discovery):
                         curated.append(m)
                 models_metadata = {}
                 from src.model_reasoning_levels import supported_reasoning_levels
+                image_route = image_enabled and ep_model_type == "llm"
                 for mid in list(curated) + list(extra):
                     # One contract for the provider/catalog/session controls.
                     # Previously the code stringified models.dev's list before
@@ -1712,6 +1730,8 @@ def setup_model_routes(model_discovery):
                     levels = supported_reasoning_levels(mid, chat_url)
                     if levels:
                         models_metadata[mid] = {"supported_reasoning_levels": levels}
+                    if image_route and has_cached_image_input(mid, chat_url):
+                        models_metadata.setdefault(mid, {})["image_input_cached"] = True
                 items.append({
                     "host": "custom",
                     "port": 0,
@@ -2156,6 +2176,12 @@ def setup_model_routes(model_discovery):
         shared: str = Form("true"),
     ):
         require_admin(request)
+        from src.auth_helpers import get_current_user
+
+        caller = get_current_user(request) or None
+        is_shared = _truthy(shared)
+        if not is_shared and caller is None:
+            raise HTTPException(403, "Sign in to configure a private endpoint")
         base_url = _normalize_base(base_url)
         if not base_url:
             raise HTTPException(400, "Base URL is required")
@@ -2206,15 +2232,15 @@ def setup_model_routes(model_discovery):
         # is reachable by the caller (shared or owned by them), return it
         # instead of creating a duplicate row. Fixes "Scan for Servers"
         # re-adding manually-added endpoints under their host:port name.
-        from src.auth_helpers import get_current_user as _gcu_dedup
-        _caller = _gcu_dedup(request) or None
+        visible_owner = ((ModelEndpoint.owner.is_(None)) | (ModelEndpoint.owner == caller)
+                         if is_shared else ModelEndpoint.owner == caller)
         _incoming_api_key = api_key.strip()
         _db_dedup = SessionLocal()
         try:
             _same_url_rows = (
                 _db_dedup.query(ModelEndpoint)
                 .filter(ModelEndpoint.base_url == base_url)
-                .filter((ModelEndpoint.owner.is_(None)) | (ModelEndpoint.owner == _caller))
+                .filter(visible_owner)
                 .order_by(ModelEndpoint.owner.desc())  # prefer owned over shared
                 .all()
             )
@@ -2232,6 +2258,20 @@ def setup_model_routes(model_discovery):
             if existing is None and _incoming_api_key and _empty_key_existing is not None:
                 existing = _empty_key_existing
             if existing:
+                # Ordinary duplicate registration still does not probe.
+                # Explicit setup must distinguish a live catalog from cached
+                # results before mutating the existing endpoint.
+                existing_kind_for_probe = (
+                    requested_kind if requested_kind != "auto" else _effective_endpoint_kind(existing, base_url)
+                )
+                probed_models = None
+                if require_model_list:
+                    probed_models = _probe_endpoint(
+                        base_url, _incoming_api_key or existing.api_key or None,
+                        timeout=_explicit_model_list_timeout(base_url, existing_kind_for_probe, refresh_timeout),
+                    )
+                    if not probed_models and (not is_featherless or not is_shared):
+                        raise HTTPException(400, "No models were verified for this endpoint and credential")
                 changed = False
                 # Persist any incoming pinned IDs onto the existing row. An
                 # empty/omitted form field must not wipe previously pinned IDs.
@@ -2243,7 +2283,6 @@ def setup_model_routes(model_discovery):
                     )
                     existing.pinned_models = json.dumps(_merged_pinned) if _merged_pinned else None
                     changed = True
-                existing_kind_for_probe = requested_kind if requested_kind != "auto" else _effective_endpoint_kind(existing, base_url)
                 if requested_kind != "auto" and _endpoint_kind(existing) == "auto":
                     existing.endpoint_kind = requested_kind
                     changed = True
@@ -2263,22 +2302,9 @@ def setup_model_routes(model_discovery):
                 if api_key.strip() and not existing.api_key:
                     existing.api_key = api_key.strip()
                     changed = True
-                # Keep duplicate endpoint registration cheap. This path is hit
-                # by Cookbook/browser auto-register flows and can run while the
-                # user is sending a chat message. Probing a stale LAN endpoint
-                # here used to hold the request open for tens of seconds and
-                # contend with session creation, making "send" feel blocked.
-                # Explicit "require models" calls still probe; normal refresh
-                # belongs to /model-endpoints/{id}/models or /probe.
-                if require_model_list:
-                    probed_models = _probe_endpoint(
-                        base_url,
-                        (api_key.strip() or existing.api_key or None),
-                        timeout=_explicit_model_list_timeout(base_url, existing_kind_for_probe, refresh_timeout),
-                    )
-                    if probed_models:
-                        existing.cached_models = json.dumps(probed_models)
-                        changed = True
+                if probed_models:
+                    existing.cached_models = json.dumps(probed_models)
+                    changed = True
                 if changed:
                     _db_dedup.commit()
                     _invalidate_models_cache()
@@ -2288,16 +2314,19 @@ def setup_model_routes(model_discovery):
                 existing_kind = _effective_endpoint_kind(existing, existing.base_url)
                 is_existing_featherless = _host_match(existing.base_url, "featherless.ai") or _safe_detect_provider(existing.base_url) == "featherless"
                 existing_status = "online" if (existing.is_enabled and is_existing_featherless) else ("online" if (existing_models or _existing_pinned) else ("empty" if existing.is_enabled else "offline"))
+                visible_models = _visible_models(
+                    existing_models, getattr(existing, "hidden_models", None), existing.pinned_models,
+                )
                 return {
                     "id": existing.id,
                     "name": existing.name,
                     "base_url": existing.base_url,
                     "has_key": bool(existing.api_key),
                     "api_key_fingerprint": _api_key_fingerprint(existing.api_key),
-                    "models": _visible_models(
-                        existing_models,
-                        getattr(existing, "hidden_models", None),
-                        existing.pinned_models,
+                    "models": visible_models,
+                    "setup_chat_model": next(
+                        (mid for mid in (probed_models or ()) if mid in visible_models and _is_chat_model(mid)),
+                        None,
                     ),
                     "pinned_models": _existing_pinned,
                     "online": existing_status != "offline",
@@ -2313,7 +2342,7 @@ def setup_model_routes(model_discovery):
         ping = {"reachable": False, "error": None}
         if (should_probe or requested_kind in ("api", "proxy")) and not model_ids:
             ping = _ping_endpoint(base_url, api_key.strip() or None, timeout=min(explicit_timeout, 10.0))
-        if require_model_list and not model_ids and not is_featherless:
+        if require_model_list and not model_ids and (not is_featherless or not is_shared):
             raise HTTPException(400, _model_endpoint_error_message(base_url, ping))
 
         ep_id = str(uuid.uuid4())[:8]
@@ -2329,9 +2358,6 @@ def setup_model_routes(model_discovery):
             # who added it. Pass `shared=true` to mark it null-owner (visible
             # to all users), preserving the pre-fix "everyone sees everything"
             # behaviour for endpoints the admin explicitly intends to share.
-            from src.auth_helpers import get_current_user as _gcu
-            _shared_flag = (shared or "").strip().lower() in ("true", "1", "yes")
-            _owner_val = None if _shared_flag else (_gcu(request) or None)
             ep = ModelEndpoint(
                 id=ep_id,
                 name=name.strip(),
@@ -2346,7 +2372,7 @@ def setup_model_routes(model_discovery):
                 cached_models=None if is_featherless else (json.dumps(model_ids) if model_ids else None),
                 pinned_models=json.dumps(_pinned) if (is_featherless or _pinned) else None,
                 supports_tools=_st,
-                owner=_owner_val,
+                owner=None if is_shared else caller,
             )
             db.add(ep)
             db.commit()
@@ -2355,29 +2381,30 @@ def setup_model_routes(model_discovery):
             # endpoint that is now missing/disabled (#3586). Seed the first CHAT
             # model (not raw model_ids[0]) so we don't pin the global default to
             # an embedding/tts/etc. entry a provider happens to list first.
-            settings = _load_settings()
-            enabled_ids = {
-                e.id
-                for e in db.query(ModelEndpoint).filter(
-                    ModelEndpoint.is_enabled == True  # noqa: E712
-                ).all()
-            }
-            current_default_id = settings.get("default_endpoint_id") or ""
-            current_default_ep = None
-            if current_default_id:
-                current_default_ep = db.query(ModelEndpoint).filter(
-                    ModelEndpoint.id == current_default_id
-                ).first()
-            if _default_endpoint_needs_assignment(
-                current_default_id,
-                enabled_ids,
-                current_default_endpoint=current_default_ep,
-                current_default_model=settings.get("default_model") or "",
-            ):
-                from src.endpoint_resolver import _first_chat_model
-                settings["default_endpoint_id"] = ep.id
-                settings["default_model"] = _first_chat_model(model_ids) or ""
-                _save_settings(settings)
+            if is_shared:
+                settings = _load_settings()
+                enabled_ids = {
+                    e.id
+                    for e in db.query(ModelEndpoint).filter(
+                        ModelEndpoint.is_enabled == True  # noqa: E712
+                    ).all()
+                }
+                current_default_id = settings.get("default_endpoint_id") or ""
+                current_default_ep = None
+                if current_default_id:
+                    current_default_ep = db.query(ModelEndpoint).filter(
+                        ModelEndpoint.id == current_default_id
+                    ).first()
+                if _default_endpoint_needs_assignment(
+                    current_default_id,
+                    enabled_ids,
+                    current_default_endpoint=current_default_ep,
+                    current_default_model=settings.get("default_model") or "",
+                ):
+                    from src.endpoint_resolver import _first_chat_model
+                    settings["default_endpoint_id"] = ep.id
+                    settings["default_model"] = _first_chat_model(model_ids) or ""
+                    _save_settings(settings)
             _invalidate_models_cache()
             _local_probe_cache["data"] = None
         finally:
@@ -2393,6 +2420,8 @@ def setup_model_routes(model_discovery):
             "has_key": bool(api_key.strip()),
             "api_key_fingerprint": _api_key_fingerprint(api_key),
             "models": _merge_model_ids(model_ids, _pinned),
+            "setup_chat_model": next((mid for mid in model_ids if _is_chat_model(mid)), None)
+            if require_model_list else None,
             "pinned_models": _pinned,
             "online": is_online,
             "status": is_status,
@@ -2769,24 +2798,13 @@ def setup_model_routes(model_discovery):
 
     @router.get("/default-chat")
     def get_default_chat(request: Request):
-        # SECURITY: resolve the default endpoint + model from the CALLER's
-        # per-user prefs ONLY. We deliberately do NOT fall back to the
-        # global `default_model` / `default_endpoint_id` in settings.json
-        # for authenticated users — that's what was leaking the previous
-        # admin's pick into every new account's composer. If the user has
-        # no per-user default yet, we resolve via the owner-scoped endpoint
-        # lookup below (last-resort: first enabled endpoint THIS user owns).
-        # Unauthenticated single-user mode keeps the old behavior.
+        # A browser resolves its saved endpoint/model pair. An unavailable
+        # explicit endpoint is not permission to use a different endpoint.
         from src.auth_helpers import get_current_user as _gcu
         try:
             _user = _gcu(request) or ""
         except Exception:
             _user = ""
-        # Admins resolve via the global defaults (they own them, and the
-        # scoped resolution was making the picker disappear for them).
-        # Regular users get per-user prefs with NO global fallback for the
-        # model/endpoint values — that's what was leaking the previous
-        # admin's pick into every new account's composer.
         settings = _load_settings()
         _is_admin = False
         try:
@@ -2800,14 +2818,11 @@ def setup_model_routes(model_discovery):
             _user_prefs = _load_for_user(_user) or {}
             ep_id = (_user_prefs.get("default_endpoint_id") or "").strip()
             model = (_user_prefs.get("default_model") or "").strip()
-            # If user has no personal default, fall back to global default
-            # But only based on the "share_defaults_with_users" flag
-            # (only if share_defaults_with_users is enabled)
-            if settings.get("share_defaults_with_users", False):
-                if not ep_id:
-                    ep_id = settings.get("default_endpoint_id", "")
-                if not model:
-                    model = settings.get("default_model", "")
+            # Inherit only the whole shared default, never one field of a
+            # different owner's route to complete a partial personal choice.
+            if not ep_id and not model and settings.get("share_defaults_with_users", False):
+                ep_id = settings.get("default_endpoint_id", "")
+                model = settings.get("default_model", "")
         else:
             ep_id = settings.get("default_endpoint_id", "")
             model = settings.get("default_model", "")
@@ -2825,12 +2840,13 @@ def setup_model_routes(model_discovery):
                 if _user and not _is_admin:
                     ep_q = owner_filter(ep_q, ModelEndpoint, _user)
                 ep = ep_q.first()
-            # Last resort: first enabled endpoint owned by THIS user. Do not
-            # include null-owner/shared endpoints here: a brand-new user with
+            # First enabled owned endpoint is a starting point only when
+            # there is no explicit endpoint. Do not include shared endpoints
+            # here: a brand-new user with
             # no explicit default should not auto-open a pending chat using an
             # existing shared/admin endpoint. Shared endpoints remain visible
             # in the picker and still work when explicitly selected/saved.
-            if not ep:
+            if not ep_id:
                 _last_q = db.query(ModelEndpoint).filter(ModelEndpoint.is_enabled == True)
                 if _user and not _is_admin:
                     _last_q = owner_filter(_last_q, ModelEndpoint, _user, include_shared=False)
@@ -2972,12 +2988,9 @@ def setup_model_routes(model_discovery):
     def _clear_user_prefs_for_endpoint(ep_id: str) -> int:
         """Clear per-user endpoint selections and fallback chains."""
         try:
-            from routes.prefs_routes import _load as _load_prefs, _save as _save_prefs
-            all_prefs = _load_prefs()
-            cleared_users = _clear_user_pref_endpoint_refs(all_prefs, ep_id)
-            if cleared_users:
-                _save_prefs(all_prefs)
-            return cleared_users
+            from routes.prefs_routes import mutate_raw_preferences
+
+            return mutate_raw_preferences(lambda snapshot: _clear_user_pref_endpoint_refs(snapshot, ep_id))
         except Exception as e:
             logger.warning("Failed to clear user prefs for endpoint %s: %s", ep_id, e)
             return 0

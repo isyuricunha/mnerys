@@ -18,6 +18,7 @@ import re
 from typing import Optional
 
 from src.memory import MemoryStoreUnreadable
+from src.private_profile_lineage import has_private_profile_lineage
 
 logger = logging.getLogger(__name__)
 
@@ -335,6 +336,8 @@ async def extract_and_store(
 
         # Get last N messages from session
         messages = session.get_context_messages()
+        if has_private_profile_lineage(messages) or has_private_profile_lineage(getattr(session, "history", None)):
+            return
         recent = messages[-CONTEXT_WINDOW:] if len(messages) > CONTEXT_WINDOW else messages
 
         if len(recent) < 2:
@@ -576,6 +579,8 @@ async def update_persona_memory(
             existing_memory = custom.get("persona_memory", "") or ""
 
         messages = session.get_context_messages()
+        if has_private_profile_lineage(messages) or has_private_profile_lineage(getattr(session, "history", None)):
+            return
         recent = messages[-CONTEXT_WINDOW:] if len(messages) > CONTEXT_WINDOW else messages
         if len(recent) < 2:
             return

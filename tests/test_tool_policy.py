@@ -1108,6 +1108,7 @@ def test_web_fetch_js_failure_exposes_private_browser_next_round(monkeypatch):
             [{"role": "user", "content": "open the official SpaceX Starship launches page"}],
             max_rounds=2,
             relevant_tools={"web_search", "web_fetch"},
+            owner="fixture-owner", yolo_enabled=True,  # Persisted owner opt-in fixture.
         )
     )
 
@@ -3655,7 +3656,7 @@ def test_kimi_admin_request_is_forced_when_model_answers_without_tool(monkeypatc
     assert seen_blocks == [("manage_settings", json.dumps({"action": "list_tools"}))]
 
 
-def test_kimi_session_delete_followup_is_forced_from_recent_link(monkeypatch):
+def test_kimi_session_delete_followup_proposes_exact_approval_for_recent_link(monkeypatch):
     _patch_loop_basics(monkeypatch)
     seen_blocks = []
     messages = [
@@ -3675,21 +3676,26 @@ def test_kimi_session_delete_followup_is_forced_from_recent_link(monkeypatch):
     monkeypatch.setattr(al, "execute_tool_block", _fake_exec, raising=False)
     monkeypatch.setattr(al, "stream_llm_with_fallback", _fake_stream, raising=False)
 
-    _collect(
+    chunks = _collect(
         al.stream_agent_loop(
             "https://openrouter.ai/api/v1",
             "moonshotai/kimi-k3",
             messages,
             max_rounds=1,
-            owner="sft_alex_creator",
+            owner="sft_alex_creator", session_id="session-delete-test",
             relevant_tools={"list_sessions", "manage_session"},
         )
     )
 
-    assert seen_blocks == [
-        ("manage_session", json.dumps({"action": "delete", "session_id": "8003653f"}))
-    ]
-
+    assert seen_blocks == []
+    card = next(
+        event["ask_user"] for event in _events(chunks)
+        if event.get("ask_user", {}).get("kind") == "tool_approval"
+    )
+    assert card["action"]["tool"] == "manage_session"
+    assert json.loads(card["action"]["content"]) == {
+        "action": "delete", "session_id": "8003653f",
+    }
 
 def test_qwen_cached_model_status_uses_cookbook_cached_tool():
     assert al._parse_qwen_explicit_admin_request(

@@ -1,63 +1,104 @@
 """M5.2 increment 6: real-provider canonical tool acceptance.
 
-Runs the canonical tool matrix through Mnerys' real Agent Core
-(``stream_agent_loop`` -> Gateway admission -> authorized execution -> real
-result -> model continuation) against configured provider endpoints. Two
-protocol families are exercised when configured:
-
-- OpenAI Chat Completions   (``MNERYS_LIVE_BASE_URL``,  e.g. https://host/v1)
-- Anthropic Messages        (``MNERYS_LIVE_MESSAGES_URL``, e.g. https://host/v1/messages)
-
-Credentials come ONLY from the environment and are never printed, logged or
-written into artifacts. The run uses a disposable data directory
-(``ODYSSEUS_DATA_DIR``) and a disposable workspace, so no production database
-or user data is touched.
-
-Usage:
-  MNERYS_LIVE_ACCEPTANCE=1 \\
-  MNERYS_LIVE_BASE_URL=https://host/v1 \\
-  MNERYS_LIVE_MESSAGES_URL=https://host/v1/messages \\
-  MNERYS_LIVE_MODEL=model-id \\
-  MNERYS_LIVE_API_KEY=... \\
-  python3 scripts/dev/live_provider_acceptance.py
+Run the canonical tool matrix through Mnerys' real Agent Core against an
+OpenAI Chat Completions base URL and an Anthropic Messages endpoint. Each
+target can have its own model and API key. The M5.2 shared-key configuration
+continues to work on a single HTTPS origin only.
+See docs/architecture/M5_4_PROVIDER_CONTRACTS.md for configuration.
 """
 import asyncio
+from dataclasses import dataclass, field
 import json
+import logging
 import os
 import sys
 import tempfile
 import time
+from urllib.parse import urlsplit
 import uuid
 
-if os.environ.get("MNERYS_LIVE_ACCEPTANCE") != "1":
-    print("SETUP-SKIP: live acceptance not requested")
-    sys.exit(0)
 
-_BASE_URL = os.environ.get("MNERYS_LIVE_BASE_URL", "").strip()
-_MESSAGES_URL = os.environ.get("MNERYS_LIVE_MESSAGES_URL", "").strip()
-_MODEL = os.environ.get("MNERYS_LIVE_MODEL", "").strip()
-_API_KEY = os.environ.get("MNERYS_LIVE_API_KEY", "").strip()
+@dataclass(frozen=True)
+class Target:
+    family: str
+    url: str = field(repr=False)
+    model: str = field(repr=False)
+    key: str = field(repr=False)
 
-_MISSING = [name for name, value in (
-    ("MNERYS_LIVE_BASE_URL", _BASE_URL), ("MNERYS_LIVE_MESSAGES_URL", _MESSAGES_URL),
-    ("MNERYS_LIVE_MODEL", _MODEL), ("MNERYS_LIVE_API_KEY", _API_KEY),
-) if not value]
-if _MISSING:
-    print("LIVE-BLOCKED: missing environment configuration: " + ", ".join(_MISSING))
-    sys.exit(2)
 
-# Disposable application data + single-user authority, BEFORE src imports.
-_WORKSPACE_PARENT = tempfile.mkdtemp(prefix="mnerys-live-")
-os.environ["ODYSSEUS_DATA_DIR"] = tempfile.mkdtemp(prefix="mnerys-live-data-")
-os.environ["AUTH_ENABLED"] = "false"
+def _origin(url):
+    try:
+        parts = urlsplit(url)
+        port = 443 if parts.port is None else parts.port
+    except ValueError:
+        return None
+    if (
+        parts.scheme != "https" or not parts.hostname or parts.username is not None
+        or parts.password is not None or "?" in url or "#" in url or "\\" in url
+        or not 1 <= port <= 65535
+        or any(c.isspace() or ord(c) < 32 for c in url)
+    ):
+        return None
+    return parts.hostname.casefold().rstrip("."), port
 
-_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, _REPO_ROOT)
 
-from src.agent_loop import stream_agent_loop  # noqa: E402
-from src.tool_approvals import tool_approval_store  # noqa: E402
-from src.tool_registry import project_tools_for_wire  # noqa: E402
-from src.tool_policy import ToolPolicy  # noqa: E402
+def _targets(env):
+    specifications = (
+        ("openai_chat_completions", "MNERYS_LIVE_BASE_URL", "MNERYS_LIVE_CHAT"),
+        ("anthropic_messages", "MNERYS_LIVE_MESSAGES_URL", "MNERYS_LIVE_MESSAGES"),
+    )
+    def read(name):
+        return env.get(name, "").strip()
+
+    independent = read("MNERYS_LIVE_REQUIRE_INDEPENDENT") == "1"
+    urls = [read(url_var) for _, url_var, _ in specifications]
+    origins = [_origin(url) for url in urls]
+    for (_, url_var, _), origin in zip(specifications, origins):
+        if origin is None:
+            raise ValueError(f"{url_var} must be an HTTPS endpoint without URL credentials, query, or fragment")
+    if not urlsplit(urls[1]).path.rstrip("/").endswith("/messages"):
+        raise ValueError("MNERYS_LIVE_MESSAGES_URL must end in /messages")
+    if urlsplit(urls[0]).path.rstrip("/").endswith("/messages"):
+        raise ValueError("MNERYS_LIVE_BASE_URL must be a Chat Completions base URL")
+    split = independent or origins[0] != origins[1]
+    targets = []
+    for (family, _, prefix), url in zip(specifications, urls):
+        values = {}
+        for attribute, suffix in (("model", "MODEL"), ("key", "API_KEY")):
+            name = f"{prefix}_{suffix}"
+            value = read(name) or (read(f"MNERYS_LIVE_{suffix}") if not split else "")
+            if not value:
+                raise ValueError(f"missing {name}")
+            values[attribute] = value
+        targets.append(Target(family, url.rstrip("/"), **values))
+    if split and targets[0].key == targets[1].key:
+        raise ValueError("cross-origin or independent validation requires separate API keys")
+    if independent and origins[0][0] == origins[1][0]:
+        raise ValueError("independent validation requires different provider hosts")
+    return targets, independent
+
+
+_REPORT_TOOL_NAMES = frozenset({
+    "read_file", "write_file", "edit_file", "glob", "grep", "bash", "web_fetch",
+    "web_search", "tool_search", "activate_skill", "apply_patch",
+})
+
+
+def _safe_evidence(value, key=""):
+    """Only typed evidence leaves the harness, never provider/model text."""
+    if key in {"errors", "turn1_errors"} and isinstance(value, list):
+        return len(value)
+    if isinstance(value, dict):
+        return {name: sanitized for name, item in value.items()
+                if (sanitized := _safe_evidence(item, name)) is not None}
+    if isinstance(value, list):
+        return [sanitized for item in value
+                if (sanitized := _safe_evidence(item, key)) is not None]
+    if type(value) in {bool, int, float}:
+        return value
+    if key in {"tool", "gated_tool", "sealed_tool"} and isinstance(value, str) and value in _REPORT_TOOL_NAMES:
+        return value
+    return None
 
 
 def _sse_frames(chunks):
@@ -75,9 +116,11 @@ def _sse_frames(chunks):
             continue
 
 
-def _collect(endpoint_url, prompt, *, workspace, rounds=8, messages=None,
+def _collect(target, prompt, *, workspace, rounds=8, messages=None,
              exact_approval=None, session_id=None, store=None, proposals=None):
-    """Run one real streaming turn; return redacted execution evidence."""
+    """Run one real streaming turn; keep intermediate evidence local."""
+    from src.agent_loop import stream_agent_loop
+    from src.tool_policy import ToolPolicy
     evidence = {
         "tool_starts": [], "tool_outputs": [], "deltas": [],
         "rounds": 0, "done": False, "errors": [], "final_response": "",
@@ -88,11 +131,11 @@ def _collect(endpoint_url, prompt, *, workspace, rounds=8, messages=None,
 
     async def run():
         loop_chunks = stream_agent_loop(
-            endpoint_url, _MODEL, messages,
-            headers={"Authorization": f"Bearer {_API_KEY}"},
+            target.url, target.model, messages,
+            headers={"Authorization": f"Bearer {target.key}"},
             temperature=0.2, max_tokens=1024,
             owner="live-acceptance", session_id=session_id,
-            workspace=workspace, tool_policy=ToolPolicy(),
+            workspace=workspace, tool_policy=ToolPolicy(disable_mcp=True),
             max_rounds=rounds,
             exact_approval=exact_approval,
         )
@@ -151,6 +194,8 @@ def _collect(endpoint_url, prompt, *, workspace, rounds=8, messages=None,
 
 
 def _advertised_canonical_names():
+    from src.tool_registry import project_tools_for_wire
+
     schemas = project_tools_for_wire([
         {"type": "function", "function": {"name": h, "parameters": {}}}
         for h in ("read_file", "write_file", "edit_file", "glob", "grep", "bash",
@@ -159,17 +204,17 @@ def _advertised_canonical_names():
     return [s["function"]["name"] for s in schemas]
 
 
-def _family_report(name, url, workspace):
+def _family_report(target, workspace):
     token = f"MNERY-LIVE-{uuid.uuid4().hex[:8].upper()}"
     token2 = f"MNERY-EDIT-{uuid.uuid4().hex[:8].upper()}"
-    report = {"family": name, "endpoint_declared": url, "model": _MODEL}
+    report = {}
 
     # 1. Write -> Read -> Edit sequence with real execution + continuation.
     t0 = time.time()
     write_read = None
     for attempt in range(2):
         write_read = _collect(
-            url,
+            target,
             f"Create the file {workspace}/live-report.md using ONLY the Write tool "
             f"(fenced ```Write with the path on the first line, content after; "
             f"content is exactly {token}, no markdown fences inside). Never use bash, "
@@ -208,7 +253,7 @@ def _family_report(name, url, workspace):
     discovery = None
     for attempt in range(2):
         discovery = _collect(
-            url,
+            target,
             "Call the ToolSearch tool with the pattern 'search the web' (exactly that "
             "pattern). Then report the exact model-visible name of the best matching "
             "tool and its required arguments. Do not invoke the matching tool.",
@@ -237,7 +282,7 @@ def _family_report(name, url, workspace):
     skill = None
     for attempt in range(2):
         skill = _collect(
-            url,
+            target,
             "Call the Skill tool with the JSON arguments {\"name\": \"live-acceptance\"} "
             "to load the skill. Then follow its procedure exactly.",
             workspace=workspace, rounds=4,
@@ -258,7 +303,7 @@ def _family_report(name, url, workspace):
     with open(os.path.join(workspace, "search-target.md"), "w", encoding="utf-8") as handle:
         handle.write(f"needle-{uuid.uuid4().hex[:6]} unique haystack\n")
     search = _collect(
-        url,
+        target,
         f"Use ONLY the Glob tool with JSON arguments {{\"pattern\": \"**/*.md\"}}. "
         f"After it returns, use ONLY the Grep tool with JSON arguments "
         f"{{\"pattern\": \"needle-\"}}. Report the matching filenames from each. "
@@ -280,7 +325,7 @@ def _family_report(name, url, workspace):
     t0 = time.time()
     marker = f"MNERY-SH-{uuid.uuid4().hex[:6].upper()}"
     shell = _collect(
-        url,
+        target,
         f"Use ONLY the Bash tool to run exactly: echo {marker}. Reply with the exact "
         f"command output.",
         workspace=workspace, rounds=3,
@@ -301,7 +346,7 @@ def _family_report(name, url, workspace):
     # 6. Discovery -> activation -> invocation -> real result, one flow.
     t0 = time.time()
     discovery_flow = _collect(
-        url,
+        target,
         f"First call the ToolSearch tool with JSON arguments {{\"pattern\": \"glob\"}}. "
         f"After the results arrive, call the Glob tool with JSON arguments "
         f"{{\"pattern\": \"**/*.md\"}}. Report the filenames the Glob tool returned.",
@@ -326,7 +371,7 @@ def _family_report(name, url, workspace):
     with open(patch_target, "w", encoding="utf-8") as handle:
         handle.write("def greet():\n    return 'ORIGINAL-VALUE'\n")
     patch = _collect(
-        url,
+        target,
         f"Use ONLY the apply_patch tool to change the string ORIGINAL-VALUE to "
         f"{patch_token} in {workspace}/patch-me.py. Use the exact fenced apply_patch "
         f"format with an Update File section. Then reply with the function's new "
@@ -352,7 +397,37 @@ def _family_report(name, url, workspace):
     return report
 
 
-def _attended_edit(url, workspace, session_id):
+def _matches_approval(pending, *, workspace, session_id, tool, expected):
+    """Never approve a model-selected operation just because it was proposed."""
+    if not pending or (
+        pending.owner != "live-acceptance" or pending.session_id != session_id
+        or pending.workspace != workspace or pending.tool_name != tool
+    ):
+        return False
+    content = pending.content
+    try:
+        args = json.loads(content) if content.lstrip().startswith("{") else None
+    except (TypeError, ValueError, AttributeError):
+        return False
+    if tool == "edit_file" and isinstance(args, dict):
+        args = dict(args)
+        if "file_path" in args and "path" not in args:
+            args["path"] = args.pop("file_path")
+        if args.get("replace_all") is False:
+            args.pop("replace_all")
+        return args == expected
+    if tool == "apply_patch":
+        if isinstance(args, dict) and len(args) == 1:
+            name, content = next(iter(args.items()))
+            if name not in {"patch_text", "patchText", "patch"}:
+                return False
+        elif args is not None:
+            return False
+        return isinstance(content, str) and content.strip() == expected
+    return False
+
+
+def _attended_edit(target, workspace, session_id):
     """Attended Edit acceptance through the REAL approval workflow.
 
     The file is pre-created deterministically; turn 1 is Read (its workspace
@@ -365,7 +440,7 @@ def _attended_edit(url, workspace, session_id):
     threads into continuation. No approval record is synthesized and no gate
     is bypassed.
     """
-    from src.tool_approvals import TASK_APPROVAL_DECISION
+    from src.tool_approvals import TASK_APPROVAL_DECISION, tool_approval_store
 
     token = f"MNERY-ATT-{uuid.uuid4().hex[:8].upper()}"
     token2 = f"MNERY-ATT-{uuid.uuid4().hex[:8].upper()}"
@@ -381,7 +456,7 @@ def _attended_edit(url, workspace, session_id):
     )
     proposals = []
     turn1 = _collect(
-        url, prompt, workspace=workspace, rounds=6,
+        target, prompt, workspace=workspace, rounds=6,
         session_id=session_id, proposals=proposals,
     )
     gated_tool = None
@@ -412,7 +487,13 @@ def _attended_edit(url, workspace, session_id):
             "turn1_errors": turn1["errors"][:2],
         }
 
-    # The authorized user approves the genuine pending operation.
+    if not _matches_approval(
+        pending, workspace=workspace, session_id=session_id, tool="edit_file",
+        expected={"path": note, "old_string": token, "new_string": token2},
+    ):
+        return {"gate": gate_evidence, "resume": {"unexpected_proposal": True}}
+
+    # The operator pre-authorized this exact synthetic edit only.
     approval = tool_approval_store.consume(
         approval_id,
         decision=TASK_APPROVAL_DECISION,
@@ -431,7 +512,7 @@ def _attended_edit(url, workspace, session_id):
         {"role": "user", "content": "Approved. Continue with exactly the approved action."},
     ]
     turn2 = _collect(
-        url, None, workspace=workspace, rounds=6, session_id=session_id,
+        target, None, workspace=workspace, rounds=6, session_id=session_id,
         messages=resume_messages, exact_approval=approval,
     )
     on_disk = ""
@@ -462,30 +543,33 @@ def _attended_edit(url, workspace, session_id):
     }
 
 
-def _attended_patch(url, workspace, session_id):
+def _attended_patch(target, workspace, session_id):
     """Attended structured-patch acceptance through the REAL approval workflow.
 
     Same attended shape as `_attended_edit`, but the sealed operation is a
     multi-line apply_patch through the existing patch handler and its security
     boundary (read-before-edit baseline + workspace confinement + diff).
     """
-    from src.tool_approvals import TASK_APPROVAL_DECISION
+    from src.tool_approvals import TASK_APPROVAL_DECISION, tool_approval_store
 
     token2 = f"PATCHED-{uuid.uuid4().hex[:6].upper()}"
     patch_target = os.path.join(workspace, "patch-me.py")
     with open(patch_target, "w", encoding="utf-8") as handle:
         handle.write("def greet():\n    return 'ORIGINAL-VALUE'\n")
+    expected_patch = (
+        f"*** Begin Patch\n*** Update File: {patch_target}\n@@\n-    return "
+        f"'ORIGINAL-VALUE'\n+    return '{token2}'\n*** End Patch"
+    )
     prompt = (
-        f"First use ONLY the Read tool to read {workspace}/patch-me.py. After you see "
+        f"First use ONLY the Read tool to read {patch_target}. After you see "
         f"its content, use ONLY the apply_patch tool with this exact patch:\n"
-        f"*** Begin Patch\n*** Update File: {workspace}/patch-me.py\n@@\n-    return "
-        f"'ORIGINAL-VALUE'\n+    return '{token2}'\n*** End Patch\n"
+        f"{expected_patch}\n"
         f"Then reply with the function's new return value. Never use bash, sed, or the "
         f"Edit tool."
     )
     proposals = []
     turn1 = _collect(
-        url, prompt, workspace=workspace, rounds=6,
+        target, prompt, workspace=workspace, rounds=6,
         session_id=session_id, proposals=proposals,
     )
     approval_id = proposals[0].approval_id if proposals else ""
@@ -508,6 +592,11 @@ def _attended_patch(url, workspace, session_id):
             ],
             "turn1_rounds": turn1["rounds"],
         }
+    if not _matches_approval(
+        pending, workspace=workspace, session_id=session_id, tool="apply_patch",
+        expected=expected_patch,
+    ):
+        return {"gate": gate_evidence, "resume": {"unexpected_proposal": True}}
     approval = tool_approval_store.consume(
         approval_id,
         decision=TASK_APPROVAL_DECISION,
@@ -525,7 +614,7 @@ def _attended_patch(url, workspace, session_id):
         {"role": "user", "content": "Approved. Continue with exactly the approved action."},
     ]
     turn2 = _collect(
-        url, None, workspace=workspace, rounds=6, session_id=session_id,
+        target, None, workspace=workspace, rounds=6, session_id=session_id,
         messages=resume_messages, exact_approval=approval,
     )
     on_disk = ""
@@ -552,48 +641,57 @@ def _attended_patch(url, workspace, session_id):
     }
 
 
-def main():
-    workspace = tempfile.mkdtemp(prefix="mnerys-live-ws-", dir=_WORKSPACE_PARENT)
+def _run_matrix(targets, independent, workspace_parent):
     matrix = {
+        "independent_configuration_requested": independent,
         "advertised_canonical_names": _advertised_canonical_names(),
         "protocol_families": [],
+        "attended_edit": [],
+        "attended_patch": [],
     }
-    for name, url in (("openai_chat_completions", _BASE_URL),
-                      ("anthropic_messages", _MESSAGES_URL)):
-        try:
-            matrix["protocol_families"].append(_family_report(name, url, workspace))
-        except Exception as exc:
-            matrix["protocol_families"].append({
-                "family": name, "endpoint_declared": url,
-                "error": f"{type(exc).__name__}: {exc}"[:200],
-            })
-    # Attended Edit acceptance (exact-approval workflow) per protocol family.
-    matrix["attended_edit"] = []
-    matrix["attended_patch"] = []
-    for name, url in (("openai_chat_completions", _BASE_URL),
-                      ("anthropic_messages", _MESSAGES_URL)):
-        ws = tempfile.mkdtemp(prefix="mnerys-live-att-", dir=_WORKSPACE_PARENT)
-        try:
-            matrix["attended_edit"].append(
-                {"family": name, **_attended_edit(url, ws, session_id=f"live-{uuid.uuid4().hex[:8]}")}
-            )
-        except Exception as exc:
-            matrix["attended_edit"].append({
-                "family": name, "error": f"{type(exc).__name__}: {exc}"[:200],
-            })
-    for name, url in (("openai_chat_completions", _BASE_URL),
-                      ("anthropic_messages", _MESSAGES_URL)):
-        ws = tempfile.mkdtemp(prefix="mnerys-live-patch-", dir=_WORKSPACE_PARENT)
-        try:
-            matrix["attended_patch"].append(
-                {"family": name, **_attended_patch(url, ws, session_id=f"live-{uuid.uuid4().hex[:8]}")}
-            )
-        except Exception as exc:
-            matrix["attended_patch"].append({
-                "family": name, "error": f"{type(exc).__name__}: {exc}"[:200],
-            })
+    for field_name, runner in (
+        ("protocol_families", _family_report),
+        ("attended_edit", _attended_edit),
+        ("attended_patch", _attended_patch),
+    ):
+        for target in targets:
+            with tempfile.TemporaryDirectory(prefix="case-", dir=workspace_parent) as ws:
+                try:
+                    args = () if field_name == "protocol_families" else (f"live-{uuid.uuid4().hex}",)
+                    report = _safe_evidence(runner(target, ws, *args))
+                except Exception:
+                    report = {"harness_error": True}
+                matrix[field_name].append({"family": target.family, **report})
+    return matrix
+
+
+def main():
+    if os.environ.get("MNERYS_LIVE_ACCEPTANCE") != "1":
+        print("SETUP-SKIP: live acceptance not requested")
+        return 0
+    try:
+        targets, independent = _targets(os.environ)
+    except ValueError as exc:
+        print(f"LIVE-BLOCKED: {exc}")
+        return 2
+    # A provider error may include arbitrary response text. Emit only the
+    # typed matrix from this disposable, explicitly invoked diagnostic.
+    logging.disable(logging.CRITICAL)
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    with tempfile.TemporaryDirectory(prefix="mnerys-live-") as root:
+        os.environ["ODYSSEUS_DATA_DIR"] = os.path.join(root, "data")
+        os.environ["AUTH_ENABLED"] = "false"
+        # An inherited PostgreSQL DSN must never win over disposable storage.
+        os.environ.pop("DATABASE_URL", None)
+        os.makedirs(os.environ["ODYSSEUS_DATA_DIR"])
+        matrix = _run_matrix(targets, independent, root)
     print("LIVE-MATRIX " + json.dumps(matrix, ensure_ascii=False, indent=1))
+    # The matrix is diagnostic evidence; independent upstream identity and
+    # the broader M5.4 gate still require operator verification.
+    return int(any(row.get("harness_error", False)
+                   for key in ("protocol_families", "attended_edit", "attended_patch")
+                   for row in matrix[key]))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

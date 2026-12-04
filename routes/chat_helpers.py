@@ -17,6 +17,8 @@ from src.endpoint_resolver import normalize_base
 from src.context_compactor import maybe_compact, trim_for_context
 from src.model_context import estimate_tokens, get_context_length
 from src.auth_helpers import effective_user
+from src.gateway_agent_profile_context import AdmittedProfileContext
+from src.private_profile_lineage import PRIVATE_PROFILE_LINEAGE, has_private_profile_lineage
 from src.gateway_admission import AdmittedSession, AdmissionDenied
 from src.gateway_context_admission import owner_for_admitted_context
 from src.gateway_context_ports import ChatContextPorts
@@ -159,7 +161,7 @@ def _append_sft_trace_record(
     message_id: Any = None,
 ) -> None:
     """Append one training-ready trace record for synthetic SFT users."""
-    if not _sft_trace_capture_enabled(owner):
+    if not _sft_trace_capture_enabled(owner) or has_private_profile_lineage(getattr(sess, "history", None)):
         return
     try:
         from src.constants import DATA_DIR
@@ -409,6 +411,11 @@ def _enforce_chat_privileges(request, sess) -> None:
     if not auth_manager:
         return
 
+    enforce_owner_chat_limits(auth_manager, user, sess)
+
+
+def enforce_owner_chat_limits(auth_manager, user: str, sess) -> dict:
+    """Apply the Web model/quota limits to a server-verified owner."""
     privs = auth_manager.get_privileges(user) or {}
 
     # Explicit "block everything" sentinel takes precedence over the
@@ -424,7 +431,7 @@ def _enforce_chat_privileges(request, sess) -> None:
 
     cap = int(privs.get("max_messages_per_day") or 0)
     if cap <= 0:
-        return
+        return privs
 
     from datetime import datetime as _dt, timedelta as _td
     from core.database import Session as _DbSess, ChatMessage as _Cm
@@ -442,6 +449,7 @@ def _enforce_chat_privileges(request, sess) -> None:
         db.close()
     if count >= cap:
         raise HTTPException(429, f"Daily message limit reached ({cap}). Try again in 24 hours.")
+    return privs
 
 
 def needs_auto_name(name: str) -> bool:
@@ -466,6 +474,8 @@ def fallback_session_title(text: str, *, max_words: int = 6) -> str:
 
 async def auto_name_session(session_manager, sess):
     """Generate a short title for a session from its first user message."""
+    if has_private_profile_lineage(getattr(sess, "history", None)):
+        return
     try:
         from src.llm_core import llm_call_async
         from src.task_endpoint import resolve_task_endpoint
@@ -673,6 +683,7 @@ def add_user_message(
     incognito: bool = False,
     interaction_mode: str | None = None,
     auto_escalated: bool = False,
+    profile_scoped: bool = False,
 ):
     """Add user message to session history and update session name.
     Incognito messages must not mutate persistent session history, even in
@@ -686,8 +697,13 @@ def add_user_message(
         user_meta["interaction_mode"] = interaction_mode
     if auto_escalated:
         user_meta["auto_escalated"] = True
+    if profile_scoped:
+        user_meta[PRIVATE_PROFILE_LINEAGE] = True
     clean_content = strip_tui_local_context(preprocessed.user_content)
-    sess.add_message(ChatMessage("user", clean_content, metadata=user_meta or None))
+    saved = ChatMessage("user", clean_content, metadata=user_meta or None)
+    sess.add_message(saved)
+    if profile_scoped and not any(message is saved for message in reversed(sess.history)):
+        raise RuntimeError("Could not record the private-profile transcript before the model call")
     chat_handler.update_session_name_if_needed(sess, preprocessed.text_for_context)
 
 
@@ -930,12 +946,12 @@ class LegacyChatContextPorts:
 
     def append_user_message(
         self, session, chat_handler, preprocessed, *,
-        incognito, interaction_mode, auto_escalated,
+        incognito, interaction_mode, auto_escalated, profile_scoped=False,
     ):
         return add_user_message(
             session, chat_handler, preprocessed, incognito=incognito,
             interaction_mode=interaction_mode,
-            auto_escalated=auto_escalated,
+            auto_escalated=auto_escalated, profile_scoped=profile_scoped,
         )
 
     def append_private_message(self, session_id, role, content, metadata):
@@ -1022,6 +1038,7 @@ async def build_chat_context(
     auto_escalated: bool = False,
     context_resolution=None,
     admission: AdmittedSession | None = None,
+    profile_context: AdmittedProfileContext | None = None,
 ) -> ChatContext:
     """HTTP adapter that retains the existing public call signature.
 
@@ -1043,6 +1060,8 @@ async def build_chat_context(
         message=message, session_id=session_id,
         selected_notes_context=selected_notes_context,
         preset_id=preset_id,
+        profile_context=profile_context,
+        profile_admission=admission,
         att_ids=att_ids,
         use_web=use_web,
         use_rag=use_rag,
@@ -1096,12 +1115,16 @@ async def build_chat_context_core(
     context_resolution=None,
     on_user_message_persisted: Callable[[], None] | None = None,
     ports: ChatContextPorts | None = None,
+    profile_context: AdmittedProfileContext | None = None,
+    profile_admission: AdmittedSession | None = None,
 ) -> ChatContext:
     """Legacy entry point; bind inherited services before calling the shared Core."""
     return await assemble_chat_context(
         sess, user, chat_handler, chat_processor, message, session_id,
         selected_notes_context=selected_notes_context,
         preset_id=preset_id,
+        profile_context=profile_context,
+        profile_admission=profile_admission,
         att_ids=att_ids,
         use_web=use_web,
         use_rag=use_rag,
@@ -1556,6 +1579,7 @@ def run_post_response_tasks(
     allow_background_extraction: bool = True,
     preset_manager=None,
     persona_memory_schema: str = "general",
+    allow_model_autoname: bool = True,
 ):
     """Fire background tasks after a completed response: memory extraction, webhooks, auto-name, skill extraction.
 
@@ -1572,6 +1596,9 @@ def run_post_response_tasks(
     turn's request too.
     """
     _extraction_jobs: list = []
+    # Also checked inside the scheduled consumers, after any async wait.
+    if has_private_profile_lineage(getattr(sess, "history", None)):
+        allow_background_extraction = allow_model_autoname = False
 
     # Memory extraction — only every 4th message pair to avoid excess LLM calls
     _msg_count = len(sess.history) if hasattr(sess, 'history') else 0
@@ -1669,5 +1696,5 @@ def run_post_response_tasks(
         })
 
     # Auto-name
-    if needs_auto_name(sess.name):
+    if allow_model_autoname and needs_auto_name(sess.name):
         _spawn_bg(auto_name_session_after_stream(session_id, session_manager, sess))

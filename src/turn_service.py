@@ -92,6 +92,7 @@ class TurnService:
         web_strict_text: bool = False,
         web_native_notes: bool = False,
         run_id: str | None = None,
+        on_drained=None,
     ) -> TypedTurnStream:
         """Use the original detached run manager for trusted typed events.
 
@@ -110,6 +111,8 @@ class TurnService:
             web_native_notes=web_native_notes,
             run_id=run_id,
         )
+        if on_drained is not None:
+            run.task.add_done_callback(lambda task: on_drained("stopped" if task.cancelled() else run.status))
         return TypedTurnStream(
             run_id=run.run_id, outcome=outcome,
             events=agent_runs.subscribe(session_id, run, typed=True),

@@ -10,7 +10,6 @@ import {fileURLToPath} from 'node:url';
 import {expectedNoteTitles} from './note_test_oracle.mjs';
 
 const root = path.resolve(new URL('..', import.meta.url).pathname);
-const upstream = process.env.ENDPOINT_URL || (() => { throw new Error("ENDPOINT_URL is required"); })();
 const hash = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const userText = body => body.messages.findLast(m=>m.role==='user')?.content;
 const titleNorm = s => String(s || '').trim().toLowerCase().replace(/^reminder\s*:\s*/, '').replace(/\s+/g,' ');
@@ -102,7 +101,7 @@ export function auditHistory(request, priorRequests, ids, savedEvidence=null) {
     forced_tool_choice:request.tool_choice || null};
 }
 
-async function completion(body) {
+async function completion(upstream, body) {
   const started=performance.now();
   let buffer='',firstDelta=null,firstTool=null,usage={},finish=null,content='',reasoningChars=0;
   const calls=new Map();
@@ -148,6 +147,8 @@ async function completion(body) {
 }
 
 async function main() {
+  const upstream = process.env.ENDPOINT_URL;
+  if (!upstream) throw new Error("ENDPOINT_URL is required");
   const stamp=new Date().toISOString().replace(/[:.]/g,'-');
   const formatting=process.env.EXPERIMENT==='result_format';
   const prefix=formatting?'result-format':'schema-thinking';
@@ -232,7 +233,7 @@ print(c.execute('SELECT count(*) FROM model_endpoints WHERE id=?',(ident,)).fetc
           const sameSchemas=hash(body.tools)===hash(request.tools);
           if(!otherMessagesUnchanged || !sameSchemas || body.chat_template_kwargs.enable_thinking!==false)
             throw Error('Non-format change in formatting comparison');
-          const result=await completion(body);
+          const result=await completion(upstream, body);
           run.variants.push({variant,other_messages_unchanged:otherMessagesUnchanged,
             schemas_unchanged:sameSchemas,lossless_result:true,
             result_chars:body.messages[noteIndex].content.length,
@@ -254,7 +255,7 @@ print(c.execute('SELECT count(*) FROM model_endpoints WHERE id=?',(ident,)).fetc
         const body={...structuredClone(request),max_tokens:2048,
           tools:variant==='full_off'?full:request.tools,
           chat_template_kwargs:{...request.chat_template_kwargs,enable_thinking:variant==='compact_on'}};
-        const result=await completion(body);
+        const result=await completion(upstream, body);
         run.variants.push({variant,messages_sha256:hash(body.messages),
           ...scoreCalls(result.calls,records,expected),metrics:result.metrics});
         save();
@@ -266,7 +267,7 @@ print(c.execute('SELECT count(*) FROM model_endpoints WHERE id=?',(ident,)).fetc
       run.progressive={triggered:failed};
       if(failed && second) {
         const remaining=ui.turns.at(-1).remaining_fixture_titles;
-        const result=await completion({...structuredClone(second),max_tokens:2048,
+        const result=await completion(upstream, {...structuredClone(second),max_tokens:2048,
           chat_template_kwargs:{...second.chat_template_kwargs,enable_thinking:true}});
         run.progressive={triggered:true,...scoreCalls(result.calls,records,remaining.filter(t=>expected.includes(t))),
           metrics:result.metrics,scope:'Error-round recovery proposal only; not executed or timed end-to-end.'};

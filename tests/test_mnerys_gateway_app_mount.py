@@ -28,5 +28,5 @@ def test_app_wires_the_gateway_api_into_the_shared_state():
     assert "app.state.tool_discovery = sorted(BUILTIN_TOOL_DESCRIPTIONS)" in APP_SOURCE
 
 
-def test_model_snapshot_uses_enabled_endpoints_only():
-    assert "ModelEndpoint.is_enabled.is_(True)" in APP_SOURCE
+def test_model_snapshot_wires_the_owner_and_database_to_the_shared_catalog():
+    assert "return list_gateway_models(SessionLocal, owner)" in APP_SOURCE

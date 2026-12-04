@@ -810,39 +810,18 @@ from src.tool_index import BUILTIN_TOOL_DESCRIPTIONS
 from src.turn_service import turn_service
 
 
-def _gateway_model_snapshot() -> list[dict]:
-    """Deterministic model discovery: enabled endpoints, names only."""
-    import json as _json
+def _gateway_model_snapshot(owner: str) -> list[dict]:
+    from src.gateway_model_catalog import list_gateway_models
 
-    items: list[dict] = []
-    try:
-        with SessionLocal() as db:
-            rows = db.query(ModelEndpoint).filter(
-                ModelEndpoint.is_enabled.is_(True),
-            ).all()
-        for row in rows:
-            host = str(row.base_url or "").split("//")[-1].split("/")[0]
-            cached = row.cached_models
-            if isinstance(cached, str):
-                try:
-                    cached = _json.loads(cached)
-                except ValueError:
-                    cached = None
-            names = cached if isinstance(cached, list) else None
-            # Without cached model IDs the endpoint announces nothing: the
-            # row has no single-model column, and probing is not allowed here.
-            for name in names or ():
-                if str(name).strip():
-                    items.append({"id": str(name), "host": host})
-    except Exception:
-        logger.warning("Gateway model discovery snapshot failed", exc_info=True)
-    return items
+    return list_gateway_models(SessionLocal, owner)
 
 
 app.state.gateway_turns = gateway_turns
 app.state.turn_service = turn_service
 app.state.tool_approval_store = tool_approval_store
 app.state.model_discovery = _gateway_model_snapshot
+from src.gateway_workflow_views import GatewayWorkflowViews
+app.state.gateway_workflow_views = GatewayWorkflowViews(SessionLocal)
 app.state.tool_discovery = sorted(BUILTIN_TOOL_DESCRIPTIONS)
 app.state.chat_handler = chat_handler
 app.state.chat_processor = chat_processor
@@ -854,6 +833,10 @@ app.state.gateway_turn_records = SqlTurnRecords(
     SessionLocal, _GatewayTurn, _GatewayTurnEvent, _GatewayApproval,
 )
 app.include_router(gateway_api_router)
+from routes.turn_view_routes import router as turn_view_router
+app.include_router(turn_view_router)
+from routes.workflow_view_routes import router as workflow_view_router
+app.include_router(workflow_view_router)
 
 # GitHub Copilot device-flow login
 from routes.copilot_routes import setup_copilot_routes
@@ -892,8 +875,19 @@ from routes.editor_draft_routes import setup_editor_draft_routes
 app.include_router(setup_editor_draft_routes())
 
 # Scheduled tasks + event bus
+from src.gateway_reminders import GatewayReminders, active_account_epoch
 from src.task_scheduler import TaskScheduler
-task_scheduler = TaskScheduler(session_manager)
+
+app.state.gateway_reminders = GatewayReminders(
+    SessionLocal, lambda owner: active_account_epoch(auth_manager.users, owner),
+)
+app.state.gateway_reminders_scheduling = os.environ.get("ODYSSEUS_INPROCESS_TASKS", "1").strip().lower() not in (
+    "0", "false", "no", "off", "",
+)
+task_scheduler = TaskScheduler(
+    session_manager, gateway_reminders=app.state.gateway_reminders,
+    owner_is_retired=auth_manager.is_retired_username,
+)
 from src.event_bus import set_task_scheduler
 set_task_scheduler(task_scheduler)
 from routes.task.task_routes import setup_task_routes
@@ -1416,8 +1410,7 @@ async def _startup_event():
     # Start scheduled task runner — skip when running under a cron-driven
     # deployment where an external worker drives task firing. Mirrors
     # `ODYSSEUS_INPROCESS_POLLERS` from the email pollers.
-    _tasks_inprocess = os.environ.get("ODYSSEUS_INPROCESS_TASKS", "1").strip().lower()
-    if _tasks_inprocess not in ("0", "false", "no", "off", ""):
+    if app.state.gateway_reminders_scheduling:
         await task_scheduler.start()
     else:
         logger.info(
@@ -1461,10 +1454,31 @@ async def _startup_event():
     from src.process_reaper import reap_orphans_at_startup
     _startup_tasks.append(asyncio.create_task(reap_orphans_at_startup()))
 
+    from src.telegram_runtime import configured_telegram_runtime
+    app.state.telegram_runtime = None
+    app.state.telegram_task = None
+    try:
+        runtime = configured_telegram_runtime(
+            os.environ, services=app.state, sessions=SessionLocal, load_session=session_manager.get_session,
+            authenticated=not auth_disabled(),
+        )
+    except ValueError as exc:
+        logger.warning("Telegram is disabled due to configuration (%s)", type(exc).__name__)
+    else:
+        if runtime is not None:
+            app.state.telegram_runtime = runtime
+            app.state.telegram_task = asyncio.create_task(runtime.run(), name="telegram-runtime")
+            _startup_tasks.append(app.state.telegram_task)
+
     logger.info("Application startup complete")
 
 async def _shutdown_event():
     logger.info("Application shutting down...")
+    telegram_task = getattr(app.state, "telegram_task", None)
+    if telegram_task is not None:
+        telegram_task.cancel()
+        await asyncio.gather(telegram_task, return_exceptions=True)
+        app.state.telegram_runtime = None
     background_delivery = getattr(app.state, 'background_tool_delivery_task', None)
     if background_delivery:
         background_delivery.cancel()

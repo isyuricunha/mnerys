@@ -1,4 +1,7 @@
 fastapi
+# FastAPI 0.165.1 passes logger metadata positionally; OpenTelemetry 1.46
+# requires keyword arguments for that metadata. Revisit when FastAPI supports it.
+opentelemetry-api<1.46
 uvicorn
 python-multipart
 python-dotenv

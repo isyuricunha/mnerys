@@ -11,7 +11,7 @@ from typing import FrozenSet, Literal, Optional
 from src.session_repository import SessionOwnership, SessionOwnershipLookup
 
 
-CredentialKind = Literal["browser", "bearer", "single_user"]
+CredentialKind = Literal["browser", "bearer", "telegram", "single_user"]
 
 
 @dataclass(frozen=True)
@@ -21,10 +21,11 @@ class Principal:
     owner_id: Optional[str]
     credential_kind: CredentialKind
     scopes: FrozenSet[str] = frozenset()
+    account_epoch: float | None = None  # Verified server account creation, not a request field.
 
     @property
     def delegated(self) -> bool:
-        return self.credential_kind == "bearer"
+        return self.credential_kind in {"bearer", "telegram"}
 
 
 class AdmissionDenied(Exception):
@@ -65,7 +66,7 @@ class GatewayAdmission:
         if not isinstance(principal, Principal):
             raise AdmissionDenied(401, "Authentication required")
 
-        if principal.credential_kind == "bearer":
+        if principal.delegated:
             if "chat" not in principal.scopes or not _valid_owner(principal.owner_id):
                 raise AdmissionDenied(403, "API token missing required chat authorization")
         elif principal.credential_kind == "browser":
@@ -95,6 +96,12 @@ class GatewayAdmission:
         return AdmittedSession(
             principal, session_id, (_ADMISSION_PROOF, principal, session_id)
         )
+
+
+def require_active_input_session(session: object) -> None:
+    """Archiving allows historical inspection, not a new chat turn."""
+    if getattr(session, "archived", False) is True:
+        raise AdmissionDenied(409, "Restore the conversation before starting a new turn")
 
 
 def _valid_owner(value: object) -> bool:

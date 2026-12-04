@@ -1,5 +1,6 @@
 """CRUD routes for scheduled tasks."""
 
+import asyncio
 import json
 import logging
 import secrets
@@ -7,27 +8,41 @@ import uuid
 from datetime import datetime
 from typing import Optional, Dict, Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 
 from core.database import SessionLocal, ScheduledTask, TaskRun, NotificationLog
 from core.constants import internal_api_base
-from src.auth_helpers import get_current_user
+from src.auth_helpers import get_current_user, is_delegated_credential
+from src.agent_runtime.authority import is_internal_tool_request
 from src.constants import DATA_DIR, EMAIL_URGENCY_CACHE_DIR
+from src.gateway_reminders import REMINDER_KIND, active_account_epoch, legacy_task_scope
+from src.gateway_workflow_views import read_notification_history
 from src.endpoint_resolver import resolve_owner_registered_endpoint_url
+from src.task_run_leases import request_stop
 from src.task_action_policy import (
     ADMIN_ONLY_TASK_ACTIONS,
     is_admin_only_task_action,
     owner_has_admin_task_privileges,
 )
-from src.task_scheduler import compute_next_run, HOUSEKEEPING_DEFAULTS
+from src.task_scheduler import compute_next_run, task_utc_instant, HOUSEKEEPING_DEFAULTS
 from routes.prefs_routes import _load_for_user, _save_for_user
+from routes.workflow_view_routes import private_workflow_history_url
 
 logger = logging.getLogger(__name__)
 
 
+def _parse_scheduled_instant(value: str) -> datetime:
+    """Preserve explicit offsets and the existing naive-UTC API contract."""
+    raw = value[:-1] + "+00:00" if value.endswith("Z") else value
+    try:
+        return task_utc_instant(datetime.fromisoformat(raw))
+    except (ValueError, OverflowError):
+        raise HTTPException(400, "Invalid scheduled_date format") from None
+
+
 def _seal_request_task_authority(request, prompt, task_type, action, owner):
-    from src.agent_runtime.authority import MISSING_AUTHORITY, is_internal_tool_request, seal_task_authority
+    from src.agent_runtime.authority import MISSING_AUTHORITY, seal_task_authority
     # A tool HTTP call starts another ASGI context. Its model-produced body is
     # not a fresh user request, even though the internal token authenticates it.
     parent = None if is_internal_tool_request(request) else MISSING_AUTHORITY
@@ -369,7 +384,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 await task_scheduler.ensure_defaults(owner)
         db = SessionLocal()
         try:
-            q = db.query(ScheduledTask)
+            q = db.query(ScheduledTask).filter(legacy_task_scope())
             if user:
                 q = q.filter(ScheduledTask.owner == user)
             if status:
@@ -449,7 +464,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             return None
         if current_task_id and target_id == current_task_id:
             raise HTTPException(400, "Task cannot chain to itself")
-        q = db.query(ScheduledTask).filter(ScheduledTask.id == target_id)
+        q = db.query(ScheduledTask).filter(ScheduledTask.id == target_id, legacy_task_scope())
         if user:
             q = q.filter(ScheduledTask.owner == user)
         target = q.first()
@@ -460,6 +475,8 @@ def setup_task_routes(task_scheduler) -> APIRouter:
     @router.post("")
     async def create_task(request: Request, req: TaskCreate):
         user = _owner(request)
+        if req.task_type == REMINDER_KIND or req.action == REMINDER_KIND:
+            raise HTTPException(400, "Use Gateway v1 to create a private Web reminder")
 
         # Validate
         if req.task_type in ("llm", "research") and not req.prompt:
@@ -501,10 +518,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         sched_date = None
         if req.trigger_type == "schedule":
             if req.schedule == "once" and req.scheduled_date:
-                try:
-                    sched_date = datetime.fromisoformat(req.scheduled_date.replace("Z", "+00:00")).replace(tzinfo=None)
-                except ValueError:
-                    raise HTTPException(400, "Invalid scheduled_date format")
+                sched_date = _parse_scheduled_instant(req.scheduled_date)
             next_run = compute_next_run(
                 req.schedule, req.scheduled_time,
                 req.scheduled_day, sched_date,
@@ -576,43 +590,40 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             db.close()
 
     @router.get("/notifications")
-    async def get_notifications(request: Request):
+    async def get_notifications(request: Request, response: Response, in_app_receipts: bool = False):
         """Return and clear pending task-run notifications for the
         current user. Anonymous callers get nothing (prevents
         cross-tenant drain — see review CRIT-B)."""
         user = _owner(request)
         if not user:
             return {"notifications": []}
-        notes = task_scheduler.pop_notifications(owner=user)
+        if in_app_receipts and (
+            request.headers.get("sec-fetch-site") not in (None, "same-origin")
+            or request.headers.get("origin") not in (None, str(request.base_url).rstrip("/"))
+        ):
+            raise HTTPException(403, "Private reminders require a same-origin Web client")
+        response.headers["Cache-Control"] = "no-store"
+        options = {"include_native_reminders": True} if in_app_receipts else {}
+        notes = task_scheduler.pop_notifications(owner=user, **options)
         return {"notifications": notes}
 
     @router.get("/notification-logs")
-    async def get_notification_logs(request: Request, limit: int = 200):
+    async def get_notification_logs(request: Request, response: Response, limit: int = 200):
         """Return persisted task notifications without consuming them."""
+        response.headers["Cache-Control"] = "private, no-store"
         user = _owner(request)
         if not user:
             return {"notifications": []}
         limit = max(1, min(int(limit or 200), 1000))
-        db = SessionLocal()
-        try:
-            rows = (db.query(NotificationLog)
-                    .filter(NotificationLog.owner == user)
-                    .order_by(NotificationLog.timestamp.desc())
-                    .limit(limit)
-                    .all())
-            return {"notifications": [
-                {
-                    "id": row.id,
-                    "task_name": row.task_name,
-                    "task_id": row.task_id,
-                    "status": row.status,
-                    "body": row.body,
-                    "timestamp": row.timestamp.isoformat() + "Z" if row.timestamp else None,
-                }
-                for row in rows
-            ]}
-        finally:
-            db.close()
+        users = getattr(getattr(request.app.state, "auth_manager", None), "users", None)
+        epoch = active_account_epoch(users, user)
+        with SessionLocal() as db:
+            result = read_notification_history(db, user, limit=limit, epoch=epoch, include_body=True)
+        return {"notifications": [
+            {"id": row["id"], "task_name": row["name"], "task_id": row["workflow_id"],
+             "status": row["status"], "body": row["body"], "timestamp": row["timestamp"]}
+            for row in result["notifications"]
+        ]}
 
     @router.post("/notification-logs")
     async def create_notification_log(request: Request):
@@ -643,7 +654,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         user = _owner(request)
         db = SessionLocal()
         try:
-            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
+            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id, legacy_task_scope()).first()
             if not task:
                 raise HTTPException(404, "Task not found")
             if user and task.owner != user:
@@ -722,7 +733,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         user = _owner(request)
         db = SessionLocal()
         try:
-            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
+            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id, legacy_task_scope()).first()
             if not task:
                 raise HTTPException(404, "Task not found")
             if user and task.owner != user:
@@ -736,12 +747,14 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         user = _owner(request)
         db = SessionLocal()
         try:
-            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
+            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id, legacy_task_scope()).first()
             if not task:
                 raise HTTPException(404, "Task not found")
             if user and task.owner != user:
                 raise HTTPException(403, "Access denied")
 
+            if req.task_type == REMINDER_KIND or req.action == REMINDER_KIND:
+                raise HTTPException(400, "Use Gateway v1 to create a private Web reminder")
             next_task_type = req.task_type if req.task_type is not None else task.task_type
             next_action = req.action if req.action is not None else task.action
             _require_admin_for_task_action(user, next_task_type, next_action)
@@ -807,12 +820,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 task.scheduled_day = req.scheduled_day
                 schedule_changed = True
             if req.scheduled_date is not None:
-                try:
-                    task.scheduled_date = datetime.fromisoformat(
-                        req.scheduled_date.replace("Z", "+00:00")
-                    ).replace(tzinfo=None)
-                except ValueError:
-                    raise HTTPException(400, "Invalid scheduled_date format")
+                task.scheduled_date = _parse_scheduled_instant(req.scheduled_date)
                 schedule_changed = True
 
             if req.cron_expression is not None:
@@ -836,7 +844,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         user = _owner(request)
         db = SessionLocal()
         try:
-            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
+            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id, legacy_task_scope()).first()
             if not task:
                 raise HTTPException(404, "Task not found")
             if user and task.owner != user:
@@ -858,7 +866,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         user = _owner(request)
         db = SessionLocal()
         try:
-            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
+            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id, legacy_task_scope()).first()
             if not task:
                 raise HTTPException(404, "Task not found")
             if user and task.owner != user:
@@ -874,7 +882,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         user = _owner(request)
         db = SessionLocal()
         try:
-            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
+            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id, legacy_task_scope()).first()
             if not task:
                 raise HTTPException(404, "Task not found")
             if user and task.owner != user:
@@ -898,7 +906,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         user = _owner(request)
         db = SessionLocal()
         try:
-            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
+            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id, legacy_task_scope()).first()
             if not task:
                 raise HTTPException(404, "Task not found")
             if user and task.owner != user:
@@ -937,7 +945,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         user = _owner(request)
         db = SessionLocal()
         try:
-            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
+            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id, legacy_task_scope()).first()
             if not task:
                 raise HTTPException(404, "Task not found")
             if user and task.owner != user:
@@ -951,20 +959,36 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         return {"ok": True, "message": "Task triggered" + (" in parallel" if force else "")}
 
     @router.post("/{task_id}/stop")
-    async def stop_task_now(request: Request, task_id: str):
+    async def stop_task_now(
+        request: Request, response: Response, task_id: str,
+        run_id: str | None = Query(None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"),
+    ):
         user = _owner(request)
         db = SessionLocal()
         try:
-            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
+            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id, legacy_task_scope()).first()
             if not task:
                 raise HTTPException(404, "Task not found")
             if user and task.owner != user:
                 raise HTTPException(403, "Access denied")
         finally:
             db.close()
+        if run_id is not None:
+            if is_delegated_credential(request) or is_internal_tool_request(request):
+                raise HTTPException(403, "An interactive owner must stop this run")
+            if await task_scheduler.stop_task_run(task_id, run_id):
+                return {"ok": True, "task_id": task_id, "run_id": run_id, "status": "aborted"}
+            base = request.base_url
+            expected_origin = f"{base.scheme}://{base.netloc}"
+            if (user and request.headers.get("origin") == expected_origin
+                    and request.headers.get("sec-fetch-site") in (None, "same-origin")):
+                if await asyncio.to_thread(request_stop, SessionLocal, task_id, run_id, owner=user):
+                    response.status_code = 202
+                    return {"ok": True, "task_id": task_id, "run_id": run_id, "status": "stop_requested"}
+            raise HTTPException(409, "This run could not be confirmed stopped on this worker")
         stopped = await task_scheduler.stop_task(task_id)
         if not stopped:
-            raise HTTPException(404, "Task is not running")
+            raise HTTPException(404, "No running task could be stopped on this worker")
         return {"ok": True, "message": "Task stopped"}
 
     @router.get("/runs/recent")
@@ -977,7 +1001,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         try:
             q = db.query(TaskRun, ScheduledTask).join(
                 ScheduledTask, TaskRun.task_id == ScheduledTask.id
-            )
+            ).filter(legacy_task_scope())
             if user:
                 # Strict owner scope — was previously OR'ing in `owner IS NULL`
                 # rows for "legacy single-user" back-compat, but that leaks any
@@ -1040,11 +1064,11 @@ def setup_task_routes(task_scheduler) -> APIRouter:
             db.close()
 
     @router.get("/{task_id}/runs")
-    async def list_runs(request: Request, task_id: str, limit: int = 20, offset: int = 0):
+    async def list_runs(request: Request, response: Response, task_id: str, limit: int = 20, offset: int = 0):
         user = _owner(request)
         db = SessionLocal()
         try:
-            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
+            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id, legacy_task_scope()).first()
             if not task:
                 raise HTTPException(404, "Task not found")
             if user and task.owner != user:
@@ -1053,7 +1077,12 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 .order_by(TaskRun.started_at.desc())\
                 .offset(offset).limit(limit).all()
             total = db.query(TaskRun).filter(TaskRun.task_id == task_id).count()
-            return {"runs": [_run_to_dict(r) for r in runs], "total": total}
+            response.headers["Cache-Control"] = "private, no-store"
+            result = {"runs": [_run_to_dict(r) for r in runs], "total": total}
+            history_url = private_workflow_history_url(request, task.owner, task_id)
+            if history_url is not None:
+                result["shared_history_url"] = history_url
+            return result
         finally:
             db.close()
 
@@ -1129,6 +1158,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
                 ScheduledTask.id == task_id,
                 ScheduledTask.webhook_token == token,
                 ScheduledTask.status == "active",
+                legacy_task_scope(),
             ).first()
             if not task:
                 raise HTTPException(404, "Not found")
@@ -1152,7 +1182,7 @@ def setup_task_routes(task_scheduler) -> APIRouter:
         user = _owner(request)
         db = SessionLocal()
         try:
-            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
+            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id, legacy_task_scope()).first()
             if not task:
                 raise HTTPException(404, "Task not found")
             if user and task.owner != user:

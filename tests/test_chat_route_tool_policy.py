@@ -10,6 +10,7 @@ Fix: (1) Read from JSON body as fallback.
 
 import ast
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -800,23 +801,11 @@ def test_explicit_false_disables_even_for_admin():
 _CHAT_JS = Path(__file__).resolve().parent.parent / "static" / "js" / "chat.js"
 
 
-def test_frontend_always_sends_explicit_allow_bash():
-    """chat.js must always send allow_bash (both true and false), not only on toggle ON."""
-    source = _CHAT_JS.read_text(encoding="utf-8")
-    # Must not only append 'true' — must also handle the false case
-    assert "allow_bash', el('bash-toggle').checked ? 'true' : 'false'" in source or \
-           "allow_bash', 'false'" in source, (
-        "Frontend must send explicit allow_bash=false when toggle is off"
-    )
-
-
 def test_frontend_generic_web_prose_does_not_grant_shell_authority():
     """M5.3 increment 5: the composer no longer computes shell authority from
     prose AT ALL. The unified send always posts the agent-first mode; shell
-    authority is the server-side request authority plus the visible Bash
-    toggle (allow_bash) — generic words like "source", "system", "app" in the
-    user's text can never widen it, because the frontend forwards intent-free
-    form data only."""
+    authority is resolved by the authenticated Gateway. Generic words like
+    "source", "system", or "app" in the user's text cannot widen it."""
     source = _CHAT_JS.read_text(encoding="utf-8")
     workspace_line = next(
         line for line in source.splitlines()
@@ -828,13 +817,10 @@ def test_frontend_generic_web_prose_does_not_grant_shell_authority():
     assert "workspaceAgentIntent = true" in workspace_line
     assert "_explicitWorkspaceTarget" not in source
     assert "_directCodingIntent" not in source
-    # And the visible Bash toggle remains the only shell opt-in.
-    assert "allow_bash', el('bash-toggle').checked ? 'true' : 'false'" in source
+    assert re.search(r"""\b(?:append|set)\(\s*['"]allow_bash['"]""", source) is None
 
 
-def test_frontend_sends_explicit_allow_web_search_false_in_agent_mode():
-    """chat.js must send allow_web_search=false when web toggle is off in agent mode."""
+def test_frontend_leaves_native_web_tool_authority_to_gateway():
+    """The composer must not send client tool grants for native web search."""
     source = _CHAT_JS.read_text(encoding="utf-8")
-    assert "fd.append('allow_web_search', el('web-toggle').checked ? 'true' : 'false')" in source, (
-        "Frontend must send explicit allow_web_search=false in agent mode when toggle is off"
-    )
+    assert re.search(r"""\b(?:append|set)\(\s*['"]allow_web_search['"]""", source) is None

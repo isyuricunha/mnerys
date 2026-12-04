@@ -2844,3 +2844,129 @@ details a:hover {
   color: var(--red);
   opacity: 1;
 }
+
+
+/* Private agent profile editor, separate from legacy persona presets. */
+.agent-profiles-dialog {
+  width: min(38rem, calc(100vw - 1.5rem));
+  max-height: 87dvh;
+  box-sizing: border-box;
+  overflow: auto;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  padding: clamp(0.85rem, 3vw, 1.35rem);
+}
+.agent-profiles-dialog::backdrop { background: rgb(0 0 0 / 0.55); }
+.agent-profiles-dialog header, .agent-profiles-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.agent-profiles-dialog header { justify-content: space-between; }
+.agent-profiles-dialog h2 { font-size: 1.15rem; margin: 0; }
+.agent-profiles-dialog p { margin-block: 0.65rem; }
+.agent-profiles-dialog fieldset { border: 0; padding: 0; min-width: 0; margin: 0.4rem 0 0; }
+.agent-profiles-dialog label { display: block; margin-top: 0.55rem; }
+.agent-profiles-dialog :is(input, select, textarea, button) {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-height: 2.5rem;
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  padding: 0.4rem 0.6rem;
+  color: var(--fg);
+  background: var(--bg);
+  font: inherit;
+}
+.agent-profiles-dialog :is(input, select, textarea) { width: 100%; }
+.agent-profiles-dialog textarea { resize: vertical; font-family: monospace; }
+.agent-profiles-dialog button:disabled { opacity: 0.55; cursor: not-allowed; }
+.agent-profiles-actions { margin-top: 0.55rem; }
+.agent-profiles-actions select { flex: 1 1 9rem; min-width: 0; width: auto; }
+
+.agent-profiles-dialog details {
+  margin-top: 0.9rem;
+  padding-top: 0.7rem;
+  border-top: 1px solid var(--border);
+}
+.agent-profiles-dialog details summary { cursor: pointer; }
+#agent-profile-memory-list { padding-inline-start: 1.15rem; }
+#agent-profile-memory-list li {
+  padding-block: 0.55rem;
+  overflow-wrap: anywhere;
+}
+#agent-profile-memory-list p { white-space: pre-wrap; }
+
+.telegram-link-dialog h3 { font-size: 0.95rem; }
+.telegram-link-dialog li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding-block: 0.45rem;
+  overflow-wrap: anywhere;
+}
+.telegram-link-dialog ul { padding-inline-start: 0; }
+.telegram-link-dialog a { display: inline-block; margin-block-end: 0.5rem; }
+
+.telegram-notes-review {
+  margin-top: 0.75rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border);
+}
+.telegram-notes-review summary { cursor: pointer; }
+.telegram-notes-review p { margin-block: 0.5rem; }
+.telegram-notes-review-controls:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.telegram-notes-review-controls :is(select, button) {
+  min-height: 2.5rem;
+  max-width: 100%;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 0.45rem;
+  padding: 0.35rem 0.6rem;
+  font: inherit;
+}
+
+.onboarding-dialog ol { padding-inline-start: 1.55rem; }
+.onboarding-dialog li { margin-block: 0.3rem; overflow-wrap: anywhere; }
+.onboarding-dialog .is-reviewed { font-weight: 600; }
+#onboarding-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+#onboarding-actions button[hidden] { display: none; }
+
+.session-cli-dialog code { overflow-wrap: anywhere; user-select: text; }
+.session-cli-dialog button[hidden] { display: none; }
+
+.web-reminder-dialog h3 { font-size: 0.95rem; }
+.web-reminder-dialog ul { padding-inline-start: 0; list-style: none; }
+.web-reminder-dialog li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.35rem 0.7rem;
+  padding-block: 0.5rem;
+  border-block-start: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.web-reminder-dialog li span { grid-column: 1; }
+.web-reminder-row-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.web-reminder-dialog li details { grid-column: 1 / -1; min-width: 0; }
+.web-reminder-dialog li summary { cursor: pointer; width: fit-content; }
+.web-reminder-dialog li details form { display: grid; gap: 0.35rem; margin-block: 0.45rem; }
+.web-reminder-dialog li details input { display: block; max-width: 100%; box-sizing: border-box; }
+.web-reminder-dialog li details button { justify-self: start; }
+.web-reminder-dialog textarea { font-family: inherit; }
+.web-reminder-dialog button[hidden] { display: none; }

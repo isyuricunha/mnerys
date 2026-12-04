@@ -19,7 +19,6 @@ from src.provider_accounts import (
     AccountPool,
     ProviderErrorClass,
     account_fingerprint,
-    account_health_projection,
     account_key,
     account_ordered_candidates,
     bind_account_pool,
@@ -192,7 +191,7 @@ def test_projection_is_sanitized():
         "https://p.example/v1", {"Authorization": "Bearer super-secret-key"},
         classify_provider_error(429, "throttled", {}),
     )
-    text = str(account_health_projection())
+    text = str(_pool().projection())
     assert "super-secret-key" not in text
     assert account_fingerprint({"Authorization": "Bearer super-secret-key"}) in text
 
@@ -252,23 +251,113 @@ def test_chain_set_is_never_changed_by_ordering():
 
 # ── Gateway visibility ────────────────────────────────────────────────────
 
-def test_gateway_status_endpoint_is_owner_scoped_and_sanitized(tmp_path, monkeypatch):
+def test_gateway_status_endpoint_is_owner_scoped_and_sanitized(monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
     from routes import gateway_api
+    from src.gateway_admission import Principal
 
-    _pool().record_failure(
-        "https://p.example/v1", {"Authorization": "Bearer hidden-credential"},
-        classify_provider_error(429, "throttled", {}),
-    )
+    monkeypatch.setattr(pa.time, "time", lambda: 1000.0)
+    url = "https://provider.fixture.invalid/v1"
+    credential = {"Authorization": "Bearer synthetic-shared-registration"}
+    with pa.observe_provider_requests("alice", 10.0):
+        _pool().record_failure(url, credential, classify_provider_error(429, "throttled", {}))
+    with pa.observe_provider_requests("bob", 20.0):
+        _pool().record_success(url, credential)
+        _pool().record_success("https://another.fixture.invalid/api", {"Authorization": "Bearer fixture-bob-only"})
+    _pool().record_success("https://unattributed.fixture.invalid", {"Authorization": "Bearer fixture-no-owner"})
+
     app = FastAPI()
+    app.state.auth_manager = SimpleNamespace(users={
+        "alice": {"created": 10.0}, "bob": {"created": 20.0}, "carol": {"created": 30.0},
+    })
     app.include_router(gateway_api.router)
-    monkeypatch.setattr(gateway_api, "_require_owner", lambda request: OWNER, raising=False)
-    tc = TestClient(app)
-    response = tc.get("/api/v1/provider-accounts")
-    assert response.status_code == 200
-    body = response.text
-    assert "hidden-credential" not in body  # no credentials ever
-    accounts = response.json()["accounts"]
-    assert accounts and accounts[0]["state"] == "cooling_down"
+    monkeypatch.setattr(gateway_api, "principal_for_chat_request", lambda request: Principal(
+        request.headers.get("x-fixture-owner"), "bearer", frozenset({"chat"}),
+    ))
+    with TestClient(app) as client:
+        uri = "/api/v1/provider-accounts"
+        assert client.get(uri).status_code == 401
+        alice = client.get(uri, headers={"x-fixture-owner": "alice"})
+        bob = client.get(uri, headers={"x-fixture-owner": "bob"})
+        carol = client.get(uri, headers={"x-fixture-owner": "carol"})
+        assert alice.status_code == bob.status_code == carol.status_code == 200
+        a, b, c = (result.json()["accounts"] for result in (alice, bob, carol))
+        assert [row["state"] for row in a] == ["cooling_down"]
+        assert len(b) == 2 and all(row["state"] == "healthy" for row in b)
+        assert c == []
+        assert a[0]["account_fingerprint"] not in {row["account_fingerprint"] for row in b}
+        assert alice.headers["Cache-Control"] == "private, no-store"
+        assert all("Bearer" not in result.text and ".invalid" not in result.text for result in (alice, bob, carol))
+        # A new account with the same spelling does not inherit observations.
+        app.state.auth_manager.users["alice"] = {"created": 1100.0}
+        monkeypatch.setattr(pa.time, "time", lambda: 1200.0)
+        with pa.observe_provider_requests("alice", 10.0):
+            _pool().record_success(url, credential)  # An old request completed late.
+        assert client.get(uri, headers={"x-fixture-owner": "alice"}).json()["accounts"] == []
+        with pa.observe_provider_requests("alice", 1100.0):
+            _pool().record_failure(url, credential, classify_provider_error(401, "fixture", {}))
+        new = client.get(uri, headers={"x-fixture-owner": "alice"}).json()["accounts"]
+        assert len(new) == 1 and new[0]["state"] == "unavailable"
+        assert new[0]["account_fingerprint"] != a[0]["account_fingerprint"]
+
+
+def test_repeated_failures_cannot_bypass_or_shorten_active_cooldown(monkeypatch):
+    now = 1000.0
+    monkeypatch.setattr(pa.time, "time", lambda: now)
+    preferred = _accounts()[2]
+    url, creds = preferred["url"], preferred["credentials"]
+    for retry_after in ("120", "20", "20"):
+        _pool().record_failure(
+            url, creds, classify_provider_error(429, "", {"Retry-After": retry_after}),
+        )
+    projection = next(p for p in _pool().projection()
+                      if p["account_fingerprint"] == account_fingerprint(creds))
+    assert projection["state"] == pa.COOLING_DOWN
+    assert projection["cooldown_seconds_remaining"] == 120
+    assert _pool().select([preferred])[0] is None
+
+    now += 120
+    assert _pool().projection()[0]["state"] == pa.DEGRADED
+    assert _pool().select([preferred])[0] is preferred
+
+
+def test_late_throttling_failure_does_not_reenable_an_unavailable_account():
+    candidate = _accounts()[0]
+    url, creds = candidate["url"], candidate["credentials"]
+    _pool().record_failure(url, creds, classify_provider_error(401, "", {}))
+    _pool().record_failure(url, creds, classify_provider_error(429, "", {}))
+    assert _pool().projection()[0]["state"] == pa.UNAVAILABLE
+    assert _pool().select([candidate])[0] is None
+
+
+@pytest.mark.parametrize(("header", "expected"), [
+    ("²", 20.0),
+    ("١٢", 20.0),
+    ("9" * 5000, 600.0),
+    ("0" * 5000 + "1", 1.0),
+])
+def test_retry_after_accepts_only_ascii_decimal_and_never_overflows(header, expected):
+    assert classify_provider_error(429, "", {"rEtRy-AfTeR": header}).cooldown_seconds == expected
+
+
+@pytest.mark.parametrize("body", [
+    {"error": {"status": "RESOURCE_EXHAUSTED", "message": "Too many requests"}},
+    {"error": {"type": "rate_limit_error", "message": "Token quota exceeded for this minute"}},
+    "Request quota exceeded for the current minute",
+])
+def test_short_window_throttling_is_not_billing_exhaustion(body):
+    result = classify_provider_error(429, body, {"Retry-After": "15"})
+    assert result.category == "rate_limited" and result.retry_safe and result.cooldown_seconds == 15
+
+
+@pytest.mark.parametrize("body", [
+    {"error": {"code": "insufficient_quota"}},
+    "You exceeded your current quota, please check your plan and billing details.",
+    "Daily quota exhausted",
+])
+def test_exhausted_account_cannot_be_probed_again_after_a_short_retry_after(body):
+    result = classify_provider_error(429, body, {"Retry-After": "15"})
+    assert result.category == "quota_exhausted" and not result.retry_safe
+    assert result.cooldown_seconds == 300

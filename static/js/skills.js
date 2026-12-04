@@ -7,6 +7,7 @@
 
 import uiModule from './ui.js?v=20260916largetoolscroll1';
 import * as spinnerModule from './spinner.js';
+import { openSkillRevisions } from './skillRevisions.js?v=20261204exactrevision1';
 import {
   bindMenuDismiss,
   dismissOrRemove,
@@ -523,6 +524,7 @@ const _ICON = {
   approve: '<polyline points="20 6 9 17 4 12"/>',
   unpublish: '<path d="M5 12l5 5L20 7"/>',
   test:  '<polygon points="5 3 19 12 5 21 5 3"/>',
+  history: '<path d="M3 12a9 9 0 1 0 2.7-6.4L3 8m0-4v4h4m5-1v5l3 2"/>',
 };
 function _svg(paths, { fill = 'none', size = 13 } = {}) {
   const stroke = fill === 'currentColor' ? '' : 'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
@@ -566,6 +568,16 @@ function _openSkillMenu(btn, card, sk, name, isPublished) {
     if (!card.classList.contains('doclib-card-expanded')) await _expandSkillCard(card, name);
     _toggleSkillEdit(card, name);
   });
+  if (sk.source !== 'builtin') {
+    mk(_ICON.history, 'Revision history', {}, () => openSkillRevisions(API, name, {
+      returnFocus: btn,
+      onRestored: () => {
+        _mdCache.delete(name);
+        uiModule.showToast('Revision restored as a draft');
+        void loadSkills();
+      },
+    }));
+  }
   menu.appendChild(selItem);
   // Audit kicks off the bulk audit-all loop (test → judge → fix → retry → demote).
   const actionDivider = document.createElement('div');

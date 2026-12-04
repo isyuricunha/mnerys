@@ -108,7 +108,7 @@ Persisted memories, skills, documents, email, RAG chunks, notes, and other user-
 
 `routes/backup_routes.py` owns narrow admin HTTP JSON export/import for memories, presets, skills, settings, features, and prefs. Skill import writes through the disk-backed skills manager API. This is not a full system restore path.
 
-`scripts/odysseus-backup` owns local `data/` snapshot/restore, with some large/runtime subtrees such as deep research and mail attachments behind flags. It uses SQLite backup APIs, includes secret-bearing key files and stores, validates restore archives against path escapes and link entries, and skips list entries that disappear or become unstatable during directory iteration. Backup artifacts should be treated as sensitive.
+`scripts/odysseus-backup` owns local `data/` snapshot/restore, with some large/runtime subtrees such as deep research and mail attachments behind flags. It uses SQLite backup APIs, includes secret-bearing key files and stores, validates and stages restore archives before replacing local data with the writers stopped, and skips list entries that disappear or become unstatable during directory iteration. Backup artifacts should be treated as sensitive.
 
 ## Transitional Notes
 

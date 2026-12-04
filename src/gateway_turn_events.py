@@ -291,7 +291,7 @@ async def translate_legacy_turn_events(
                             or re.fullmatch(r"[A-Za-z0-9_-]{43}", chunk.approval_id) is None
                             or (chunk.type == "approval.requested" and chunk.decision is not None)
                             or (chunk.type == "approval.decided" and chunk.decision not in {
-                                "approve", "approve_task", "deny",
+                                "allow_once", "approve", "approve_task", "deny",
                             })
                         ):
                             raise ValueError("Invalid native Core approval event")

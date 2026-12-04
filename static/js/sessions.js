@@ -2,20 +2,72 @@
 // This module handles all session-related operations
 
 import Storage from './storage.js';
+import { setSessionArchived, reportArchiveResult } from './sessionArchive.js';
+import { topPortalZ } from './toolWindowZOrder.js';
 import uiModule, { autoResize, styledPrompt } from './ui.js?v=20260916largetoolscroll1';
-import chatRenderer from './chatRenderer.js?v=20260914metricssummary1';
+import chatRenderer from './chatRenderer.js?v=20261204prefnotice1';
 import { providerLogo } from './providers.js';
-import { initModelPicker, updateModelPicker } from './modelPicker.js?v=20260909routeidentity1';
+import { initModelPicker, updateModelPicker } from './modelPicker.js?v=20261204modelkeyboard1';
 import themeModule from './theme.js?v=20260911organsrain1';
 import spinnerModule from './spinner.js';
 import { actionMenuRank, orderActionMenuItems, SELECT_MENU_ICON } from './actionMenuOrder.js';
-import { registerEscapeLayer, bindMenuDismiss } from './escMenuStack.js';
+import { registerEscapeLayer, bindMenuDismiss, dismissOrRemove } from './escMenuStack.js';
 
 const API_BASE = window.location.origin;
 
 let sessions = [];
 let currentSessionId = null;
 let _sessionNavToken = 0;
+let _verifiedConversationLink = null;
+let _failedSavedSelection = null;
+let _archiveReadOnlyId = null;
+const CONVERSATION_LINK_PREFIX = '#conversation=';
+
+function _conversationLinkTarget() {
+  const hash = String(window.location.hash || '');
+  if (!hash.startsWith(CONVERSATION_LINK_PREFIX)) return null;
+  const id = hash.slice(CONVERSATION_LINK_PREFIX.length);
+  return /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id) ? id : '';
+}
+
+export function savedConversationLinkTarget() {
+  return _conversationLinkTarget();
+}
+
+export function currentConversationIsArchiveReadOnly() {
+  return !!currentSessionId && _archiveReadOnlyId === currentSessionId;
+}
+
+export function savedConversationSubmitBlocked() {
+  if (currentConversationIsArchiveReadOnly()) return true;
+  const target = _conversationLinkTarget();
+  if (target !== null) {
+    return !target || _verifiedConversationLink !== target || currentSessionId !== target;
+  }
+  return !!currentSessionId && _failedSavedSelection === currentSessionId;
+}
+
+async function _confirmArchivedConversationLink(id) {
+  try {
+    const res = await fetch(`${API_BASE}/api/v1/sessions/${encodeURIComponent(id)}/archive-link`, {
+      credentials: 'same-origin', cache: 'no-store',
+    });
+    if (!res.ok) return false;
+    const receipt = await res.json();
+    return receipt?.id === id && receipt.archived === true;
+  } catch {
+    return false;
+  }
+}
+
+function _showConversationLinkUnavailable() {
+  const message = 'This conversation is unavailable. Choose a conversation or start a new chat.';
+  const input = document.getElementById('message');
+  if (input) input.disabled = true;
+  const title = document.getElementById('current-meta');
+  if (title) title.textContent = 'Conversation unavailable';
+  uiModule.showError(message);
+}
 let _skipAutoSelect = false;
 let _suppressNextSessionLoading = false;
 let _rootFreshChatApplied = false;
@@ -707,11 +759,7 @@ function createSessionItem(s) {
       const commit = async () => {
         const newName = input.value.trim();
         if (newName && newName !== s.name) {
-          const fd = new FormData();
-          fd.append('name', newName);
-          await fetch(`${API_BASE}/api/session/${s.id}`, { method: 'PATCH', body: fd });
-          s.name = newName;
-          uiModule.showToast('Renamed');
+          await saveSessionName(s, newName);
         }
         _forceSidebarOpen();
         renderSessionList();
@@ -1059,11 +1107,7 @@ function createSessionItem(s) {
     const commit = async () => {
       const newName = input.value.trim();
       if (newName && newName !== s.name) {
-        const fd = new FormData();
-        fd.append('name', newName);
-        await fetch(`${API_BASE}/api/session/${s.id}`, { method: 'PATCH', body: fd });
-        s.name = newName;
-        uiModule.showToast('Renamed');
+        await saveSessionName(s, newName);
       }
       _forceSidebarOpen();
       renderSessionList();
@@ -1119,23 +1163,9 @@ function createSessionItem(s) {
   archiveItem.addEventListener('click', async () => {
     dropdown.style.display = 'none';
     _forceSidebarOpen();
-    try {
-      const response = await fetch(`${API_BASE}/api/session/${s.id}/archive`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' }
-      });
-      if (response.ok) {
-        _forceSidebarOpen();
-        await loadSessions();
-        dropdown.style.display = 'none';
-        uiModule.showToast('Session archived');
-      } else {
-        throw new Error('Failed to archive session');
-      }
-    } catch (error) {
-      console.error('Error archiving session:', error);
-      uiModule.showError('Failed to archive session');
-    }
+    const confirmed = await setSessionArchived(API_BASE, s.id, true);
+    await loadSessions();
+    reportArchiveResult(uiModule, true, [confirmed]);
   });
 
   // Dropdowns are closed by the shared global listener (_initDropdownDismiss)
@@ -1694,6 +1724,33 @@ function _forceSidebarOpen() {
 // sidebar (backdrop tap, soft-keyboard viewport resize, dropdown dismiss). Watch
 // the sidebar directly and re-open it if anything hides it — bulletproof against
 // whichever path fires. Returns a stopper to call once the rename is committed.
+async function saveSessionName(session, name) {
+  const body = new FormData();
+  body.append('name', name);
+  if (Number.isInteger(session.revision)) body.append('expected_revision', String(session.revision));
+  try {
+    const response = await fetch(`${API_BASE}/api/session/${encodeURIComponent(session.id)}`, { method: 'PATCH', body });
+    if (!response.ok) {
+      if (response.status === 409) {
+        uiModule.showToast('Conversation changed in another client. Reload before renaming.');
+        return;
+      }
+      uiModule.showToast('Could not rename this conversation.');
+      return;
+    }
+    const saved = await response.json();
+    if (saved.id !== session.id || saved.name !== name) {
+      uiModule.showToast('Rename was not confirmed.');
+      return;
+    }
+    session.name = saved.name;
+    if (Number.isInteger(saved.revision)) session.revision = saved.revision;
+    uiModule.showToast('Renamed');
+  } catch {
+    uiModule.showToast('Could not confirm the rename. Reload before retrying.');
+  }
+}
+
 function _guardSidebarDuringRename() {
   if (window.innerWidth > 768 || !window.MutationObserver) return () => {};
   const sb = document.getElementById('sidebar');
@@ -1825,18 +1882,15 @@ function _initBulkSelect() {
   const archiveBtn = document.getElementById('session-bulk-archive');
   if (archiveBtn) {
     archiveBtn.addEventListener('click', async () => {
-      if (_selectedIds.size === 0) return;
-      const count = _selectedIds.size;
-      if (!await uiModule.styledConfirm(`Archive ${count} session(s)?`, { confirmText: 'Archive' })) return;
-      for (const sid of _selectedIds) {
-        try {
-          await fetch(`${API_BASE}/api/session/${sid}/archive`, { method: 'POST', headers: { 'Content-Type': 'application/json' } });
-        } catch (_) {}
-      }
+      const ids = [..._selectedIds];
+      if (!ids.length) return;
+      if (!await uiModule.styledConfirm(`Archive ${ids.length} session(s)?`, { confirmText: 'Archive' })) return;
+      const receipts = [];
+      for (const sid of ids) receipts.push(await setSessionArchived(API_BASE, sid, true));
       _exitSelectMode();
       if (window._suppressSidebarClose !== undefined) { window._suppressSidebarClose = true; setTimeout(() => { window._suppressSidebarClose = false; }, 1500); }
       await loadSessions();
-      uiModule.showToast(`${count} session(s) archived`);
+      reportArchiveResult(uiModule, true, receipts);
     });
   }
 
@@ -1883,8 +1937,8 @@ export async function loadSessions() {
     // Use prefetched data from login page if available (first load only)
     const prefetched = sessionStorage.getItem('ody-prefetch-sessions');
     let fetched;
-    if (prefetched) {
-      sessionStorage.removeItem('ody-prefetch-sessions');
+    if (prefetched) sessionStorage.removeItem('ody-prefetch-sessions');
+    if (prefetched && _conversationLinkTarget() === null) {
       fetched = JSON.parse(prefetched);
     } else {
       let url = `${API_BASE}/api/sessions`;
@@ -1925,6 +1979,26 @@ export async function loadSessions() {
     // most recently appended a message.
     const _isTransient = (s) => !!s && (s.folder === 'Assistant' || s.folder === 'Tasks' || _isUnsavedCompareSession(s));
     const _realSessions = activeSessions.filter(s => !_isTransient(s));
+    const linkTarget = _conversationLinkTarget();
+    if (linkTarget !== null) {
+      // An explicit handoff never falls back to the remembered or newest chat.
+      const canOpenActive = !!linkTarget
+        && _realSessions.some(s => s.id === linkTarget && !s.is_openclaw && s.id !== 'openclaw');
+      let archivePreview = false;
+      if (linkTarget && !canOpenActive) {
+        const navToken = _sessionNavToken;
+        archivePreview = await _confirmArchivedConversationLink(linkTarget);
+        if (navToken !== _sessionNavToken || _conversationLinkTarget() !== linkTarget) return true;
+      }
+      if (!canOpenActive && !archivePreview) {
+        _verifiedConversationLink = null;
+        _showConversationLinkUnavailable();
+      } else if (_verifiedConversationLink !== linkTarget || currentSessionId !== linkTarget
+          || archivePreview !== currentConversationIsArchiveReadOnly()) {
+        await selectSession(linkTarget, { keepSidebar: true, exactLink: true, archivePreview });
+      }
+      return true;
+    }
     let hashId = window.location.hash.replace('#', '');
     if (/^(document|note|image|email|event|task|skill|research)-/.test(hashId) || /^open=notes&note=/.test(hashId)) {
       hashId = '';
@@ -2042,15 +2116,20 @@ export async function loadSessions() {
   }
 }
 
-export async function selectSession(id, { keepSidebar = false, showLoading = true, immediateLoading = false } = {}) {
+export async function selectSession(
+  id, { keepSidebar = false, showLoading = true, immediateLoading = false, exactLink = false, archivePreview = false } = {},
+) {
   // Exit compare mode cleanly if active
   if (window.compareModule && window.compareModule.isActive()) {
     window.compareModule.deactivate(true);
     return; // deactivate does a page reload
   }
   let navToken = 0;
+  let loadingTimer = null;
+  let selectionReady = false;
   try {
     navToken = ++_sessionNavToken;
+    _verifiedConversationLink = null;
     window.__odysseusSessionRenderPendingId = id;
     const prevSessionId = currentSessionId;
     // Selecting a real persisted chat cancels any deferred "New Chat" model
@@ -2061,8 +2140,7 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
       _pendingMaterializePromise = null;
     }
     _clearHistoryPager();
-    // Re-archive peeked session when navigating away
-    _checkPeekCleanup(id);
+    _archiveReadOnlyId = archivePreview ? id : null;
     // Clear any leftover document text selection so it doesn't bleed into the new chat
     if (prevSessionId !== id && window.documentModule?.clearSelection) {
       try { window.documentModule.clearSelection(); } catch {}
@@ -2079,7 +2157,11 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
     // real conversation.
     const _meta = sessions.find(s => s.id === id);
     const _isTransientChat = !!_meta && (_meta.folder === 'Assistant' || _meta.folder === 'Tasks');
-    if (!_isTransientChat) {
+    if (archivePreview && !exactLink && window.location.hash) {
+      // The archive is an explicit preview, not a new default active chat.
+      history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+    if (!archivePreview && !exactLink && !_isTransientChat) {
       Storage.set('lastSessionId', id);
       // Update URL hash without triggering hashchange handler
       if (window.location.hash !== '#' + id) {
@@ -2174,7 +2256,6 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
     const isOC = meta && (meta.is_openclaw || id === 'openclaw');
     let msgHistory = [], modelName = null, pageInfo = null;
     let paintedLoading = false;
-    let loadingTimer = null;
     let loadingPaintReady = Promise.resolve();
     if (!isOC) {
       if (showLoading && chatHistory && prevSessionId !== id) {
@@ -2187,7 +2268,9 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
         }, loadingDelayMs);
       }
       const res = await fetch(_historyUrl(id, { limit: _historyPageLimit() }));
+      if (!res.ok) throw new Error('Conversation history could not be confirmed.');
       const data = await res.json();
+      if (!Array.isArray(data?.history)) throw new Error('Invalid conversation history.');
       if (loadingTimer) {
         clearTimeout(loadingTimer);
         loadingTimer = null;
@@ -2196,6 +2279,13 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
         await loadingPaintReady;
       }
       if (navToken !== _sessionNavToken || currentSessionId !== id) return;
+      if (data.archived === true || archivePreview) {
+        _archiveReadOnlyId = id;
+        if (currentMetaEl) {
+          const suffix = data.archived === true ? ' (archived, read-only)' : ' (read-only preview)';
+          currentMetaEl.textContent = (data.name || meta?.name || 'Conversation') + suffix;
+        }
+      }
       msgHistory = data.history || [];
       modelName = data.model || null;
       pageInfo = {
@@ -2226,6 +2316,7 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
     const isSameSession = (prevSessionId === id);
     const hasExistingBubbles = chatHistory && chatHistory.querySelectorAll('.msg').length > 0;
     const wouldWipe = !isOC && !msgHistory.length && isSameSession && hasExistingBubbles;
+    selectionReady = true;
     if (wouldWipe) {
       // Skip the fade/reload; we're already showing the right content.
       if (chatHistory) chatHistory.classList.remove('no-animate');
@@ -2301,16 +2392,16 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
     if (_rChk) _rChk.checked = false;
 
     // Check for pending/completed research that survived a page refresh
-    if (window.chatModule && window.chatModule.checkPendingResearch) {
+    if (!currentConversationIsArchiveReadOnly() && window.chatModule && window.chatModule.checkPendingResearch) {
       window.chatModule.checkPendingResearch(id);
     }
     // Restore group chat state if this is a group session
-    if (window.groupModule && window.groupModule.restoreState && window.groupModule.restoreState(id)) {
+    if (!currentConversationIsArchiveReadOnly() && window.groupModule?.restoreState?.(id)) {
       if (window._syncGroupIndicator) window._syncGroupIndicator(true);
       // Hide model picker for group sessions
       const _mpw = document.getElementById('model-picker-wrap');
       if (_mpw) _mpw.style.display = 'none';
-    } else if (window.groupModule && window.groupModule.isActive()) {
+    } else if (!currentConversationIsArchiveReadOnly() && window.groupModule?.isActive?.()) {
       // Switching away from group session — deactivate
       window.groupModule.stopGroup();
       if (window._syncGroupIndicator) window._syncGroupIndicator(false);
@@ -2321,14 +2412,14 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
 
     // Re-attach any background stream
     try {
-      if (window.chatModule && window.chatModule.checkBackgroundStream) {
+      if (!currentConversationIsArchiveReadOnly() && window.chatModule?.checkBackgroundStream) {
         window.chatModule.checkBackgroundStream(id);
       }
     } catch (e) {
       console.warn('checkBackgroundStream error:', e);
     }
     // Check server for active stream (survives page refresh)
-    _checkServerStream(id);
+    if (!currentConversationIsArchiveReadOnly()) _checkServerStream(id);
     // Document panel: keep open if next session also wants it, otherwise close
     if (window.documentModule) {
       const docBtn = document.getElementById('overflow-doc-btn');
@@ -2350,24 +2441,33 @@ export async function selectSession(id, { keepSidebar = false, showLoading = tru
     }
 
   } catch (error) {
+    selectionReady = false;
+    if (navToken !== _sessionNavToken || currentSessionId !== id) return;
     console.error('Error in selectSession:', error);
     const chatHistory = uiModule.el('chat-history');
-    if (chatHistory?.querySelector('.session-loading-state')) {
+    if (chatHistory) {
       chatHistory.innerHTML = '';
       chatHistory.style.opacity = '1';
       chatHistory.classList.remove('no-animate');
       const msg = document.createElement('div');
       msg.className = 'msg msg-ai';
-      msg.innerHTML = `<div class="body">Failed to load this chat. ${uiModule.esc ? uiModule.esc(error.message || '') : ''}</div>`;
+      msg.textContent = 'Could not load this conversation. Try opening it again or choose another chat.';
       chatHistory.appendChild(msg);
     }
-    uiModule.showError('Failed to load session: ' + error.message);
+    if (exactLink) _showConversationLinkUnavailable();
+    else uiModule.showError('Could not load this conversation.');
   } finally {
+    if (loadingTimer !== null) clearTimeout(loadingTimer);
     if (navToken === _sessionNavToken && currentSessionId === id) {
+      _failedSavedSelection = selectionReady ? null : id;
+      if (exactLink && selectionReady && _conversationLinkTarget() === id) {
+        _verifiedConversationLink = id;
+        if (!currentConversationIsArchiveReadOnly()) Storage.set('lastSessionId', id);
+      }
       const msgInput = document.getElementById('message');
-      if (msgInput) msgInput.disabled = false;
+      if (msgInput) msgInput.disabled = savedConversationSubmitBlocked();
       window.__odysseusSessionRenderPendingId = '';
-      window.__odysseusSessionReadyId = id;
+      window.__odysseusSessionReadyId = selectionReady ? id : '';
     }
     // Memory warmup must not block chat switching. The memories panel can load
     // on demand; this is only a delayed cache refresh when the foreground chat
@@ -2515,6 +2615,7 @@ export async function materializePendingSession() {
 
     const fd = new FormData();
     fd.append('name', name);
+    if (pending.cwd) fd.append('cwd', pending.cwd);
     fd.append('endpoint_url', pending.url || '');
     fd.append('model', pending.modelId || '');
     if (pending.url && pending.modelId) {
@@ -2636,6 +2737,7 @@ export function getCurrentEndpointUrl() {
 }
 
 export function setCurrentSessionId(id) {
+  const wasBlocked = savedConversationSubmitBlocked();
   _sessionNavToken++;
   currentSessionId = id;
   window.dispatchEvent(new CustomEvent('odysseus:session-changed', {
@@ -2646,6 +2748,10 @@ export function setCurrentSessionId(id) {
     _suppressNextSessionLoading = true;
     Storage.remove('lastSessionId');
     history.replaceState(null, '', window.location.pathname);
+    _verifiedConversationLink = null;
+    _failedSavedSelection = null;
+    const input = document.getElementById('message');
+    if (wasBlocked && input) input.disabled = false;
     document.querySelectorAll('.list-item.active-session, .session-item.active').forEach(el => {
       el.classList.remove('active-session', 'active');
     });
@@ -2813,6 +2919,10 @@ export function initDragSort() {
 // by their own click handlers in chatRenderer.js and must not trigger
 // session navigation (which would reset the active chat).
 window.addEventListener('hashchange', () => {
+  if (_conversationLinkTarget() !== null) {
+    void loadSessions();
+    return;
+  }
   const hashId = window.location.hash.replace('#', '');
   if (/^(document|note|image|email|event|task|skill|research)-/.test(hashId) || /^open=notes&note=/.test(hashId)) return;
   if (hashId && hashId !== currentSessionId) {
@@ -3236,14 +3346,21 @@ function _initDropdownDismiss() {
  */
 function _showDropdown(anchorEl, items) {
   // Close any open archive dropdown
-  document.querySelectorAll('.session-dropdown-menu.archive-dd').forEach(d => d.remove());
+  const open = [...document.querySelectorAll('.session-dropdown-menu.archive-dd')];
+  const toggledClosed = open.some(menu => menu._archiveAnchor === anchorEl);
+  open.forEach(dismissOrRemove);
+  if (toggledClosed) return () => {};
 
   const dd = document.createElement('div');
   dd.className = 'dropdown session-dropdown-menu archive-dd';
+  dd._archiveAnchor = anchorEl;
+  dd.setAttribute('role', 'group');
+  dd.setAttribute('aria-label', 'Conversation actions');
   for (const item of items) {
-    const row = document.createElement('div');
+    const row = document.createElement('button');
+    row.type = 'button';
     row.className = 'dropdown-item-compact' + (item.danger ? ' dropdown-item-danger' : '');
-    row.innerHTML = '<span>' + item.label + '</span>';
+    row.textContent = item.label;
     row.addEventListener('click', (e) => {
       e.stopPropagation();
       close();
@@ -3258,6 +3375,7 @@ function _showDropdown(anchorEl, items) {
   dd.style.right = (window.innerWidth - rect.right) + 'px';
   dd.style.top = '-9999px';
   dd.style.display = 'block';
+  dd.style.zIndex = String(topPortalZ());
   const ddRect = dd.getBoundingClientRect();
   if (rect.bottom + 4 + ddRect.height > window.innerHeight) {
     dd.style.top = Math.max(4, rect.top - ddRect.height - 4) + 'px';
@@ -3265,12 +3383,14 @@ function _showDropdown(anchorEl, items) {
     dd.style.top = (rect.bottom + 4) + 'px';
   }
 
-  const close = () => {
-    unregister();
-    unregister = () => {};
+  anchorEl.setAttribute('aria-expanded', 'true');
+  const close = bindMenuDismiss(dd, () => {
+    const hasMenuFocus = dd.contains(document.activeElement);
     dd.remove();
-  };
-  let unregister = bindMenuDismiss(dd, close, e => dd.contains(e.target) || e.target === anchorEl);
+    anchorEl.setAttribute('aria-expanded', 'false');
+    if (hasMenuFocus && anchorEl.isConnected) anchorEl.focus();
+  }, e => !dd.contains(e.target) && !anchorEl.contains(e.target));
+  dd.querySelector('button')?.focus();
   return close;
 }
 
@@ -3280,6 +3400,7 @@ function _showDropdown(anchorEl, items) {
 // ──────────────────────────────────────────────
 
 // All mutable archive state lives here; reset on each openArchive().
+let _arcRequest = null;
 const _arc = { data: [], total: 0, search: '', offset: 0, sort: 'recent', model: '', debounce: null, selectMode: false, selected: new Set(), allModelCounts: null };
 
 function _arcRelativeTime(iso) {
@@ -3296,64 +3417,18 @@ function _arcRelativeTime(iso) {
 
 // ── Actions (pure side-effects, no DOM creation) ──
 
-// Peek at an archived session — load its history without unarchiving
-let _peekingSessionId = null;
-
-async function _arcPeekOpen(sid) {
-  try {
-    _peekingSessionId = sid;
-    closeArchive();
-    // Load history directly without unarchiving
-    const res = await fetch(`${API_BASE}/api/history/${sid}`);
-    const data = await res.json();
-    const history = data.history || [];
-
-    // Set as current session so chat renders
-    currentSessionId = sid;
-
-    // Find the archived session metadata
-    const meta = _arc.data.find(s => s.id === sid);
-    const metaEl = document.getElementById('current-meta');
-    if (metaEl) metaEl.textContent = (meta?.name || 'Archived') + ' (archived)';
-
-    // Render the chat history
-    const chatBox = document.getElementById('chat-history');
-    if (chatBox) chatBox.innerHTML = '';
-    if (window.chatModule && window.chatModule.hideWelcomeScreen) window.chatModule.hideWelcomeScreen();
-
-    const addMsg = window.chatModule && window.chatModule.addMessage;
-    if (addMsg) {
-      for (const msg of history) {
-        if (msg.role === 'user' || msg.role === 'assistant') {
-          const model = String((msg.metadata && msg.metadata.model) || '');
-          const content = typeof msg.content === 'string' ? msg.content : (Array.isArray(msg.content) ? msg.content : String(msg.content || ''));
-          try { addMsg(msg.role, content, model, msg.metadata || null); } catch (e) { console.warn('Failed to render message:', e); }
-        }
-      }
-    }
-    if (window.uiModule) window.uiModule.scrollHistory();
-  } catch (e) {
-    console.error('Peek open failed:', e);
-    uiModule.showError('Failed to open archived session');
-  }
-}
-
-// When navigating away from a peeked session, just clear the state
-function _checkPeekCleanup(newSessionId) {
-  if (_peekingSessionId && _peekingSessionId !== newSessionId) {
-    _peekingSessionId = null;
-  }
+// Reuse the normal selection generation so a delayed archive response
+// cannot replace a conversation the user selected later.
+export function openArchivedConversation(sid) {
+  closeArchive();
+  return selectSession(sid, { archivePreview: true });
 }
 
 async function _arcRestore(sid) {
-  try {
-    const res = await fetch(`${API_BASE}/api/session/${sid}/unarchive`, { method: 'POST' });
-    if (!res.ok) throw new Error('Failed');
-    _arcRemove(sid);
-    _arcRefreshUI();
-    uiModule.showToast('Session restored');
-    loadSessions();
-  } catch { uiModule.showError('Failed to restore session'); }
+  const confirmed = await setSessionArchived(API_BASE, sid, false);
+  await _arcFetch(false);
+  reportArchiveResult(uiModule, false, [confirmed]);
+  loadSessions();
 }
 
 async function _arcDelete(sid) {
@@ -3377,15 +3452,11 @@ function _arcRemove(sid) {
 async function _arcBulkRestore() {
   const ids = [..._arc.selected];
   if (!ids.length) return;
-  for (const sid of ids) {
-    try {
-      await fetch(`${API_BASE}/api/session/${sid}/unarchive`, { method: 'POST' });
-      _arcRemove(sid);
-    } catch {}
-  }
+  const receipts = [];
+  for (const sid of ids) receipts.push(await setSessionArchived(API_BASE, sid, false));
   _arc.selected.clear();
-  _arcRefreshUI();
-  uiModule.showToast(`${ids.length} session${ids.length > 1 ? 's' : ''} restored`);
+  await _arcFetch(false);
+  reportArchiveResult(uiModule, false, receipts);
   loadSessions();
 }
 
@@ -3431,14 +3502,23 @@ function _arcUpdateBulkBar() {
 // ── Data fetching ──
 
 async function _arcFetch(append) {
-  if (!append) _arc.offset = 0;
+  const modal = document.getElementById('archive-modal');
+  if (!modal || modal.querySelector('.modal-closing')) return;
+  if (append && (_arcRequest || _arc.debounce !== null)) return;
+  clearTimeout(_arc.debounce);
+  _arc.debounce = null;
+  const request = {};
+  _arcRequest = request;
+  const isCurrent = () => _arcRequest === request && modal.isConnected;
+  _arc.offset = append ? _arc.data.length : 0;
   const params = new URLSearchParams({ offset: String(_arc.offset), limit: '20', sort: _arc.sort });
   if (_arc.search) params.set('search', _arc.search);
   if (_arc.model) params.set('model', _arc.model);
   try {
-    const res = await fetch(`${API_BASE}/api/sessions/archived?${params}`);
+    const res = await fetch(`${API_BASE}/api/sessions/archived?${params}`, { cache: 'no-store' });
     if (!res.ok) throw new Error(res.statusText);
     const data = await res.json();
+    if (!isCurrent()) return;
     _arc.data = append ? _arc.data.concat(data.sessions) : data.sessions;
     _arc.total = data.total;
     // Cache model counts from unfiltered first fetch
@@ -3452,7 +3532,9 @@ async function _arcFetch(append) {
     }
     _arcRefreshUI();
   } catch (e) {
-    console.error('Archive fetch failed:', e);
+    if (isCurrent()) console.error('Archive fetch failed:', e);
+  } finally {
+    if (_arcRequest === request) _arcRequest = null;
   }
 }
 
@@ -3515,7 +3597,7 @@ function _arcRenderCard(s) {
       </div>
     </div>
     <div class="memory-item-actions">
-      <button class="memory-item-btn archive-menu-btn" title="Actions"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button>
+      <button class="memory-item-btn archive-menu-btn" title="Actions" aria-expanded="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button>
     </div>
   `;
 
@@ -3532,7 +3614,7 @@ function _arcRenderCard(s) {
   card.querySelector('.archive-menu-btn').addEventListener('click', (e) => {
     e.stopPropagation();
     _showDropdown(e.currentTarget, [
-      { label: 'Open', action: () => _arcPeekOpen(s.id) },
+      { label: 'Open', action: () => openArchivedConversation(s.id) },
       { label: 'Restore', action: () => _arcRestore(s.id) },
       { label: 'Delete', action: () => _arcDelete(s.id), danger: true },
     ]);
@@ -3546,7 +3628,7 @@ function _arcRenderCard(s) {
       card.classList.toggle('selected', _arc.selected.has(s.id));
       _arcUpdateBulkBar();
     } else {
-      _arcPeekOpen(s.id);
+      openArchivedConversation(s.id);
     }
   });
   return card;
@@ -3688,12 +3770,11 @@ export function openLibrary(defaultTab) {
 
   // Bulk action 1 (Archive/Restore/Export)
   document.getElementById('lib-bulk-action1').addEventListener('click', async () => {
-    if (_lib.tab === 'chats') {
-      for (const sid of _lib.selected) await fetch(`${API_BASE}/api/session/${sid}/archive`, { method: 'POST', headers: { 'Content-Type': 'application/json' } });
-      uiModule.showToast(`Archived ${_lib.selected.size} sessions`);
-    } else if (_lib.tab === 'archive') {
-      for (const sid of _lib.selected) await fetch(`${API_BASE}/api/session/${sid}/restore`, { method: 'POST' });
-      uiModule.showToast(`Restored ${_lib.selected.size} sessions`);
+    if (_lib.tab === 'chats' || _lib.tab === 'archive') {
+      const archived = _lib.tab === 'chats';
+      const receipts = [];
+      for (const sid of [..._lib.selected]) receipts.push(await setSessionArchived(API_BASE, sid, archived));
+      reportArchiveResult(uiModule, archived, receipts);
     }
     _lib.selected.clear();
     _lib.selectMode = false;
@@ -3775,7 +3856,12 @@ function _renderLibChats(grid) {
       e.stopPropagation();
       _showDropdown(e.currentTarget, [
         { label: 'Open', action: () => { closeLibrary(); selectSession(s.id); } },
-        { label: 'Archive', action: async () => { await fetch(`${API_BASE}/api/session/${s.id}/archive`, { method: 'POST', headers: { 'Content-Type': 'application/json' } }); await loadSessions(); _renderLibGrid(); } },
+        { label: 'Archive', action: async () => {
+          const confirmed = await setSessionArchived(API_BASE, s.id, true);
+          reportArchiveResult(uiModule, true, [confirmed]);
+          await loadSessions();
+          _renderLibGrid();
+        } },
         { label: 'Delete', action: async () => { if (!await _confirmSessionDeletion([s.id])) return; await fetch(_sessionDeletionUrl(s.id), { method: 'DELETE' }); await loadSessions(); _renderLibGrid(); }, danger: true },
       ]);
     });
@@ -3801,11 +3887,19 @@ async function _renderLibArchive(grid) {
       card.addEventListener('click', (e) => {
         if (e.target.closest('.archive-menu-btn,.memory-select-cb')) return;
         if (_lib.selectMode) { _toggleLibSelect(card, s.id); return; }
+        closeLibrary();
+        void openArchivedConversation(s.id);
       });
       card.querySelector('.archive-menu-btn').addEventListener('click', (e) => {
         e.stopPropagation();
         _showDropdown(e.currentTarget, [
-          { label: 'Restore', action: async () => { await fetch(`${API_BASE}/api/session/${s.id}/restore`, { method: 'POST' }); await loadSessions(); _renderLibGrid(); } },
+          { label: 'Open', action: () => { closeLibrary(); void openArchivedConversation(s.id); } },
+          { label: 'Restore', action: async () => {
+            const confirmed = await setSessionArchived(API_BASE, s.id, false);
+            reportArchiveResult(uiModule, false, [confirmed]);
+            await loadSessions();
+            _renderLibGrid();
+          } },
           { label: 'Delete', action: async () => { if (!await _confirmSessionDeletion([s.id])) return; await fetch(_sessionDeletionUrl(s.id), { method: 'DELETE' }); _renderLibGrid(); }, danger: true },
         ]);
       });
@@ -3928,7 +4022,7 @@ function _buildLibCard(id, title, count, meta, time, isActive, isDoc) {
       <div class="memory-item-meta" style="font-size:10px;opacity:0.4;margin-top:2px;">${metaParts.join(' \u00b7 ')}</div>
     </div>
     <div class="memory-item-actions">
-      <button class="memory-item-btn archive-menu-btn" title="Actions"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button>
+      <button class="memory-item-btn archive-menu-btn" title="Actions" aria-expanded="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg></button>
     </div>
   `;
   const cb = card.querySelector('.memory-select-cb');
@@ -4006,10 +4100,13 @@ export function openArchive() {
   document.getElementById('archive-close').addEventListener('click', closeArchive);
   document.getElementById('archive-sort').addEventListener('change', (e) => { _arc.sort = e.target.value; _arcFetch(false); });
   document.getElementById('archive-search').addEventListener('input', (e) => {
+    // Invalidate an old page as soon as the query changes, not after debounce.
+    _arcRequest = null;
+    _arc.search = e.target.value.trim();
     clearTimeout(_arc.debounce);
-    _arc.debounce = setTimeout(() => { _arc.search = e.target.value.trim(); _arcFetch(false); }, 300);
+    _arc.debounce = setTimeout(() => _arcFetch(false), 300);
   });
-  document.getElementById('archive-load-more').addEventListener('click', () => { _arc.offset = _arc.data.length; _arcFetch(true); });
+  document.getElementById('archive-load-more').addEventListener('click', () => _arcFetch(true));
   document.getElementById('archive-select-btn').addEventListener('click', _arcToggleSelectMode);
   document.getElementById('archive-bulk-restore').addEventListener('click', _arcBulkRestore);
   document.getElementById('archive-bulk-delete').addEventListener('click', _arcBulkDelete);
@@ -4024,6 +4121,9 @@ export function openArchive() {
 }
 
 export function closeArchive() {
+  clearTimeout(_arc.debounce);
+  _arc.debounce = null;
+  _arcRequest = null;
   const modal = document.getElementById('archive-modal');
   if (modal) {
     const content = modal.querySelector('.modal-content');
@@ -4062,6 +4162,10 @@ const sessionModule = {
   selectSession,
   createDirectChat,
   materializePendingSession,
+  savedConversationSubmitBlocked,
+  currentConversationIsArchiveReadOnly,
+  openArchivedConversation,
+  savedConversationLinkTarget,
   preMaterializePendingSession,
   hasPendingChat,
   getPendingChat,

@@ -14,7 +14,7 @@ from src.turn_contract import resolve_full_inventory_contract
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('case', ['create', 'update', 'already_linked', 'failed_update'])
+@pytest.mark.parametrize('case', ['create', 'update', 'already_linked', 'failed_update', 'unapproved_create'])
 async def test_event_confirmation_stream_preserves_only_successful_links(tmp_path, monkeypatch, case):
     import src.clean_agent_preview as preview
     engine = create_engine(f'sqlite:///{tmp_path / "calendar.db"}')
@@ -24,7 +24,8 @@ async def test_event_confirmation_stream_preserves_only_successful_links(tmp_pat
     from src.tools.calendar import do_manage_calendar
     args = {'action': 'create_event', 'summary': 'Fixture vet', 'dtstart': '2030-01-01T09:00:00'}
     answer = 'Done. Your vet appointment is scheduled.'
-    if case != 'create':
+    is_create = case in {'create', 'unapproved_create'}
+    if not is_create:
         seed = await do_manage_calendar(json.dumps(args), owner='fixture-owner')
         assert seed['exit_code'] == 0
         args = {'action': 'update_event', 'uid': seed['uid'], 'summary': 'Fixture vet updated'}
@@ -60,19 +61,25 @@ async def test_event_confirmation_stream_preserves_only_successful_links(tmp_pat
     try:
         raw = [chunk async for chunk in stream_preview(
             endpoint_url='http://model.test', model='test', headers={},
-            messages=[{'role': 'user', 'content': 'Add Fixture vet on January 1, 2030 at 9 AM.' if case == 'create'
+            messages=[{'role': 'user', 'content': 'Add Fixture vet on January 1, 2030 at 9 AM.' if is_create
                        else 'Update my calendar event title to Fixture vet updated.'}],
             turn_contract=contract, session_id='fixture-links', owner='fixture-owner',
             disabled_tools=set(), tool_policy=policy,
+            yolo_enabled=case != 'unapproved_create',
         )]
         events = [json.loads(chunk[6:]) for chunk in raw if '[DONE]' not in chunk]
         tool = next(e for e in events if e.get('type') == 'tool_output')
-        assert tool['error'] == (case == 'failed_update')
+        assert tool['error'] == (case in {'failed_update', 'unapproved_create'})
         saved = await do_manage_calendar(json.dumps({
             'action': 'list_events', 'start': '2030-01-01', 'end': '2030-01-02',
         }), owner='fixture-owner')
-        target = re.search(r'#event-([\w-]+)', saved['response']).group(0)
         streamed = ''.join(e.get('delta', '') for e in events)
+        if case == 'unapproved_create':
+            assert tool['error'] and tool['blocked']
+            assert '#event-' not in saved['response']
+            assert '#event-' not in streamed
+            return
+        target = re.search(r'#event-([\w-]+)', saved['response']).group(0)
         if case == 'failed_update':
             assert '#event-' not in streamed
         else:

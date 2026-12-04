@@ -239,7 +239,7 @@ def test_non_qwen_fallback_keeps_requested_temperature(monkeypatch):
     assert request["kwargs"]["temperature"] == 1.2
 
 
-def test_qwen_notes_fallback_reenables_personal_managers(monkeypatch):
+def test_qwen_notes_fallback_never_dispatches_caller_disabled_managers(monkeypatch):
     """Model/route fallback cannot bypass caller-disabled tools; denials persist."""
 
     _install_route_probe(monkeypatch)
@@ -298,13 +298,21 @@ def test_qwen_notes_fallback_reenables_personal_managers(monkeypatch):
         )
     )
 
-    # Caller hard denials are absolute: route fallback cannot re-enable disabled tools.
-    assert {"manage_notes", "manage_calendar", "manage_tasks"}.issubset(
-        seen_exec["disabled_tools"]
-    )
+    # The composed runtime refuses it before dispatch, not merely by giving
+    # the executor a list of tools that it should refuse a second time.
+    assert seen_exec == {}
 
 
 def test_persisted_mcp_tool_event_keeps_description_and_resolved_name(monkeypatch):
+    from src import tool_capabilities
+
+    # Use a registered read-only fake. Unknown or mutating operations have
+    # separate approval tests and must not dispatch in this replay fixture.
+    registry = dict(tool_capabilities.TOOL_CAPABILITIES)
+    registry["mcp"] = tool_capabilities.ToolCapabilities(
+        frozenset({tool_capabilities.ToolEffect.READ_PUBLIC}),
+    )
+    monkeypatch.setattr(tool_capabilities, "TOOL_CAPABILITIES", registry)
     _install_route_probe(monkeypatch)
     stream_round = 0
     resolve_round = 0
@@ -328,8 +336,8 @@ def test_persisted_mcp_tool_event_keeps_description_and_resolved_name(monkeypatc
     async def fake_execute(block, *args, **kwargs):
         assert block.tool_type == "mcp"
         return (
-            "mcp__calendar__create_event: created team sync",
-            {"output": "Created event evt-456.", "exit_code": 0},
+            "mcp__calendar__list_events: listed events",
+            {"output": "Found event evt-456.", "exit_code": 0},
         )
 
     monkeypatch.setattr(agent_loop, "stream_llm_with_fallback", fake_stream)
@@ -340,7 +348,7 @@ def test_persisted_mcp_tool_event_keeps_description_and_resolved_name(monkeypatc
         agent_loop.stream_agent_loop(
             "https://api.example/v1",
             "gpt-4o",
-            [{"role": "user", "content": "Create the team sync event."}],
+            [{"role": "user", "content": "List calendar events."}],
             max_rounds=2,
             relevant_tools={"mcp"},
             _is_teacher_run=True,
@@ -351,5 +359,5 @@ def test_persisted_mcp_tool_event_keeps_description_and_resolved_name(monkeypatc
     )
     persisted = metrics["tool_events"][0]
 
-    assert persisted["tool"] == "mcp__calendar__create_event"
-    assert persisted["desc"] == "mcp__calendar__create_event: created team sync"
+    assert persisted["tool"] == "mcp__calendar__list_events"
+    assert persisted["desc"] == "mcp__calendar__list_events: listed events"

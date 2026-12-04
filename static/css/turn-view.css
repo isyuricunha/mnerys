@@ -1,0 +1,62 @@
+:root {
+  color-scheme: light dark;
+  font: 100%/1.55 system-ui, sans-serif;
+  background: Canvas;
+  color: CanvasText;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: clamp(1rem, 5vw, 3rem);
+}
+
+h1 {
+  font-size: clamp(1.75rem, 5vw, 2.5rem);
+  line-height: 1.15;
+  margin-block: 1rem .5rem;
+}
+
+h2 {
+  font-size: 1.1rem;
+}
+
+a {
+  text-underline-offset: .2em;
+}
+
+a:focus-visible,
+#saved-turn-status:focus-visible {
+  outline: .15rem solid currentColor;
+  outline-offset: .2rem;
+}
+
+pre, .turn-id {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+pre {
+  font: inherit;
+  border: 1px solid currentColor;
+  border-radius: .6rem;
+  padding: 1rem;
+}
+
+.hint {
+  font-size: .94rem;
+}
+
+button {
+  font: inherit;
+  padding: .4rem .8rem;
+}
+
+button:focus-visible {
+  outline: .15rem solid currentColor;
+  outline-offset: .2em;
+}

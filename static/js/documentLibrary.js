@@ -7,6 +7,7 @@
 import { topPortalZ } from './toolWindowZOrder.js';
 import uiModule from './ui.js?v=20260916largetoolscroll1';
 import sessionModule from './sessions.js';
+import { setSessionArchived, reportArchiveResult } from './sessionArchive.js';
 import spinnerModule from './spinner.js';
 import markdownModule from './markdown.js';
 import { makeWindowDraggable } from './windowDrag.js';
@@ -1828,6 +1829,10 @@ function _setLibraryCountChipContent(chip, label, count) {
         return;
       }
     }
+    // The closing animation owns the previous element, but a new Library
+    // must not coexist with its IDs if opened before that animation ends.
+    const closing = document.getElementById('doclib-modal');
+    if (closing?.querySelector('.modal-content.modal-closing')) closing.remove();
     _libraryOpen = true;
     _libraryImportMode = !!(opts && opts.import);
     _librarySelectMode = false;
@@ -2159,6 +2164,12 @@ function _setLibraryCountChipContent(chip, label, count) {
       }).catch(() => { grid.innerHTML = '<div class="doclib-empty">Failed to load</div>'; });
     }
 
+    async function _changeChatArchive(sessionId, archived) {
+      const confirmed = await setSessionArchived(API_BASE, sessionId, archived);
+      reportArchiveResult(uiModule, archived, [confirmed]);
+      if (archived) _renderLibChats(); else _renderLibArchive();
+    }
+
     // Tap a chat row to expand inline: fetches the recent messages and
     // renders them as a preview with an "Open chat" button. Tap again to
     // collapse. Mirrors the documents-tab expand pattern.
@@ -2286,17 +2297,12 @@ function _setLibraryCountChipContent(chip, label, count) {
         const archiveBtn = preview.querySelector('.doclib-chat-archive-btn');
         if (archiveBtn) archiveBtn.addEventListener('click', async (e) => {
           e.stopPropagation();
-          await fetch(API_BASE + '/api/session/' + session.id + '/archive', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-          });
-          _renderLibChats();
+          await _changeChatArchive(session.id, true);
         });
         const restoreBtn = preview.querySelector('.doclib-chat-restore-btn');
         if (restoreBtn) restoreBtn.addEventListener('click', async (e) => {
           e.stopPropagation();
-          await fetch(API_BASE + '/api/session/' + session.id + '/unarchive', { method: 'POST' });
-          _renderLibArchive();
+          await _changeChatArchive(session.id, false);
         });
         const copyBtn = preview.querySelector('.doclib-chat-copy-btn');
         if (copyBtn) copyBtn.addEventListener('click', (e) => {
@@ -2380,7 +2386,7 @@ function _setLibraryCountChipContent(chip, label, count) {
         card.querySelector('._chat-menu').addEventListener('click', (e) => { e.stopPropagation(); _showLibDropdown(e.currentTarget, [
           { label: 'Open', action: () => { if (window.sessionModule) window.sessionModule.selectSession(s.id); } },
           { label: 'Copy', action: () => _copyChatById(s.id) },
-          { label: 'Archive', action: async () => { await fetch(API_BASE + '/api/session/' + s.id + '/archive', { method: 'POST', headers: {'Content-Type':'application/json'} }); _renderLibChats(); } },
+          { label: 'Archive', action: () => _changeChatArchive(s.id, true) },
           { label: 'Delete', action: async () => {
             if (!await window.styledConfirm('Delete this chat?', { confirmText: 'Delete', danger: true })) return;
             await fetch(API_BASE + '/api/session/' + s.id, { method: 'DELETE' });
@@ -2464,10 +2470,7 @@ function _setLibraryCountChipContent(chip, label, count) {
       await new Promise(r => setTimeout(r, 250));
       const ids = [..._chatsSelected];
       const results = await Promise.all(
-        ids.map(sid => fetch(API_BASE + '/api/session/' + sid + '/archive', { method: 'POST', headers: {'Content-Type':'application/json'} })
-          .then(r => ({ sid, ok: r.ok }))
-          .catch(() => ({ sid, ok: false }))
-        )
+        ids.map(async sid => ({ sid, ok: await setSessionArchived(API_BASE, sid, true) }))
       );
       const failed = results.filter(r => !r.ok).map(r => r.sid);
       if (failed.length && grid) {
@@ -2478,8 +2481,8 @@ function _setLibraryCountChipContent(chip, label, count) {
             card.style.transform = '';
           }
         });
-        if (window.uiModule) window.uiModule.showError(`Failed to archive ${failed.length} of ${ids.length} chat${ids.length > 1 ? 's' : ''}`);
       }
+      reportArchiveResult(uiModule, true, results.map(result => result.ok));
       _chatsSelected.clear();
       _chatsSelectMode = false;
       document.getElementById('doclib-chats-bulk').classList.add('hidden');
@@ -2578,10 +2581,17 @@ function _setLibraryCountChipContent(chip, label, count) {
     const _arcSelected = new Set();
     let _arcModelFilter = '';
     let _arcTypeFilter = '';   // '', 'chats', 'documents', 'research'
+    let _arcLoad = 0;
 
     function _renderLibArchive() {
-      const grid = document.getElementById('doclib-arc-grid');
-      if (!grid) return;
+      const grid = modal.querySelector('#doclib-arc-grid');
+      const load = ++_arcLoad;
+      // An earlier fetch belongs to its own modal and tab visit, not to a
+      // reopened Archive that happens to use the same element IDs.
+      const isCurrent = () => load === _arcLoad && grid?.isConnected
+        && _activeLibTab === 'archive' && !modal.classList.contains('hidden')
+        && !modal.querySelector('.modal-content.modal-closing');
+      if (!isCurrent()) return;
       grid.innerHTML = '';
       grid.appendChild(spinnerModule.createLoadingRow('Loading…'));
       // Archive tab is the home for ALL archived items — chats, documents, and
@@ -2591,6 +2601,7 @@ function _setLibraryCountChipContent(chip, label, count) {
         fetch(API_BASE + '/api/documents/library?archived=true&limit=50', { credentials: 'same-origin' }).then(r => r.json()).catch(() => ({})),
         fetch('/api/research/library?archived=true', { credentials: 'same-origin' }).then(r => r.json()).catch(() => ({})),
       ]).then(([s, d, r]) => {
+        if (!isCurrent()) return;
         // These are all archived by definition — flag them so the expanded
         // chat preview hides its (redundant) "Archive" button.
         _arcSessions = (s.sessions || []).map(x => ({ ...x, archived: true }));
@@ -2598,7 +2609,9 @@ function _setLibraryCountChipContent(chip, label, count) {
         _arcResearch = (r.research || []).map(x => ({ ...x, archived: true }));
         _renderArcGrid();
         _renderArcChips();
-      }).catch(() => { grid.innerHTML = '<div class="doclib-empty">Failed to load</div>'; });
+      }).catch(() => {
+        if (isCurrent()) grid.innerHTML = '<div class="doclib-empty">Failed to load</div>';
+      });
     }
 
     // Inline expand/collapse for an archived DOCUMENT card (chat-style). Loads
@@ -2742,9 +2755,12 @@ function _setLibraryCountChipContent(chip, label, count) {
         const cb = card.querySelector('.memory-select-cb');
         if (cb) { cb.addEventListener('click', e => e.stopPropagation()); cb.addEventListener('change', () => { if (cb.checked) _arcSelected.add('chats:' + s.id); else _arcSelected.delete('chats:' + s.id); _updateArcCount(); }); }
         card.querySelector('._arc-menu').addEventListener('click', (e) => { e.stopPropagation(); _showLibDropdown(e.currentTarget, [
-          { label: 'Open', action: () => { if (window.sessionModule) window.sessionModule.selectSession(s.id); } },
+          { label: 'Open', action: () => {
+            closeLibrary();
+            window.sessionModule?.openArchivedConversation?.(s.id);
+          } },
           { label: 'Copy', action: () => _copyChatById(s.id) },
-          { label: 'Restore', action: async () => { await fetch(API_BASE + '/api/session/' + s.id + '/unarchive', { method: 'POST' }); _renderLibArchive(); } },
+          { label: 'Restore', action: () => _changeChatArchive(s.id, false) },
           { label: 'Delete', action: async () => {
             if (!await window.styledConfirm('Delete this chat permanently?', { confirmText: 'Delete', danger: true })) return;
             await fetch(API_BASE + '/api/session/' + s.id, { method: 'DELETE' });
@@ -2899,11 +2915,18 @@ function _setLibraryCountChipContent(chip, label, count) {
       _arcToggleAll();
     });
     // Route a composite "type:id" key to the right restore / delete endpoint.
-    function _arcRestoreOne(key) {
+    async function _arcRestoreOne(key) {
       const i = key.indexOf(':'), type = key.slice(0, i), id = key.slice(i + 1);
-      if (type === 'documents') return fetch(API_BASE + '/api/document/' + id + '/archive?archived=false', { method: 'POST', credentials: 'same-origin' });
-      if (type === 'research') return fetch('/api/research/' + id + '/archive?archived=false', { method: 'POST', credentials: 'same-origin' });
-      return fetch(API_BASE + '/api/session/' + id + '/unarchive', { method: 'POST', credentials: 'same-origin' });
+      if (type === 'chats') return setSessionArchived(API_BASE, id, false);
+      const path = type === 'documents' ? '/api/document/' : type === 'research' ? '/api/research/' : null;
+      if (!path) return false;
+      try {
+        return (await fetch(API_BASE + path + encodeURIComponent(id) + '/archive?archived=false', {
+          method: 'POST', credentials: 'same-origin',
+        })).ok;
+      } catch {
+        return false;
+      }
     }
     function _arcDeleteOne(key) {
       const i = key.indexOf(':'), type = key.slice(0, i), id = key.slice(i + 1);
@@ -2911,12 +2934,20 @@ function _setLibraryCountChipContent(chip, label, count) {
       if (type === 'research') return fetch('/api/research/' + id, { method: 'DELETE', credentials: 'same-origin' });
       return fetch(API_BASE + '/api/session/' + id, { method: 'DELETE', credentials: 'same-origin' });
     }
-    document.getElementById('doclib-arc-bulk-restore').addEventListener('click', async () => {
-      if (!_arcSelected.size) return;
-      await Promise.all([..._arcSelected].map(_arcRestoreOne));
-      _arcSelected.clear(); _arcSelectMode = false;
-      document.getElementById('doclib-arc-bulk').classList.add('hidden');
-      _renderLibArchive();
+    document.getElementById('doclib-arc-bulk-restore').addEventListener('click', async (event) => {
+      const button = event.currentTarget;
+      const keys = [..._arcSelected];
+      if (!keys.length || button.disabled) return;
+      button.disabled = true;
+      try {
+        const receipts = await Promise.all(keys.map(_arcRestoreOne));
+        _arcSelected.clear(); _arcSelectMode = false;
+        document.getElementById('doclib-arc-bulk')?.classList.add('hidden');
+        reportArchiveResult(uiModule, false, receipts, 'item');
+        _renderLibArchive();
+      } finally {
+        button.disabled = false;
+      }
     });
     document.getElementById('doclib-arc-bulk-delete').addEventListener('click', async () => {
       const count = _arcSelected.size;

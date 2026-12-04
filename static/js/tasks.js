@@ -25,6 +25,7 @@ let _tasks = [];
 let _tasksFetched = false;   // first-fetch sentinel — `false` → show loading row instead of "No tasks yet"
 let _escHandler = null;
 let _viewingRuns = null; // task id when viewing run history
+let _runsRequest = 0;
 let _clockInterval = null;
 let _taskFailurePending = false;
 let _taskCompletionPending = false;
@@ -172,8 +173,9 @@ async function _runNow(id, force = false) {
   }
 }
 
-async function _stopTask(id) {
-  const res = await fetch(`${API_BASE}/api/tasks/${id}/stop`, {
+async function _stopTask(id, runId) {
+  if (!id || !runId) throw new Error('Task run unavailable');
+  const res = await fetch(`${API_BASE}/api/tasks/${encodeURIComponent(id)}/stop?run_id=${encodeURIComponent(runId)}`, {
     method: 'POST',
     credentials: 'same-origin',
   });
@@ -185,15 +187,23 @@ async function _stopTask(id) {
     } catch (_) {}
     throw new Error(msg);
   }
+  const result = await res.json();
+  const confirmed = res.status === 200 && result?.status === 'aborted';
+  const pending = res.status === 202 && result?.status === 'stop_requested';
+  if (result?.ok !== true || result.task_id !== id || result.run_id !== runId || !(confirmed || pending)) {
+    throw new Error('The server did not confirm stopping this run');
+  }
+  return confirmed;
 }
 
 async function _fetchRuns(taskId, limit = 10) {
   const res = await fetch(`${API_BASE}/api/tasks/${taskId}/runs?limit=${limit}`, {
     credentials: 'same-origin',
   });
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error('Task history unavailable');
   const data = await res.json();
-  return data.runs || [];
+  if (!Array.isArray(data?.runs)) throw new Error('Invalid task history');
+  return data;
 }
 
 let _outputTargets = null;
@@ -1893,6 +1903,7 @@ function _showForm(existing, initTaskType, initTriggerType) {
 
 async function _showRunHistory(taskId, taskName) {
   _viewingRuns = taskId;
+  const attempt = ++_runsRequest;
   const modal = document.getElementById('tasks-modal');
   if (!modal) return;
   const body = modal.querySelector('.modal-body');
@@ -1901,14 +1912,18 @@ async function _showRunHistory(taskId, taskName) {
   body.innerHTML = '';
   body.appendChild(spinnerModule.createLoadingRow('Loading…'));
 
-  const runs = await _fetchRuns(taskId);
+  const history = await _fetchRuns(taskId).catch(() => null);
+  if (!_open || _viewingRuns !== taskId || attempt !== _runsRequest || !body.isConnected) return;
+  const runs = history?.runs ?? [];
 
   let html = `<div class="task-history-header">
     <button id="task-history-back" class="task-btn">← Back</button>
     <span style="font-size:13px;opacity:0.7;">${_esc(taskName)} — Run history</span>
   </div>`;
 
-  if (runs.length === 0) {
+  if (!history) {
+    html += '<p role="status">Could not load run history.</p>';
+  } else if (runs.length === 0) {
     html += '<div style="opacity:0.4;font-size:12px;text-align:center;padding:24px 0;">No runs yet.</div>';
   } else {
     html += '<div class="task-runs-list">';
@@ -1928,6 +1943,22 @@ async function _showRunHistory(taskId, taskName) {
   }
 
   body.innerHTML = html;
+  if (typeof history?.shared_history_url === 'string') {
+    let url = null;
+    try {
+      url = new URL(history.shared_history_url, window.location.origin);
+    } catch {
+      // An unavailable or malformed link does not replace the history.
+    }
+    if (url?.origin === window.location.origin && url.protocol === window.location.protocol &&
+        !url.username && !url.password &&
+        !url.search && !url.hash && url.pathname.endsWith('/workflows/' + encodeURIComponent(taskId) + '/runs')) {
+      const link = document.createElement('a');
+      link.href = url.href;
+      link.textContent = 'Read-only history and CLI command';
+      body.querySelector('.task-history-header').after(link);
+    }
+  }
 
   document.getElementById('task-history-back').addEventListener('click', () => {
     _viewingRuns = null;
@@ -2101,6 +2132,8 @@ function _syncPauseAllButton() {
 let _activeTab = 'tasks';
 
 function _switchTab(tab) {
+  _viewingRuns = null;
+  if (tab !== 'completed') _completedFallbackToTasksOnce = false;
   _activeTab = tab;
   const modal = document.getElementById('tasks-modal');
   if (!modal) return;
@@ -2125,6 +2158,7 @@ function _runToActivityEntry(r) {
     kind: r.task_type || 'llm',
     taskName: r.task_name || (r.task_type === 'action' ? (r.action || 'Action') : 'Task'),
     taskId: r.task_id,
+    runId: r.id,
     action: r.action || '',
     result: resultText,
     prompt: '',
@@ -2172,6 +2206,9 @@ async function _renderCompletedView() {
     const res = await fetch(`${API_BASE}/api/tasks/runs/recent?limit=${_completedLimit}&max_result_chars=10000`, { credentials: 'same-origin' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
+    // The automatic empty-state fallback belongs to this rendered tab.
+    // A late Completed request must not navigate away from Activity.
+    if (_activeTab !== 'completed' || !list?.isConnected) return;
     const finished = (data.runs || []).map(_runToActivityEntry).filter(_isChatResultRun);
     _completedHasMore = !!data.has_more && _completedLimit < 200;
     _activityEntries = finished;
@@ -2201,7 +2238,7 @@ async function _renderCompletedView() {
     }
     _wireCompletedPreviewRows(list);
   } catch (e) {
-    if (list) list.innerHTML = `<div style="opacity:0.5;padding:12px;">Failed to load completed tasks: ${_escHtml(e.message || String(e))}</div>`;
+    if (_activeTab === 'completed' && list?.isConnected) list.innerHTML = `<div style="opacity:0.5;padding:12px;">Failed to load completed tasks: ${_escHtml(e.message || String(e))}</div>`;
   }
 }
 
@@ -2338,10 +2375,10 @@ async function _renderActivityView() {
     const res = await fetch(`${API_BASE}/api/tasks/runs/recent?limit=${_activityLimit}&max_result_chars=6000`, { credentials: 'same-origin' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
+    if (_activeTab !== 'activity' || !_actList?.isConnected) return;
     const runs = data.runs || [];
     _activityHasMore = !!data.has_more && _activityLimit < 200;
-    const list = document.getElementById('tasks-activity-list');
-    if (!list) return;
+    const list = _actList;
     if (runs.length === 0) {
       list.innerHTML = '<div style="opacity:0.5;padding:12px;">No activity yet. Scheduled tasks will log here once they run.</div>';
       return;
@@ -2351,8 +2388,7 @@ async function _renderActivityView() {
     _buildChips();
     _applyFilter();
   } catch (e) {
-    const list = document.getElementById('tasks-activity-list');
-    if (list) list.innerHTML = `<div style="opacity:0.5;padding:12px;">Failed to load activity: ${_escHtml(e.message || String(e))}</div>`;
+    if (_activeTab === 'activity' && _actList?.isConnected) _actList.innerHTML = `<div style="opacity:0.5;padding:12px;">Failed to load activity: ${_escHtml(e.message || String(e))}</div>`;
   }
 }
 
@@ -2516,13 +2552,22 @@ function _wireActivityRows(list) {
       e.stopPropagation();
       const idx = parseInt(row.dataset.entryIdx, 10);
       const entry = _activityEntries[idx];
-      if (!entry?.taskId) return;
+      if (!entry?.taskId || !entry.runId) return;
+      const button = e.currentTarget;
+      button.disabled = true;
       try {
-        await _stopTask(entry.taskId);
-        uiModule.showToast('Task stopped');
-        _renderActivityView();
+        if (await _stopTask(entry.taskId, entry.runId)) {
+          uiModule.showToast('Task run stopped');
+        } else {
+          uiModule.showToast('Stop requested; waiting for the worker.', { persist: false });
+        }
+        // A stop receipt remains valid after navigation, but its refresh
+        // belongs to the Activity view that supplied the selected run.
+        if (_open && _activeTab === 'activity' && row.isConnected) _renderActivityView();
       } catch (err) {
         uiModule.showError(err.message || 'Failed to stop task');
+      } finally {
+        button.disabled = false;
       }
     });
     row.querySelector('.task-log-run-again')?.addEventListener('click', (e) => {
@@ -2910,7 +2955,7 @@ function _renderActivityEntry(entry, opts = {}) {
     const stale = !isQueued && (Date.now() - startMs) > 30 * 60 * 1000;
     const label = isQueued ? 'Queued' : stale ? 'Still running' : 'Running';
     const elapsedInit = isQueued ? '' : `<span class="task-log-running-elapsed" data-since="${startMs}">${_fmtElapsed(Date.now() - startMs)}</span>`;
-    const stopBtn = entry.taskId ? `<button class="task-log-stop" type="button" title="Stop this task"><svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1"/></svg></button>` : '';
+    const stopBtn = entry.taskId && entry.runId ? `<button class="task-log-stop" type="button" title="Stop this run"><svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="1"/></svg></button>` : '';
     rightHtml = `<span class="task-log-running-inline"><span class="task-log-running-label">${label}</span>${elapsedInit}<span data-spin-here="1"></span>${stopBtn}</span>`;
   } else {
     rightHtml = `<span class="task-log-time" title="${_escHtml(tsAbs)}">${_escHtml(tsLabel)}</span>`;
@@ -3359,16 +3404,48 @@ export function isTasksOpen() { return _open; }
 
 // ---- Task run notifications polling ----
 
+const NOTIFICATION_POLL_INTERVAL_MS = 30000;
+const NOTIFICATION_POLL_TIMEOUT_MS = 20000;
+let _notifStartup = null;
 let _notifInterval = null;
+let _notifRequest = null;
+
+function _cancelNotificationRequest() {
+  const pending = _notifRequest;
+  if (!pending) return;
+  _notifRequest = null;
+  clearTimeout(pending.deadline);
+  pending.controller.abort();
+}
 
 async function _pollTaskNotifications() {
+  if (_notifInterval === null || _notifRequest) return;
+  const controller = new AbortController();
+  const pending = { controller, deadline: null };
+  _notifRequest = pending;
+  pending.deadline = setTimeout(() => {
+    if (_notifRequest === pending) _cancelNotificationRequest();
+  }, NOTIFICATION_POLL_TIMEOUT_MS);
   try {
-    const res = await fetch(`${API_BASE}/api/tasks/notifications`, { credentials: 'same-origin' });
-    if (!res.ok) return;
+    const supportsPrivateNotice = typeof uiModule?.showPrivateToast === 'function';
+    const query = supportsPrivateNotice ? '?in_app_receipts=1' : '';
+    const res = await fetch(`${API_BASE}/api/tasks/notifications${query}`, {
+      credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
+    });
+    if (!res.ok || _notifRequest !== pending) return;
     const data = await res.json();
+    // A delayed response/body from an old polling lifecycle cannot notify
+    // the browser after stop or overwrite the current polling request.
+    if (_notifRequest !== pending) return;
     const notes = data.notifications || [];
     for (const n of notes) {
       const ok = n.status === 'success';
+      if (ok && n.delivery === 'in_app_only') {
+        // The scheduler already committed the one durable receipt. Never copy
+        // it into the legacy toast log or display its contents outside Mnerys.
+        if (supportsPrivateNotice) uiModule.showPrivateToast((n.task_name || 'Reminder') + ': ' + n.body);
+        continue;
+      }
       if (ok) {
         const completedOpen = _open && document.querySelector('.tasks-tab.active[data-tab="completed"]');
         if (completedOpen) {
@@ -3390,7 +3467,10 @@ async function _pollTaskNotifications() {
             fired = true;
           }
         } catch (_) {}
-        if (!fired && uiModule) uiModule.showToast(title + ': ' + n.body.slice(0, 140), { duration: 7000 });
+        // The scheduler owns this receipt, even when the browser falls back to a toast.
+        if (!fired && uiModule) uiModule.showToast(title + ': ' + n.body.slice(0, 140), {
+          duration: 7000, persist: false,
+        });
         continue;
       }
       const msg = `Task ${ok ? 'finished' : 'failed'}: ${n.task_name}`;
@@ -3404,22 +3484,29 @@ async function _pollTaskNotifications() {
         }
       }
     }
-  } catch (e) {
-    // Silently ignore — server may be unreachable
+  } catch (_) {
+    // Poll failures are not delivery receipts; the next ordinary tick still runs.
+  } finally {
+    clearTimeout(pending.deadline);
+    if (_notifRequest === pending) _notifRequest = null;
   }
 }
 
 function startNotificationPolling() {
-  if (_notifInterval) return;
-  setTimeout(_pollTaskNotifications, 1500);
-  _notifInterval = setInterval(_pollTaskNotifications, 30000);
+  if (_notifInterval !== null) return;
+  _notifInterval = setInterval(_pollTaskNotifications, NOTIFICATION_POLL_INTERVAL_MS);
+  _notifStartup = setTimeout(() => {
+    _notifStartup = null;
+    void _pollTaskNotifications();
+  }, 1500);
 }
 
 function stopNotificationPolling() {
-  if (_notifInterval) {
-    clearInterval(_notifInterval);
-    _notifInterval = null;
-  }
+  clearTimeout(_notifStartup);
+  clearInterval(_notifInterval);
+  _notifStartup = null;
+  _notifInterval = null;
+  _cancelNotificationRequest();
 }
 
 const tasksModule = { openTasks, closeTasks, isTasksOpen, startNotificationPolling, stopNotificationPolling };

@@ -3,6 +3,8 @@
 import asyncio
 import json
 import re
+import shutil
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +15,7 @@ import src.tool_capabilities as tool_capabilities
 from core.models import ChatMessage, Session
 from src.tool_approval_scopes import (
     CHAT_SESSION_APPROVAL_CONTEXT_MARKER,
+    VALID_APPROVAL_DECISIONS,
     ToolApprovalScope,
     stamp_chat_session_grant,
 )
@@ -351,7 +354,6 @@ def test_route_context_agent_frontend_and_cache_bust_wire_the_contract():
     assert "selected_tools=approval_selected_tools" in agent
     assert "continuation_query=_retrieval_query or _last_user" in agent
     assert "approval_gate_bypassed=bool(" in agent
-    assert "['approve', 'approve_task', 'deny']" in frontend
     assert "input.value = label" not in frontend
     assert "const msg = approvalForSend ? '' : el('message').value;" in frontend
     assert "const skipBubble = _hideUserBubble || !!approvalForSend;" in frontend
@@ -382,3 +384,40 @@ def test_route_context_agent_frontend_and_cache_bust_wire_the_contract():
     assert version(frontend, "chatRenderer") == renderer_version
     assert version(index, "chatRenderer") == renderer_version
     assert version(index, "chatStream") == stream_version
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node binary not on PATH")
+def test_web_card_listener_preserves_every_supported_review_decision():
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "static/js/chat.js").read_text(encoding="utf-8")
+    start = "document.addEventListener('odysseus:tool-approval', (event) => {"
+    end = "// Exact browser serialization of the restricted review control-plane."
+    assert source.count(start) == 1
+    listener = start + source.split(start, 1)[1].split(end, 1)[0]
+    script = f'''
+      import assert from 'node:assert/strict';
+      let handler, _pendingToolApproval, submitted = [];
+      const document = {{ addEventListener(name, callback) {{
+        assert.equal(name, 'odysseus:tool-approval');
+        handler = callback;
+      }} }};
+      function _submitToolApprovalWhenIdle(id) {{
+        submitted.push({{ id, ..._pendingToolApproval }});
+      }}
+      {listener}
+      for (const decision of {json.dumps(sorted(VALID_APPROVAL_DECISIONS))}) {{
+        handler({{ detail: {{ approval_id: 'review-fixture', decision }} }});
+        assert.deepEqual(submitted.at(-1), {{
+          id: 'review-fixture', approval_id: 'review-fixture', decision,
+          document_id: '', gateway_profile: null,
+        }});
+      }}
+      handler({{ detail: {{ decision: 'deny' }} }});
+      handler({{ detail: {{ approval_id: 'review-fixture' }} }});
+      assert.equal(submitted.length, {len(VALID_APPROVAL_DECISIONS)});
+    '''
+    completed = subprocess.run(
+        ["node", "--input-type=module"], input=script, cwd=root,
+        text=True, capture_output=True, timeout=15,
+    )
+    assert completed.returncode == 0, completed.stderr

@@ -209,3 +209,18 @@ def test_amd_plus_host_docker_preserves_gpu_and_docker_groups(base):
     ]
     assert "/var/run/docker.sock:/var/run/docker.sock" in service["volumes"]
     assert "ODYSSEUS_ENABLE_HOST_DOCKER=true" in service["environment"]
+
+
+def test_sidecar_host_ports_can_move_without_changing_bridge_endpoints(base):
+    services = base["services"]
+    assert services["searxng"]["ports"] == ["127.0.0.1:${SEARXNG_HOST_PORT:-8080}:8080"]
+    assert services["chromadb"]["ports"] == [
+        "${CHROMADB_BIND:-127.0.0.1}:${CHROMADB_HOST_PORT:-8100}:8000"
+    ]
+    assert services["ntfy"]["ports"] == ["${NTFY_BIND:-127.0.0.1}:${NTFY_HOST_PORT:-8091}:80"]
+    assert (
+        "NTFY_BASE_URL=${NTFY_BASE_URL:-http://localhost:${NTFY_HOST_PORT:-8091}}"
+        in services["ntfy"]["environment"]
+    )
+    assert "SEARXNG_INSTANCE=http://searxng:8080" in services[SERVICE]["environment"]
+    assert "CHROMADB_PORT=8000" in services[SERVICE]["environment"]

@@ -35,13 +35,14 @@ from test_mnerys_gateway_turn_composer import FakePorts
 class LegacySqlitePorts(FakePorts):
     def append_user_message(
         self, session, handler, preprocessed, *,
-        incognito, interaction_mode, auto_escalated,
+        incognito, interaction_mode, auto_escalated, profile_scoped=False,
     ):
         assert incognito is False
         self.operations.append("append_user")
         session.add_message(ChatMessage(
             "user", preprocessed.user_content,
-            metadata={"interaction_mode": interaction_mode},
+            metadata={"interaction_mode": interaction_mode,
+                      **({"private_profile_lineage": True} if profile_scoped else {})},
         ))
 
     def session_history(self, session):
@@ -212,6 +213,47 @@ async def test_disposable_db_real_legacy_completion_and_reload(
     assert [item.content for item in loaded.history] == [
         "Explain transaction safety", "Committed answer",
     ]
+
+
+@pytest.mark.asyncio
+async def test_disposable_db_profile_lineage_survives_restart_and_opt_out(
+    isolated_legacy_session_database, monkeypatch, tmp_path,
+):
+    from src.agent_profiles import AgentProfileStore
+    from src.gateway_agent_profile_context import load_admitted_profile_context
+    from src.private_profile_lineage import has_private_profile_lineage
+
+    session, _manager, _engine, admission, _ports, kwargs, persisted = isolated_legacy_session_database
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    AgentProfileStore(tmp_path).put("alice", "private", "Private", {"USER.md": "PROFILE CONTEXT"})
+    profile = load_admitted_profile_context(admission, session, session.id, profile_id="private")
+    settings = kwargs["settings"]
+    seen = []
+
+    async def model(_url, _model, messages, **_kwargs):
+        seen.append(messages)
+        response = "First visible answer" if len(seen) == 1 else "Follow-up answer"
+        yield 'data: {"delta":"' + response + '"}\n\n'
+        yield "data: [DONE]\n\n"
+
+    monkeypatch.setattr(turn_module, "stream_agent_loop", model)
+    gateway = GatewayTurns(TurnService())
+    await collect(gateway.open_composed_text_events(
+        admission, session, **(kwargs | {"settings": replace(settings, profile_context=profile)}),
+    ))
+    await collect(gateway.open_composed_text_events(
+        admission, session, **(kwargs | {"request": TextTurnRequest("No profile this time")}),
+    ))
+    assert "PROFILE CONTEXT" in repr(seen[0])
+    assert "PROFILE CONTEXT" not in repr(seen[1])
+    assert "First visible answer" in repr(seen[1])
+    rows, count = persisted()
+    assert len(rows) == count == 4
+    assert "PROFILE CONTEXT" not in repr(rows)
+    restarted = manager_module.SessionManager()
+    loaded = restarted.get_session(session.id)
+    assert [item.content for item in loaded.history][-2:] == ["No profile this time", "Follow-up answer"]
+    assert all(has_private_profile_lineage([item]) for item in loaded.history)
 
 
 @pytest.mark.asyncio

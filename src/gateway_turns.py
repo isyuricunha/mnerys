@@ -6,13 +6,15 @@ Web adapters from calling the unrestricted legacy run manager directly.
 """
 
 from contextlib import aclosing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+import re
 from collections.abc import Mapping
 from typing import Any, AsyncGenerator, Callable, Iterable, Optional
 from uuid import uuid4
 
 from src.agent_runtime.authority import RequestAuthority
 from src.action_intents import ToolIntent
+from src.gateway_agent_profile_context import AdmittedProfileContext
 from src.gateway_admission import AdmittedSession, AdmissionDenied, require_admitted_session
 from src.gateway_context_admission import owner_for_admitted_context
 from src.gateway_foreground_routes import (
@@ -147,6 +149,7 @@ class WebTurnComposition:
     compare_mode: bool = False
     search_context: str | None = None
     preset_id: str | None = None
+    profile_context: AdmittedProfileContext | None = field(default=None, repr=False)
     thinking_mode: str | None = None
     reasoning_effort: str | None = None
     temperature_override: float | None = None
@@ -288,16 +291,22 @@ def _require_persisted_notes_web_profile(
         raise AdmissionDenied(403, "Invalid persisted review store")
     if isinstance(request, ToolApprovalTurnRequest):
         if type(request.decision) is not str or request.decision not in {
-            "approve", "approve_task", "deny",
+            "allow_once", "approve", "approve_task", "deny",
         }:
             raise AdmissionDenied(403, "Invalid persisted review decision")
-        if admission.principal.delegated:
-            raise AdmissionDenied(403, "A delegated token cannot approve an action")
-        read_admitted_pending_review(
-            admission, session, store, request.approval_id,
-            context_owner=context_owner,
-        )
-        pending = store.peek(request.approval_id)
+        if settings.telegram_decision is None:
+            if admission.principal.delegated:
+                raise AdmissionDenied(403, "A delegated token cannot approve an action")
+            read_admitted_pending_review(
+                admission, session, store, request.approval_id, context_owner=context_owner,
+            )
+            pending = store.peek(request.approval_id)
+        else:
+            pending, _ = inspect_admitted_tool_approval(
+                admission, request.approval_id, request.decision, plan_mode=False,
+                internal_tool_request=False, store=store, session=session,
+                telegram_decision=settings.telegram_decision,
+            )
         if pending is None:
             raise AdmissionDenied(409, "Pending review no longer exists")
         require_persisted_native_review_origin(session, pending)
@@ -314,10 +323,11 @@ class GatewayTurns:
         admission: AdmittedSession,
         *,
         allowed_models: Iterable[str] | None,
+        allow_fallback: bool = True,
     ) -> AdmittedForegroundPolicy:
         """Use only the admitted owner when reading fallback preferences."""
         return resolve_admitted_foreground_policy(
-            admission, allowed_models=allowed_models,
+            admission, allowed_models=allowed_models, allow_fallback=allow_fallback,
         )
 
     def build_foreground_routes(
@@ -420,6 +430,16 @@ class GatewayTurns:
         ):
             raise AdmissionDenied(403, "Invalid composed Web turn inputs")
 
+        if composition.profile_context is not None:
+            if (
+                not isinstance(composition.profile_context, AdmittedProfileContext)
+                or composition.incognito or getattr(session, "incognito", False)
+                or composition.internal_tool_request or composition.tool_approval_id
+                or composition.research_requested or composition.research_pending
+                or composition.image_generation_session or composition.compare_mode
+            ):
+                raise AdmissionDenied(403, "Unsupported private profile turn configuration")
+
         # Early pure intent/routing hints. The inherited route classifies
         # these before admission; they are routing hints, never grants.
         _search_enabled = bool(composition.search_enabled)
@@ -463,7 +483,7 @@ class GatewayTurns:
         exact_tool_approval = None
         approval_decision = None
         tool_approval_continuation = False
-        external_untrusted_context_seen = False
+        external_untrusted_context_seen = composition.profile_context is not None
         if composition.tool_approval_id:
             store = composition.approval_store or tool_approval_store
             _, requested_decision = inspect_admitted_tool_approval(
@@ -577,6 +597,7 @@ class GatewayTurns:
         foreground_policy = self.resolve_foreground_policy(
             admission,
             allowed_models=composition.allowed_models,
+            allow_fallback=composition.profile_context is None,
         )
         _foreground_fallback_models = (
             frozenset(
@@ -605,6 +626,7 @@ class GatewayTurns:
             session_id=session_id,
             selected_notes_context=composition.selected_notes_context,
             preset_id=composition.preset_id,
+            profile_context=composition.profile_context, profile_admission=admission,
             att_ids=list(composition.att_ids),
             use_web=composition.use_web,
             use_rag=composition.use_rag,
@@ -707,6 +729,8 @@ class GatewayTurns:
             admission, None,
             browser_tools=composition.browser_tools,
         ).disabled_tools)
+        if composition.profile_context is not None:
+            disabled_tools.add("manage_memory")
         if allow_bash is not None and str(allow_bash).lower() != "true":
             disabled_tools.add("bash")
         web_intent = self.reconcile_web_intent(
@@ -1024,9 +1048,24 @@ class GatewayTurns:
         do_research: bool = False,
         tool_events: list | None = None,
         incognito: bool = False,
+        share_web_receipt: bool = False,
     ) -> Any:
         """Persist through the inherited writer after owner-bound admission."""
-        return save_admitted_assistant_response(
+        journal = cursor = None
+        if (
+            share_web_receipt is True and not incognito and not do_research
+            and (last_metrics is None or isinstance(last_metrics, dict))
+        ):
+            from src.gateway_text_persistence import snapshot_session_receipts
+            from src.gateway_web_recovery import web_output_journal
+            if not any((last_metrics or {}).get(flag) for flag in ("failed", "failure", "stopped", "hidden")):
+                journal = web_output_journal(session, context_owner)
+                if journal is not None:
+                    try:
+                        cursor = snapshot_session_receipts(session)
+                    except AdmissionDenied:
+                        pass
+        saved = save_admitted_assistant_response(
             admission, session, session_manager, claimed_session_id,
             full_response, last_metrics,
             context_owner=context_owner,
@@ -1040,6 +1079,17 @@ class GatewayTurns:
             tool_events=tool_events,
             incognito=incognito,
         )
+        if journal is not None and cursor is not None and isinstance(saved, str):
+            from src.gateway_text_persistence import LegacyWriteNotConfirmed, require_new_session_receipt
+
+            try:
+                receipt = require_new_session_receipt(session, cursor, "assistant")
+            except LegacyWriteNotConfirmed:
+                pass
+            else:
+                if receipt == saved and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", receipt):
+                    journal.observe_saved_assistant(receipt)
+        return saved
 
     def open_composed_text_events(
         self,
@@ -1475,6 +1525,19 @@ class GatewayTurns:
                 request=request, settings=settings,
                 persistence=persistence, approval_store=approval_store,
             )
+        shared_records = records if web_strict_text else None
+        if shared_records is not None:
+            from src.gateway_turn_records import SqlTurnRecords
+
+            if (
+                not isinstance(shared_records, SqlTurnRecords)
+                or turn_id is not None or client_rendering or not owner
+                or getattr(session, "incognito", False)
+                or settings.interaction_mode != "chat" or settings.offered_tools
+                or not require_trusted_text_persistence(persistence).emit_message_saved_events
+                or not getattr(session, "incarnation_id", None)
+            ):
+                raise AdmissionDenied(403, "Invalid shared Web text projection")
         delivery = self.open_composed_text_events(
             admission, session,
             context_owner=context_owner,
@@ -1485,18 +1548,35 @@ class GatewayTurns:
             approval_store=approval_store,
             persistence=persistence,
             client_rendering=client_rendering,
-            records=records,
+            records=None if shared_records is not None else records,
             turn_id=turn_id,
         )
+        journal = None
+        if shared_records is not None:
+            from src.gateway_web_recovery import SharedWebTextJournal
+
+            try:
+                journal = SharedWebTextJournal(
+                    shared_records, owner=owner, session_id=session_id,
+                    incarnation_id=session.incarnation_id,
+                )
+            except Exception:
+                raise AdmissionDenied(503, "Shared Web turn records are unavailable") from None
         # start_detached_typed creates the inherited drain task immediately.
         # ContextVars are copied into that task, sealing its approvals as
         # notes-origin without changing unrelated direct/legacy turns.
-        with bind_gateway_approval_origin("notes_v1" if web_native_notes else ""):
-            return self._turns.start_detached_typed(
-                session_id, delivery.events, delivery.outcome,
-                web_strict_text=web_strict_text,
-                web_native_notes=web_native_notes,
-            )
+        try:
+            with bind_gateway_approval_origin("notes_v1" if web_native_notes else ""):
+                return self._turns.start_detached_typed(
+                    session_id, journal.wrap(delivery.events) if journal else delivery.events, delivery.outcome,
+                    web_strict_text=web_strict_text,
+                    web_native_notes=web_native_notes,
+                    **({"run_id": journal.turn_id, "on_drained": journal.drained} if journal else {}),
+                )
+        except Exception:
+            if journal:
+                journal.drained("error")
+            raise
 
     def resume_composed_detached_text_events(
         self,
@@ -2082,6 +2162,7 @@ class GatewayTurns:
         agent_tool_calls: int = 0,
         skills_manager: Any = None,
         extract_skills: bool = True,
+        profile_scoped: bool = False,
     ) -> None:
         """Authorize and dispatch inherited post-response work for this owner."""
         dispatch_admitted_post_response(
@@ -2105,6 +2186,7 @@ class GatewayTurns:
             agent_tool_calls=agent_tool_calls,
             skills_manager=skills_manager,
             extract_skills=extract_skills,
+            profile_scoped=profile_scoped,
         )
 
     def start_detached(

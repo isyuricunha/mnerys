@@ -4,10 +4,12 @@ This is not a public Gateway endpoint. Identity and session ownership are
 validated by the existing HTTP adapter before an authority is built.
 """
 from collections.abc import Iterable
+from dataclasses import replace
 from typing import Any
 
 from src.agent_runtime.authority import RequestAuthority, create_request_authority
 from src.gateway_admission import AdmittedSession, AdmissionDenied, require_admitted_session
+from src.gateway_approval_decisions import require_telegram_approval_authority
 from src.gateway_execution_policy import execution_limits_for_admission
 from src.tool_policy import ToolPolicy
 from src.tool_approvals import ExactToolApproval, PendingToolApproval, _normalized_workspace
@@ -26,6 +28,8 @@ def authority_for_admitted_turn(
     capabilities: Iterable[str] = (),
     internal_tool_request: bool,
     exact_approval: ExactToolApproval | None = None,
+    session: Any = None,
+    telegram_decision: Any = None,
 ) -> RequestAuthority:
     """Bind policy to an admitted owner/session, including delegated limits.
 
@@ -37,7 +41,7 @@ def authority_for_admitted_turn(
 
     owner = admission.principal.owner_id
     if exact_approval is not None:
-        if admission.principal.delegated or internal_tool_request:
+        if internal_tool_request or (admission.principal.delegated and telegram_decision is None):
             raise AdmissionDenied(403, "Tool approval requires interactive user authority")
         if not isinstance(exact_approval, ExactToolApproval):
             raise AdmissionDenied(403, "Invalid server tool approval")
@@ -60,6 +64,13 @@ def authority_for_admitted_turn(
         authority = original or RequestAuthority.empty(
             owner=owner, session_id=session_id, workspace=workspace,
         )
+        if telegram_decision is not None:
+            require_telegram_approval_authority(admission, session, pending, "allow_once", telegram_decision)
+            # The exact one-use approval remains the only admissible action;
+            # the transport never inherits general operation grants.
+            authority = replace(authority, grants=())
+    elif telegram_decision is not None:
+        raise AdmissionDenied(403, "Telegram cannot derive new tool authority")
     elif internal_tool_request:
         authority = RequestAuthority.empty(
             owner=owner, session_id=session_id, workspace=workspace,

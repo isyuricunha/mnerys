@@ -6,21 +6,26 @@
 // ES6 module — IIFE removed
 
 import Storage from './storage.js';
+import { initWebReminders } from './webReminders.js?v=20261203reminderlife1';
+import { initOnboarding } from './onboarding.js?v=20261204onboardcatalog1';
+import { initSessionCliHandoff } from './sessionCliHandoff.js?v=20261204clihandoffarchive1';
+import { appendTelegramNotesReview, initTelegramLink } from './telegramLink.js?v=20261204telegramfocus1';
+import { appendAgentProfileSelection, initAgentProfiles } from './agentProfiles.js?v=20261204memorybank1';
 import { tokenCount, sourceLabel, outputSliderSpec } from './contextLimitsPresentation.mjs';
 import uiModule from './ui.js?v=20260916largetoolscroll1';
 import sessionModule from './sessions.js';
-import chatRenderer, { renderToolIcon } from './chatRenderer.js?v=20260914metricssummary1';
-import chatStream from './chatStream.js?v=20260914pdfstrip1';
+import chatRenderer, { renderToolIcon } from './chatRenderer.js?v=20261204prefnotice1';
+import chatStream from './chatStream.js?v=20261204prefnotice1';
 import { addAITTSButton } from './tts-ai.js';
 import markdownModule from './markdown.js';
 import spinnerModule from './spinner.js';
 import presetsModule from './presets.js?v=20260908personaname1';
 import fileHandlerModule from './fileHandler.js?v=20260909mobileattachmentedit1';
 import searchModule from './search.js';
-import documentModule from './document.js?v=20260916docctx2';
-import * as emailInbox from './emailInbox.js?v=20260914aireply4';
+import documentModule from './document.js?v=20261204archiveload1';
+import * as emailInbox from './emailInbox.js?v=20261204prefnotice1';
 import codeRunnerModule from './codeRunner.js?v=20260831richtexttools91';
-import slashCommands, { initSlashCommands, isCommand, handleSlashCommand, handleSetupInput, handleSetupWizard, typewriterInto } from './slashCommands.js?v=20260921chatgptusage1';
+import slashCommands, { initSlashCommands, isCommand, handleSlashCommand, handleSetupInput, handleSetupWizard, typewriterInto } from './slashCommands.js?v=20261204prefnotice1';
 import createResearchSynapse from './researchSynapse.js?v=20260910roundlabels2';
 import { createStreamRenderer } from './streamingRenderer.js';
 import { createTurnRendering, startsContinuationRound } from './turnRendering.js?v=20260910round1stable1';
@@ -37,6 +42,7 @@ import {
   inheritModelRouteState,
 } from './chatModelProvenance.js';
 import { createTerminalStreamError, isRecoverableStreamError } from './chatStreamErrors.js';
+import { makeSavedTurnLink } from './savedTurnLink.mjs';
 import { toolEventCallId, toolNodeForEvent } from './toolEventIdentity.mjs';
 import { toolReceiptStatus, toolOutputHeading } from './toolReceiptPresentation.mjs';
 import { projectToolRoundText } from './toolRoundPresentation.mjs';
@@ -279,7 +285,7 @@ import { invalidateSettings } from './appConfig.js';
       typeof sessionId !== 'string' || !sessionId.trim()
       || approval?.gateway_profile !== 'notes_v1'
       || typeof id !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(id)
-      || !['approve', 'approve_task', 'deny'].includes(decision)
+      || !['allow_once', 'approve', 'approve_task', 'deny'].includes(decision)
     ) {
       throw new TypeError('Invalid notes review submission');
     }
@@ -304,14 +310,14 @@ import { invalidateSettings } from './appConfig.js';
     ) {
       return chatRenderer.renderAskUserCard(payload, options);
     }
-    return chatRenderer.renderAskUserCard(payload, {
+    const card = chatRenderer.renderAskUserCard(payload, {
       ...options,
       onSubmit: (selection) => {
         const decision = String(selection?.decision || '').toLowerCase();
         if (
           selection?.kind !== 'tool_approval'
           || selection.approval_id !== payload.approval_id
-          || !['approve', 'approve_task', 'deny'].includes(decision)
+          || !['allow_once', 'approve', 'approve_task', 'deny'].includes(decision)
         ) return false;
         document.dispatchEvent(new CustomEvent('odysseus:tool-approval', {
           detail: {
@@ -323,6 +329,13 @@ import { invalidateSettings } from './appConfig.js';
         return true;
       },
     });
+    appendTelegramNotesReview(card, {
+      apiBase: API_BASE,
+      sessionId: payload.session_id,
+      approvalId: payload.approval_id,
+      getSessionId: () => sessionModule.getCurrentSessionId?.(),
+    });
+    return card;
   }
 
   // ── YOLO indicator (M5.3 increment 4): persistent, visible warning that
@@ -1045,9 +1058,12 @@ import { invalidateSettings } from './appConfig.js';
     pill.hidden = false;
     pill.classList.add('loading');
     try {
-      const res = await fetch(`/api/session/${encodeURIComponent(sid)}/context`, { credentials: 'same-origin' });
-      if (!res.ok) throw new Error(await res.text());
+      const res = await fetch(`/api/session/${encodeURIComponent(sid)}/context`, {
+        credentials: 'same-origin', cache: 'no-store',
+      });
+      if (!res.ok) throw new Error('Context unavailable (' + res.status + ')');
       const data = await res.json();
+      if (data?.session_id !== sid) throw new Error('Context conversation not confirmed');
       if (seq !== _contextHeaderSeq) return;
       const latestSm = _liveSessionModule();
       if (!latestSm.getCurrentSessionId || latestSm.getCurrentSessionId() !== sid) return;
@@ -1571,13 +1587,20 @@ import { invalidateSettings } from './appConfig.js';
    */
   export function init(apiBase) {
     API_BASE = apiBase;
+    const activeSession = () => sessionModule.getCurrentSessionId?.();
+    const toolsMenu = uiModule.el('overflow-plus-btn');
+    initAgentProfiles(apiBase, activeSession, toolsMenu);
+    initTelegramLink(apiBase, activeSession, toolsMenu);
+    initOnboarding(apiBase);
+    initWebReminders(apiBase);
+    initSessionCliHandoff(apiBase, () => sessionModule.savedConversationSubmitBlocked?.() ? null : activeSession(), toolsMenu);
     initSlashCommands({ apiBase, isStreaming: () => !!_getForegroundStreamState() });
     // Initialize email inbox
     emailInbox.init(documentModule);
     // Wire the slash-command autocomplete popup on the chat composer. The
     // dispatcher already handles the typed command — this just surfaces the
     // registry as a discoverable menu when the user starts a message with /.
-    import('./slashAutocomplete.js').then(mod => {
+    import('./slashAutocomplete.js?v=20261204prefnotice1').then(mod => {
       const ta = document.getElementById('message');
       if (ta && mod.initSlashAutocomplete) mod.initSlashAutocomplete(ta);
     }).catch(() => {});
@@ -1993,6 +2016,13 @@ import { invalidateSettings } from './appConfig.js';
    */
   export async function handleChatSubmit(e) {
     e.preventDefault();
+    if (sessionModule.savedConversationSubmitBlocked?.()) {
+      uiModule.showError(sessionModule.currentConversationIsArchiveReadOnly?.()
+        ? 'Restore the archived conversation before sending.'
+        : 'Open a saved conversation successfully or start a new chat before sending.');
+      return;
+    }
+    const linkedConversation = sessionModule.savedConversationLinkTarget?.();
     // Cancel research clarification timeout if active
     if (window._researchTimeoutTimer) {
       clearTimeout(window._researchTimeoutTimer);
@@ -2163,7 +2193,7 @@ import { invalidateSettings } from './appConfig.js';
     const _releaseSendFlag = () => {
       _sendInFlight = false;
       _syncForegroundStreamGlobals();
-      if (_earlyMessageInput) _earlyMessageInput.disabled = false;
+      if (_earlyMessageInput) _earlyMessageInput.disabled = !!sessionModule.savedConversationSubmitBlocked?.();
       if (submitBtn) submitBtn.classList.remove('send-pending');
     };
 
@@ -2215,7 +2245,18 @@ import { invalidateSettings } from './appConfig.js';
     if (!isIncognitoForSend) {
       await _adoptOpenedSessionBeforeAutoCreate();
     }
+    if (linkedConversation && (
+      sessionModule.getCurrentSessionId() !== linkedConversation || sessionModule.savedConversationSubmitBlocked?.()
+    )) {
+      uiModule.showError('Conversation changed while preparing the message. Nothing was sent.');
+      _releaseSendFlag();
+      return;
+    }
 
+    // Pending chats need their creation-time route snapshot. An existing
+    // session already has an authoritative route on the server: echoing a
+    // stale tab's selection can overwrite a newer CLI or Web change.
+    const openedSessionForSend = sessionModule.getCurrentSessionId?.() || null;
     const selectedRouteForSend = (() => {
       try {
         const lastPicked = window.__odysseusLastPickedRoute || null;
@@ -2354,6 +2395,11 @@ import { invalidateSettings } from './appConfig.js';
     // able to name its run, so the Stop fires from its own header arrival
     // (see _rememberStreamRunId) even if this replacement dies before fetch.
     const streamSessionId = sessionModule.getCurrentSessionId();
+    if (linkedConversation && streamSessionId !== linkedConversation) {
+      uiModule.showError('Conversation changed while preparing the message. Nothing was sent.');
+      _releaseSendFlag();
+      return;
+    }
     const streamGeneration = (_streamGenerations.get(streamSessionId) || 0) + 1;
     _streamGenerations.set(streamSessionId, streamGeneration);
     const _sendState = { generation: streamGeneration, abortCtrl: null };
@@ -2577,7 +2623,7 @@ import { invalidateSettings } from './appConfig.js';
       if (!approvalForSend) {
         try {
           _sendPerf.mark('upload_begin');
-          ids = await fileHandlerModule.uploadPending({ sessionId: sessionModule.getCurrentSessionId() });
+          ids = await fileHandlerModule.uploadPending({ sessionId: streamSessionId });
           _sendPerf.mark('upload_done');
         } catch(e) {
           console.error('upload failed', e);
@@ -2745,9 +2791,11 @@ import { invalidateSettings } from './appConfig.js';
           _pendingToolApproval = null;
         }
       }
-      if (selectedRouteForSend.model) fd.append('selected_model', selectedRouteForSend.model);
-      if (selectedRouteForSend.endpoint_url) fd.append('selected_endpoint_url', selectedRouteForSend.endpoint_url);
-      if (selectedRouteForSend.endpoint_id) fd.append('selected_endpoint_id', selectedRouteForSend.endpoint_id);
+      if (!openedSessionForSend && selectedRouteForSend.source) {
+        if (selectedRouteForSend.model) fd.append('selected_model', selectedRouteForSend.model);
+        if (selectedRouteForSend.endpoint_url) fd.append('selected_endpoint_url', selectedRouteForSend.endpoint_url);
+        if (selectedRouteForSend.endpoint_id) fd.append('selected_endpoint_id', selectedRouteForSend.endpoint_id);
+      }
       if (ids.length) fd.append('attachments', JSON.stringify(ids));
       // Auto-save & send active doc ID so the backend sees latest content
       if (documentModule && activeDocIdForSend && shouldSaveActiveDoc) {
@@ -2819,10 +2867,9 @@ import { invalidateSettings } from './appConfig.js';
       if (isIncognito) {
         fd.append('incognito', 'true');
       }
-      const _ws = (Storage.KEYS && Storage.get(Storage.KEYS.WORKSPACE, '')) || '';
-      if (_ws) {
-        fd.append('workspace', _ws);
-      }
+      appendAgentProfileSelection(fd, streamSessionId, {
+        incognito: isIncognito, restricted: Boolean(approvalForSend) || fd.has('use_research'),
+      });
       if (presetsModule.getSelectedPreset()) {
         fd.append('preset_id', presetsModule.getSelectedPreset());
       }
@@ -3042,6 +3089,8 @@ import { invalidateSettings } from './appConfig.js';
       const streamRunId = res.headers.get('X-Odysseus-Run-Id') || '';
       const streamGatewayProfile = res.headers.get('X-Mnerys-Gateway-Profile') || '';
       if (streamRunId) _rememberStreamRunId(streamSessionId, streamRunId, streamGeneration);
+      const savedTurnLink = makeSavedTurnLink(res.headers, API_BASE);
+      if (savedTurnLink) holder.appendChild(savedTurnLink);
 
       // Mark the chat log busy while streaming so screen readers wait for the
       // settled response instead of announcing every token. Cleared in finally.
@@ -4599,17 +4648,9 @@ import { invalidateSettings } from './appConfig.js';
                   _sourcesHtml = _buildSourcesBox(json.data, 'web');
                 }
               } else if (json.type === 'workspace_rejected') {
-                // Server refused to bind the posted workspace (deleted folder,
-                // file path, sensitive dir, filesystem root). Clear the stored
-                // value so the pill stops claiming a confinement that is not in
-                // effect, and tell the user.
-                const _wsPath = (json.data && json.data.path) || '';
-                import('./workspace.js').then((m) => {
-                  const ws = m.default || m;
-                  if (ws && ws.setWorkspace) ws.setWorkspace('');
-                });
+                const rejectedPath = json.data?.path || '';
                 uiModule.showToast(
-                  `Workspace ${_wsPath || '(unknown)'} is no longer usable; running without confinement`,
+                  `Workspace ${rejectedPath || '(unknown)'} is no longer usable. Choose another folder.`,
                   6000
                 );
                 continue;
@@ -5685,6 +5726,7 @@ import { invalidateSettings } from './appConfig.js';
         if (!footerTarget.querySelector('.msg-footer')) {
           footerTarget.appendChild(createMsgFooter(footerTarget, { animate: true }));
         }
+        if (savedTurnLink) (footerTarget.querySelector('.msg-actions') || footerTarget).appendChild(savedTurnLink);
         if (_generatedImagesForTurn.length && !_isBgFinal) {
           _generatedImagesForTurn.forEach(imgData => _appendGeneratedImageBubble(imgData, streamSessionId));
         }

@@ -2,9 +2,9 @@
 
 Mnerys keeps one unified release version: the semantic-release Git tag
 (``vX.Y.Z``) is the only authority. This script reads the core metadata of
-every wheel and sdist in a distribution directory and requires each version
-to equal the tag version exactly, so a mismatched build can never reach a
-GitHub Release. The release workflow and the packaging regression tests
+every wheel and sdist in a distribution directory and requires its name,
+version, filename and metadata root to match the release identity. A
+mismatched build must be rejected before attachment to the GitHub Release. The release workflow and the packaging regression tests
 share this implementation.
 """
 
@@ -19,8 +19,9 @@ import zipfile
 from pathlib import Path
 from typing import NoReturn
 
-RELEASE_TAG = re.compile(r"^v(?P<version>\d+\.\d+\.\d+)$")
+RELEASE_TAG = re.compile(r"v(?P<version>[0-9]+\.[0-9]+\.[0-9]+)")
 DISTRIBUTION_NAME = "mnerys-cli"
+ARTIFACT_NAME = "mnerys_cli"
 
 
 def _fail(message: str) -> NoReturn:
@@ -29,50 +30,48 @@ def _fail(message: str) -> NoReturn:
 
 
 def tag_version(tag: str) -> str:
-    match = RELEASE_TAG.match(tag)
+    match = RELEASE_TAG.fullmatch(tag)
     if not match:
         _fail(f"release tag {tag!r} is not a strict 'vX.Y.Z' tag")
     return match.group("version")
 
 
-def wheel_core_version(path: Path) -> tuple[str, str]:
+def core_identity(data: bytes, label: str) -> tuple[str, str]:
+    message = email.message_from_bytes(data)
+    name = message.get_all("Name", [])
+    version = message.get_all("Version", [])
+    if len(name) > 1 or len(version) > 1:
+        _fail(f"{label} has ambiguous Name or Version fields")
+    if not version or not version[0].strip():
+        _fail(f"{label} carries no Version field")
+    return name[0].strip() if name else "", version[0].strip()
+
+
+def wheel_core_version(path: Path, stem: str) -> tuple[str, str]:
+    # This project builds a single universal wheel, not platform variants.
+    if path.name != f"{stem}-py3-none-any.whl":
+        _fail(f"{path.name}: expected wheel filename {stem}-py3-none-any.whl")
     with zipfile.ZipFile(path) as archive:
-        metadata_name = next(
-            (name for name in archive.namelist() if name.endswith(".dist-info/METADATA")),
-            None,
-        )
-        if metadata_name is None:
-            _fail(f"{path.name}: wheel has no .dist-info/METADATA member")
-        message = email.message_from_bytes(archive.read(metadata_name))
-    name = (message.get("Name") or "").strip()
-    version = (message.get("Version") or "").strip()
-    if not version:
-        _fail(f"{path.name}: wheel metadata carries no Version field")
-    return name, version
+        members = [entry for entry in archive.infolist()
+                   if entry.filename.endswith(".dist-info/METADATA")]
+        if len(members) != 1 or members[0].filename != f"{stem}.dist-info/METADATA":
+            _fail(f"{path.name}: expected exactly one {stem}.dist-info/METADATA member")
+        return core_identity(archive.read(members[0]), f"{path.name}: wheel metadata")
 
 
-def sdist_core_version(path: Path) -> str:
+def sdist_core_version(path: Path, stem: str) -> tuple[str, str]:
+    if path.name != f"{stem}.tar.gz":
+        _fail(f"{path.name}: expected sdist filename {stem}.tar.gz")
     with tarfile.open(path, "r:gz") as archive:
-        member = next(
-            (
-                entry
-                for entry in archive.getmembers()
-                if entry.isfile()
-                and entry.name.count("/") == 1
-                and entry.name.endswith("/PKG-INFO")
-            ),
-            None,
-        )
-        if member is None:
-            _fail(f"{path.name}: sdist has no root PKG-INFO member")
-        reader = archive.extractfile(member)
+        members = [entry for entry in archive
+                   if entry.name.count("/") == 1 and entry.name.endswith("/PKG-INFO")]
+        if len(members) != 1 or not members[0].isfile() or members[0].name != f"{stem}/PKG-INFO":
+            _fail(f"{path.name}: expected exactly one {stem}/PKG-INFO file")
+        reader = archive.extractfile(members[0])
         if reader is None:
             _fail(f"{path.name}: PKG-INFO member is not readable")
-        message = email.message_from_bytes(reader.read())
-    version = (message.get("Version") or "").strip()
-    if not version:
-        _fail(f"{path.name}: sdist PKG-INFO carries no Version field")
-    return version
+        with reader:
+            return core_identity(reader.read(), f"{path.name}: sdist PKG-INFO")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -91,6 +90,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     expected = tag_version(args.tag)
+    stem = f"{ARTIFACT_NAME}-{expected}"
     dist_dir = args.dist_dir
     if not dist_dir.is_dir():
         _fail(f"distribution directory {dist_dir} does not exist")
@@ -104,22 +104,24 @@ def main(argv: list[str] | None = None) -> int:
 
     failures: list[str] = []
     for wheel in wheels:
-        name, version = wheel_core_version(wheel)
+        name, version = wheel_core_version(wheel, stem)
         if name != DISTRIBUTION_NAME:
             failures.append(f"{wheel.name}: wheel metadata Name is {name!r}")
         if version != expected:
             failures.append(
                 f"{wheel.name}: wheel metadata Version {version!r} != {expected!r}",
             )
-        else:
+        elif name == DISTRIBUTION_NAME:
             print(f"ok: {wheel.name}: Version {version}")
     for sdist in sdists:
-        version = sdist_core_version(sdist)
+        name, version = sdist_core_version(sdist, stem)
+        if name != DISTRIBUTION_NAME:
+            failures.append(f"{sdist.name}: sdist PKG-INFO Name is {name!r}")
         if version != expected:
             failures.append(
                 f"{sdist.name}: sdist PKG-INFO Version {version!r} != {expected!r}",
             )
-        else:
+        elif name == DISTRIBUTION_NAME:
             print(f"ok: {sdist.name}: Version {version}")
 
     if failures:

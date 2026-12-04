@@ -49,13 +49,14 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
     action = (args.get("action") or "").strip().lower()
     if not action:
         return {"error": "action is required (list|view|view_ref|add|edit|patch|publish|delete|search)", "exit_code": 1}
-    from services.memory.skills import SkillsManager
+    from services.memory.skills import SkillsManager, _approval_policy
     from services.memory.skill_format import Skill, slugify
     from src.constants import DATA_DIR
     sm = SkillsManager(DATA_DIR)
 
     # Accept legacy `skill_id` as an alias for `name`.
     name = (args.get("name") or args.get("skill_id") or "").strip()
+    manual_review = action in {"add", "edit", "patch", "publish"} and not _approval_policy(owner)[0]
 
     if action in ("list", "index"):
         all_skills = sm.load(owner=owner)
@@ -108,9 +109,7 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
             return {"error": "procedure (or solution body) is required", "exit_code": 1}
         # Newly learned procedures are always audited before they are allowed
         # into chat context. The automatic audit promotes passing skills.
-        _status_arg = args.get("status")
-        if not _status_arg:
-            _status_arg = "draft"
+        _status_arg = "draft" if manual_review else (args.get("status") or "draft")
         entry = sm.add_skill(
             name=args.get("name"),
             description=(args.get("description") or args.get("title") or "").strip(),
@@ -127,8 +126,7 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
             status=_status_arg,
             version=args.get("version") or "1.0.0",
             confidence=args.get("confidence", 0.8),
-            source=args.get("source", "learned"),
-            teacher_model=args.get("teacher_model"),
+            source="learned",
             owner=owner,
             title=args.get("title", ""),
             problem=args.get("problem", ""),
@@ -149,7 +147,10 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
         if entry.get("status") == "draft":
             verify_hint = (
                 "\n\nThis skill is a DRAFT. Run through the procedure once to verify, "
-                f"then publish with action='publish', name='{entry['name']}'."
+                + (
+                    "then have the owner publish it in Web Skills."
+                    if manual_review else f"then publish with action='publish', name='{entry['name']}'."
+                )
             )
         return {"results": f"Created skill `{entry['name']}` — {entry.get('description','')}{verify_hint}"}
 
@@ -167,6 +168,8 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
             }
             if not metadata_updates:
                 return {"error": "content (full SKILL.md) or an editable metadata field is required for edit", "exit_code": 1}
+            if manual_review and metadata_updates.keys() - {"confidence"}:
+                metadata_updates["status"] = "draft"
             ok = sm.update_skill(name, metadata_updates, owner=owner)
             return {"results": f"Edited skill `{name}`."} if ok else {"error": "Skill not found or update failed", "exit_code": 1}
         try:
@@ -180,7 +183,10 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
             return {"error": f"Skill {name!r} not found", "exit_code": 1}
         if not sk_new.owner:
             sk_new.owner = match.get("owner") or owner
-        ok = sm.update_skill(name, _skill_dump(sk_new), owner=owner)
+        updates = _skill_dump(sk_new)
+        if manual_review:
+            updates["status"] = "draft"
+        ok = sm.update_skill(name, updates, owner=owner)
         return {"results": f"Edited skill `{sk_new.name}`."} if ok else {"error": "Update failed", "exit_code": 1}
 
     if action == "patch":
@@ -206,12 +212,17 @@ async def do_manage_skills(content: str, owner: Optional[str] = None) -> Dict:
         except Exception as e:
             return {"error": f"Patched content is not valid SKILL.md: {e}", "exit_code": 1}
         sk_new.name = slugify(sk_new.name or name)
-        ok = sm.update_skill(name, _skill_dump(sk_new), owner=owner)
+        updates = _skill_dump(sk_new)
+        if manual_review:
+            updates["status"] = "draft"
+        ok = sm.update_skill(name, updates, owner=owner)
         return {"results": f"Patched skill `{sk_new.name}`."} if ok else {"error": "Patch update failed", "exit_code": 1}
 
     if action == "publish":
         if not name:
             return {"error": "name is required for publish", "exit_code": 1}
+        if manual_review:
+            return {"error": "Automatic skill approval is disabled. The owner can publish a reviewed skill in Web Skills.", "exit_code": 1}
         all_skills = sm.load(owner=owner)
         match = next((s for s in all_skills if s.get("name") == name), None)
         if not match:

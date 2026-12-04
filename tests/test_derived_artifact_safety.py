@@ -233,21 +233,20 @@ def test_replaced_file_is_refused(tmp_path):
     assert destination.read_bytes() == b"different-bytes"
 
 
-def test_byte_identical_recreate_is_content_safe(tmp_path):
-    # Documented increment-2 semantics shared by the derived boundary: when
-    # the path again holds the exact bytes that were read (same identity and
-    # digest — the filesystem may reuse the inode), the replace is safe and
-    # proceeds; nothing unread can be lost.
+def test_byte_identical_distinct_file_is_refused(tmp_path):
     destination = tmp_path / "out.png"
     destination.write_bytes(b"read-state")
     assert record_file_read(OWNER, SESSION, str(destination), ("full", 1, 0))
-    destination.unlink()
-    destination.write_bytes(b"read-state")
+    inode = destination.stat().st_ino
+    replacement = tmp_path / "replacement.png"
+    replacement.write_bytes(b"read-state")
+    os.replace(replacement, destination)
+    assert destination.stat().st_ino != inode
     with staged_artifact_path(destination) as staged:
         staged.write_bytes(b"new-bytes")
-        kind = _publish(OWNER, SESSION, destination, staged)
-    assert kind == "replaced"
-    assert destination.read_bytes() == b"new-bytes"
+        with pytest.raises(FileReplacedSinceRead):
+            _publish(OWNER, SESSION, destination, staged)
+    assert destination.read_bytes() == b"read-state"
 
 
 def test_wrong_owner_and_session_cannot_replace(tmp_path):

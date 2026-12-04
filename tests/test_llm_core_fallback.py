@@ -1681,3 +1681,60 @@ def test_native_tool_rejection_rebuilds_and_retries_same_candidate(monkeypatch):
     }
     assert not any(chunk.startswith("event: error") for chunk in chunks)
     assert any("```bash" in chunk for chunk in chunks)
+
+
+def test_health_reordering_keeps_original_route_index_and_provenance(monkeypatch):
+    from src.provider_accounts import AccountPool, bind_account_pool, classify_provider_error
+
+    pool = AccountPool()
+    reset = bind_account_pool(pool)
+    calls = []
+    prepared = []
+    selected = []
+    primary = ("https://primary.example/v1", "primary", {})
+    cooled = ("https://cooled.example/v1", "cooled", {"Authorization": "Bearer fixture-cool"})
+    healthy = ("https://healthy.example/v1", "healthy", {"Authorization": "Bearer fixture-ok"})
+    pool.record_failure(cooled[0], cooled[2], classify_provider_error(429, "", {"Retry-After": "60"}))
+
+    def request_factory(index, url, model, headers):
+        prepared.append((index, model))
+        return {}
+
+    async def stream(url, model, messages, **kwargs):
+        calls.append(model)
+        if model == "primary":
+            yield 'event: error\ndata: {"status": 503, "text": "down"}\n\n'
+        else:
+            yield 'data: {"delta": "answer"}\n\n'
+            yield 'data: [DONE]\n\n'
+
+    monkeypatch.setattr(llm_core, "stream_llm", stream)
+
+    async def run():
+        return [chunk async for chunk in llm_core.stream_llm_with_fallback(
+            [primary, primary, cooled, healthy],
+            [{"role": "user", "content": "hi"}],
+            fallback_statuses={503},
+            candidate_request_factory=request_factory,
+            on_fallback_selected=lambda *args: selected.append(args),
+            candidate_route_descriptors=[
+                {"endpoint_id": "primary-id", "endpoint_cost_tracked": False},
+                {"endpoint_id": "discarded-duplicate-id", "endpoint_cost_tracked": False},
+                {"endpoint_id": "cooled-id", "endpoint_cost_tracked": False},
+                {"endpoint_id": "healthy-id", "endpoint_cost_tracked": True},
+            ],
+        )]
+
+    try:
+        chunks = asyncio.run(run())
+    finally:
+        reset()
+
+    assert calls == ["primary", "healthy"]
+    assert prepared == [(0, "primary"), (3, "healthy")]
+    assert selected == [(3, "primary", "healthy")]
+    event = json.loads(next(chunk for chunk in chunks if '"type": "fallback"' in chunk)[6:])
+    assert event["selected_endpoint_id"] == "primary-id"
+    assert event["answered_by_endpoint_id"] == "healthy-id"
+    assert event["answered_by_endpoint_cost_tracked"] is True
+    assert event["candidate_index"] == 3

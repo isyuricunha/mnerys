@@ -7,7 +7,8 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'mnerys-v4-eclipse-default';
+const CACHE_NAME = 'mnerys-v51-backup-import-review';
+const OWNED_CACHE = /^mnerys-v[0-9]+-[a-z0-9-]+$/;
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
 // gives offline math fallback glyphs instead of proper typesetting.
@@ -40,28 +41,28 @@ const KATEX_FONTS = [
 const PRECACHE = [
   '/',
   '/static/icons/nery-mizuki-avatar.webp',
-  '/static/css/00-tokens.css?v=20260929csssplit',
-  '/static/css/01-agent-chat.css?v=20260929csssplit',
-  '/static/css/02-compare.css?v=20260929csssplit',
-  '/static/css/03-agent-chat.css?v=20260929csssplit',
-  '/static/css/04-memory.css?v=20260929csssplit',
-  '/static/css/05-documents.css?v=20260929csssplit',
-  '/static/css/06-admin-settings.css?v=20260929csssplit',
-  '/static/css/07-documents.css?v=20260929csssplit',
-  '/static/css/08-skills.css?v=20260929csssplit',
-  '/static/css/09-gallery.css?v=20260929csssplit',
-  '/static/css/10-cookbook.css?v=20260929csssplit',
-  '/static/css/11-tasks.css?v=20260929csssplit',
-  '/static/css/12-gallery.css?v=20260929csssplit',
-  '/static/css/13-image-editor.css?v=20260929csssplit',
-  '/static/css/14-email.css?v=20260929csssplit',
-  '/static/css/15-notes.css?v=20260929csssplit',
-  '/static/css/16-calendar.css?v=20260929csssplit',
-  '/static/css/17-research.css?v=20260929csssplit',
-  '/static/css/documents-gallery-editor.css?v=20260929csssplit',
-  '/static/css/email-calendar-notes-tasks.css?v=20260929csssplit',
-  '/static/css/cookbook-research-memory-settings.css?v=20260929csssplit',
-  '/static/app.js?v=20260929csssplit',
+  '/static/css/00-tokens.css?v=20261203workspacereview1',
+  '/static/css/01-agent-chat.css?v=20261203workspacereview1',
+  '/static/css/02-compare.css?v=20261203workspacereview1',
+  '/static/css/03-agent-chat.css?v=20261203workspacereview1',
+  '/static/css/04-memory.css?v=20261203workspacereview1',
+  '/static/css/05-documents.css?v=20261203workspacereview1',
+  '/static/css/06-admin-settings.css?v=20261204backupreview1',
+  '/static/css/07-documents.css?v=20261203workspacereview1',
+  '/static/css/08-skills.css?v=20261203workspacereview1',
+  '/static/css/09-gallery.css?v=20261203workspacereview1',
+  '/static/css/10-cookbook.css?v=20261203workspacereview1',
+  '/static/css/11-tasks.css?v=20261203workspacereview1',
+  '/static/css/12-gallery.css?v=20261203workspacereview1',
+  '/static/css/13-image-editor.css?v=20261203workspacereview1',
+  '/static/css/14-email.css?v=20261203workspacereview1',
+  '/static/css/15-notes.css?v=20261203workspacereview1',
+  '/static/css/16-calendar.css?v=20261203workspacereview1',
+  '/static/css/17-research.css?v=20261203workspacereview1',
+  '/static/css/documents-gallery-editor.css?v=20261203workspacereview1',
+  '/static/css/email-calendar-notes-tasks.css?v=20261203workspacereview1',
+  '/static/css/cookbook-research-memory-settings.css?v=20261203workspacereview1',
+  '/static/app.js?v=20261204backupreview1',
   '/static/js/storage.js',
   '/static/js/appConfig.js',
   '/static/js/ui.js?v=20260916largetoolscroll1',
@@ -69,7 +70,8 @@ const PRECACHE = [
   '/static/js/dragSort.js',
   '/static/js/sessions.js',
   '/static/js/memory.js',
-  '/static/js/skills.js?v=20260909kebabconsistency1',
+  '/static/js/skills.js?v=20261204exactrevision1',
+  '/static/js/skillRevisions.js?v=20261204exactrevision1',
   '/static/js/skillsMetrics.js?v=20260908autonomousskills1',
   '/static/js/tourHints.js',
   '/static/js/fileHandler.js?v=20260909mobileattachmentedit1',
@@ -81,27 +83,35 @@ const PRECACHE = [
   '/static/js/search.js',
   '/static/js/spinner.js',
   '/static/js/tts-ai.js',
-  '/static/js/document.js?v=20260916docctx2',
-  '/static/js/gallery.js?v=20260910promptcopy1',
-  '/static/js/chatRenderer.js?v=20260914metricssummary1',
+  '/static/js/document.js?v=20261204archiveload1',
+  '/static/js/gallery.js?v=20261204prefnotice1',
+  '/static/js/chatRenderer.js?v=20261204prefnotice1',
   '/static/js/codeRunner.js?v=20260831richtexttools91',
-  '/static/js/chatStream.js?v=20260914pdfstrip1',
-  '/static/js/chat.js?v=20260917toolttft1',
+  '/static/js/chatStream.js?v=20261204prefnotice1',
+  '/static/js/chat.js?v=20261204memorybank1',
+  '/static/js/savedTurnLink.mjs',
+  '/static/js/telegramLink.js?v=20261204telegramfocus1',
+  '/static/js/onboarding.js?v=20261204onboardcatalog1',
+  '/static/js/sessionCliHandoff.js?v=20261204clihandoffarchive1',
+  '/static/js/webReminders.js?v=20261203reminderlife1',
+  '/static/js/agentProfiles.js?v=20261204memorybank1',
   '/static/js/cookbook.js',
   '/static/js/search-chat.js',
-  '/static/js/compare/index.js?v=20260909mobilepaneaddscroll1',
-  '/static/js/compare/vote.js?v=20260828resendcaldrag1',
+  '/static/js/compare/index.js?v=20261204prefnotice1',
+  '/static/js/compare/vote.js?v=20261204prefnotice1',
   '/static/js/colorPicker.js?v=20260910eyedropper1',
   '/static/js/panels.js?v=20260909movepicklayer1',
   '/static/js/theme.js?v=20260911organsrain1',
   '/static/js/censor.js',
-  '/static/js/settings.js?v=20260912writingstyle3',
-  '/static/js/admin.js?v=20260929csssplit',
+  '/static/js/settings.js?v=20261204storeddefault1',
+  '/static/js/settings/providerHealth.js',
+  '/static/js/admin.js?v=20261204backupreview1',
   '/static/js/chatgptSubscriptionUsage.js',
   '/static/js/init.js?v=20260829chatstyle12',
-  '/static/js/slashCommands.js?v=20260921chatgptusage1',
+  '/static/js/slashCommands.js?v=20261204prefnotice1',
+  '/static/js/workspace.js?v=20261204workspaceinput1',
   '/static/js/research/jobs.js?v=20260910researcherrorpersist1',
-  '/static/js/emailInbox.js?v=20260914aireply4',
+  '/static/js/emailInbox.js?v=20261204prefnotice1',
   '/static/js/emailLibrary/index.js',
   '/static/js/emailLibrary/aiReply.js',
   '/static/js/emailLibrary/attachments.js',
@@ -167,8 +177,8 @@ const PRECACHE = [
   '/static/js/features/notes/application/workflows.js',
   '/static/js/features/notes/infrastructure/http.js',
   '/static/js/features/notes/infrastructure/storage.js',
-  '/static/js/tasks.js?v=20260914taskmodel1',
-  '/static/js/calendar.js?v=20260914emailsource11',
+  '/static/js/tasks.js?v=20261204noticepoll1',
+  '/static/js/calendar.js?v=20261204prefnotice1',
   '/static/js/calendar/utils.js',
   '/static/js/calendar/reminders.js',
   '/static/js/group.js',
@@ -310,7 +320,8 @@ self.addEventListener('install', (e) => {
 self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches.keys().then(keys =>
-      Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k)))
+      // CacheStorage is origin-wide, not scoped to this service worker.
+      Promise.all(keys.filter(k => k !== CACHE_NAME && OWNED_CACHE.test(k)).map(k => caches.delete(k)))
     ).then(() => self.clients.claim())
   );
 });
@@ -318,8 +329,8 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
 
-  // Never touch API calls or non-GET.
-  if (url.pathname.startsWith('/api/') || e.request.method !== 'GET') return;
+  // Never touch other origins, API calls or non-GET.
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/') || e.request.method !== 'GET') return;
 
   // HTML navigation: network-first app shell — but ONLY for the SPA root.
   // Other navigations (e.g. a deep-linked /static/*.html page) must go to the
@@ -348,7 +359,7 @@ self.addEventListener('fetch', (e) => {
           caches.open(CACHE_NAME).then(cache => cache.put(e.request, copy));
         }
         return res;
-      }).catch(() => caches.match(e.request))
+      }).catch(async () => (await caches.match(e.request, { cacheName: CACHE_NAME })) || Response.error())
     );
     return;
   }
