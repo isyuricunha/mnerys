@@ -95,11 +95,23 @@ def _local_bot_api():
             assert not thread.is_alive()
 
 
-@pytest.mark.parametrize(("button", "expected"), [(0, ANSWER), (1, "The action was denied.")])
+@pytest.mark.parametrize(
+    ("button", "expected"),
+    [pytest.param(0, ANSWER, id="allow"),
+     pytest.param(1, "The action was denied.", id="deny"),
+     pytest.param(0, None, id="expired")],
+)
 def test_native_notes_review_stays_exact_once_after_gateway_restart(tmp_path, button, expected):
     data = tmp_path / "native-data"
     data.mkdir()
     effects = tmp_path / "effects.txt"
+    expired = expected is None
+    allowed = button == 0 and not expired
+    decision_state = "pending" if expired else {0: "completed", 1: "denied"}[button]
+    expected_history = [("user", QUESTION)]
+    if not expired:
+        expected_history.append(("assistant", expected))
+    card_clock = tmp_path / "card-clock"
     port = _free_port()
     endpoint = f"http://127.0.0.1:{port}"
     account = {"username": "notes-owner", "password": new_fixture_password()}
@@ -115,6 +127,7 @@ def test_native_notes_review_stays_exact_once_after_gateway_restart(tmp_path, bu
         "MNERYS_TELEGRAM_ENABLED": "1", "MNERYS_TELEGRAM_BOT_TOKEN": f"{BOT_ID}:{uuid4().hex}",
         "MNERYS_TELEGRAM_NOTE_APPROVALS_ENABLED": "1", "MNERYS_M21_WEB_NATIVE_NOTES_ROUTING": "1",
         "MNERYS_TEST_NOTES_EFFECTS": str(effects),
+        **({"MNERYS_TEST_NOTES_CARD_CLOCK": str(card_clock)} if expired else {}),
     }
 
     # Explicit opt-in ledgers in a newly created, disposable database only.
@@ -219,11 +232,25 @@ def test_native_notes_review_stays_exact_once_after_gateway_restart(tmp_path, bu
             control = card["reply_markup"]["inline_keyboard"][0][button]["callback_data"]
             callback = {"id": "native-notes-click", "data": control, "from": message["from"],
                         "message": {**message, "message_id": 2, "date": int(time.time())}}
+            if expired:
+                with sqlite3.connect(f"file:{data / 'app.db'}?mode=ro", uri=True) as db:
+                    deadline, decision_deadline = db.execute(
+                        "SELECT card.expires_at, decision.expires_at "
+                        "FROM telegram_approval_cards AS card JOIN gateway_notes_decision_fences AS decision "
+                        "ON card.approval_id = decision.approval_id AND card.session_id = decision.session_id "
+                        "WHERE card.approval_id = ? AND card.session_id = ?", (approval_id, sid),
+                    ).fetchone()
+                assert time.time() < deadline < decision_deadline
+                # At the exact Telegram deadline the underlying decision is
+                # still within its lifetime; only this channel's card expired.
+                card_clock.write_text(str(deadline), encoding="ascii")
             bot.push({"update_id": 62, "callback_query": callback})
-            _until(lambda: history(browser, sid) == [("user", QUESTION), ("assistant", expected)],
-                   "committed Notes decision")
-            accepted_ack = {"callback_query_id": callback["id"], "text": "Decision received"}
+            ack_text = "Unavailable" if expired else "Decision received"
+            accepted_ack = {"callback_query_id": callback["id"], "text": ack_text}
             _until(lambda: bot.read("acks") == [accepted_ack], "exact click acknowledgement")
+            _until(lambda: history(browser, sid) == expected_history, "persisted Notes history")
+            if expired:
+                assert not effects.exists()
             _until(lambda: 63 in bot.read("offsets"), "committed update cursor")
 
         prior_polls = len(bot.read("offsets"))
@@ -235,23 +262,24 @@ def test_native_notes_review_stays_exact_once_after_gateway_restart(tmp_path, bu
                 assert bot.read("offsets")[prior_polls] == 63
                 bot.push({"update_id": 63, "callback_query": {**callback, "id": "duplicate-notes-click"}})
                 _until(lambda: 64 in bot.read("offsets"), "consumed duplicate callback")
-                assert history(reopened, sid) == [("user", QUESTION), ("assistant", expected)]
+                assert history(reopened, sid) == expected_history
                 with sqlite3.connect(f"file:{data / 'app.db'}?mode=ro", uri=True) as db:
                     decision, = db.execute(
                         "SELECT state, assistant_receipt FROM gateway_notes_decision_fences "
                         "WHERE approval_id = ? AND session_id = ?", (approval_id, sid),
                     ).fetchall()
-                    assert decision[0] == ("completed" if button == 0 else "denied")
-                    assert bool(decision[1]) is (button == 0)
+                    assert decision[0] == decision_state
+                    assert bool(decision[1]) is allowed
                     card_receipt, = db.execute(
                         "SELECT message_id, consumed_at IS NOT NULL FROM telegram_approval_cards "
                         "WHERE approval_id = ? AND session_id = ?", (approval_id, sid),
                     ).fetchall()
-                    assert card_receipt == (2, 1)
+                    assert card_receipt == (2, int(not expired))
                 assert bot.read("acks")[-1] == {"callback_query_id": "duplicate-notes-click", "text": "Unavailable"}
                 assert len(bot.read("replies")) == 2
                 assert PRIVATE_OUTPUT not in repr(bot.read("replies") + bot.read("acks"))
-                assert expected not in repr(bot.read("replies") + bot.read("acks"))
+                if expected is not None:
+                    assert expected not in repr(bot.read("replies") + bot.read("acks"))
                 assert (effects.read_text().splitlines() if effects.exists() else []) == (
-                    ["one sealed fixture read"] if button == 0 else []
+                    ["one sealed fixture read"] if allowed else []
                 )
