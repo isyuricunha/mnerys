@@ -1,6 +1,8 @@
 """Owner-confirmed Web link for the currently selected TUI conversation."""
 
 import re
+import shlex
+import sys
 
 from mnerys_cli.commands import _normalized_gateway_base
 from mnerys_cli.errors import MnerysCliError, UsageError
@@ -16,3 +18,21 @@ async def confirmed_conversation_url(client, session_id: str) -> str:
     if not isinstance(confirmed, dict) or confirmed.get("id") != session_id:
         raise MnerysCliError("Gateway did not confirm the saved conversation")
     return f"{base}/#conversation={session_id}"
+
+
+def conversation_export_command(session_id: str, profile: str | None) -> str | None:
+    """Render a command for the confirmed ID, without credentials or redirection."""
+    command = f"mnerys sessions export {session_id}"
+    if not profile:
+        return command
+    if not profile.isprintable():
+        # An exotic stored name can include terminal control characters. Do
+        # not display it or silently suggest exporting with another profile.
+        return None
+    if sys.platform == "win32":
+        # Windows examples in the modal target PowerShell.
+        quoted = "'" + re.sub(r"['‘’]", lambda match: match[0] * 2, profile) + "'"
+    else:
+        quoted = shlex.quote(profile)
+    separator = "=" if profile.startswith("-") else " "
+    return f"{command} --profile{separator}{quoted}"

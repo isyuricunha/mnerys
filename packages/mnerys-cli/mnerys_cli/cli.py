@@ -6,9 +6,10 @@ authenticated Gateway API v1.
 """
 
 import argparse
+import os
 import sys
 
-from mnerys_cli.config import load_profiles, resolve_endpoint
+from mnerys_cli.config import active_profile_name, load_profiles, resolve_endpoint
 from mnerys_cli.errors import MnerysCliError
 from mnerys_cli.version import distribution_version
 
@@ -230,7 +231,8 @@ def _launch_tui(args: argparse.Namespace) -> int:
     from mnerys_cli.tui import run_tui
 
     try:
-        return run_tui(endpoint, token, profile=profile)
+        selected_profile = None if os.environ.get("MNERYS_ENDPOINT") else active_profile_name(profiles, profile)
+        return run_tui(endpoint, token, profile=selected_profile)
     except MnerysCliError as exc:
         print(f"mnerys: {exc}", file=sys.stderr)
         return exc.exit_code

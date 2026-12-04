@@ -5,6 +5,8 @@ application is a client adapter: it renders only what the authenticated
 Gateway returns and owns no session, policy or approval state.
 """
 
+import sys
+
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
@@ -120,7 +122,7 @@ class HelpScreen(ModalScreen[None]):
                 ("ctrl+f", "search saved messages"),
                 ("F6", "read saved turns for this conversation"),
                 ("F7", "read recent workflow notification receipts"),
-                ("F8", "show the Web URL for the active conversation"),
+                ("F8", "show the Web URL and export command for the active conversation"),
                 ("ctrl+r", "refresh the saved account reasoning preference"),
                 ("enter", "send the composed message"),
                 ("alt+enter", "insert a newline in the composer"),
@@ -145,18 +147,25 @@ class HelpScreen(ModalScreen[None]):
 
 
 class ConversationLinkScreen(ModalScreen[None]):
-    """Display a verified link as plain text; never launch or copy it."""
+    """Display the verified link and manual export command as plain text."""
 
     BINDINGS = [Binding("escape", "close", "Close", show=False)]
 
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, export_command: str | None) -> None:
         super().__init__()
         self.url = url
+        self.export_command = export_command
 
     def compose(self) -> ComposeResult:
         with Vertical(id="conversation-link-panel"):
             yield Static("Conversation Web URL", markup=False)
             yield Static(self.url, id="conversation-web-url", markup=False)
+            terminal = "PowerShell" if sys.platform == "win32" else "shell"
+            yield Static(f"Export JSON manually ({terminal})", markup=False)
+            yield Static(
+                self.export_command or "Cannot safely display the active profile name.",
+                id="conversation-export-command", markup=False,
+            )
             yield Static("Escape to close", markup=False)
 
     def action_close(self) -> None:
@@ -285,7 +294,9 @@ class MnerysTui(App[None]):
 
     async def _show_conversation_link(self, screen, session_id: str) -> None:
         from mnerys_cli.errors import MnerysCliError
-        from mnerys_cli.tui.conversation_link import confirmed_conversation_url
+        from mnerys_cli.tui.conversation_link import (
+            confirmed_conversation_url, conversation_export_command,
+        )
 
         try:
             url = await confirmed_conversation_url(screen.client, session_id)
@@ -297,7 +308,7 @@ class MnerysTui(App[None]):
         # A session switch replaces ChatScreen. Confirm both identity and
         # presence on top after the await, also excluding modal overlays.
         if self.screen is screen and screen.session_id == session_id:
-            self.push_screen(ConversationLinkScreen(url))
+            self.push_screen(ConversationLinkScreen(url, conversation_export_command(session_id, self.profile)))
 
     async def action_quit(self) -> None:
         """Quit after asking the Gateway to cancel any active turn."""
