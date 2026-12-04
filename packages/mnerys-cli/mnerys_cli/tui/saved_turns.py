@@ -13,6 +13,7 @@ from mnerys_cli.tui.widgets import strip_control
 _WATCH_SECONDS = 120
 _WATCH_INTERVAL = 2.0
 _PREVIEW_LIMIT = 32768
+_RECHECK_HINT = "R rechecks this turn · Esc closes"
 
 
 class _SavedTurn(ListItem):
@@ -144,7 +145,7 @@ class SavedTurnsScreen(ModalScreen[None]):
             self.workers.cancel_group(self, "saved-turn-body")
             self._clear_preview()
             self.query_one("#saved-turn-notice", Label).update(
-                f"Stopped watching {turn_id}. The turn was not cancelled.",
+                f"Stopped watching {turn_id}. The turn was not cancelled.\n{_RECHECK_HINT}",
             )
             return
         if isinstance(selected, _SavedTurn):
@@ -194,6 +195,8 @@ class SavedTurnsScreen(ModalScreen[None]):
                     self.query_one("#saved-turn-notice", Label).update(f"{turn_id} · {status} · {mode}")
                     body = view["text"]
                     text = strip_control(body) if body is not None else "No saved reply for this turn."
+                    if status == "interrupted":
+                        text = "Effects could not be confirmed. Verify what happened before trying again.\n\n" + text
                     if text != previous_text:
                         self.query_one("#saved-turn-text", Static).update(text)
                         self.query_one("#saved-turn-body", VerticalScroll).scroll_home(animate=False)
@@ -213,12 +216,12 @@ class SavedTurnsScreen(ModalScreen[None]):
         except MnerysCliError:
             if self._current(generation):
                 self.query_one("#saved-turn-notice", Label).update(
-                    "The Gateway did not confirm that saved turn.",
+                    f"Could not confirm saved turn {turn_id}.\n{_RECHECK_HINT}",
                 )
         except TimeoutError:
             if self._current(generation):
                 self.query_one("#saved-turn-notice", Label).update(
-                    f"Watch timed out for {turn_id}. The turn was not cancelled.",
+                    f"Watch timed out for {turn_id}. The turn was not cancelled.\n{_RECHECK_HINT}",
                 )
         finally:
             if self._current(generation):

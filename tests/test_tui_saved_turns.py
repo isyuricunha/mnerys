@@ -140,6 +140,7 @@ async def test_watch_never_cancels_the_gateway_turn(tmp_path, monkeypatch, end_w
                 await _screen_contains(pilot, "Stopped watching running-turn.")
             else:
                 await _screen_contains(pilot, "Watch timed out for running-turn.")
+            await _screen_contains(pilot, "R rechecks this turn · Esc closes")
             reads = len(calls)
             await pilot.pause(0.2)
             assert len(calls) == reads
@@ -320,6 +321,8 @@ async def test_recheck_updates_exact_displayed_review_without_writing(tmp_path, 
         app = _Harness(tui, "web-1")
         async with app.run_test(size=(95, 28)) as pilot:
             await _screen_contains(pilot, "web reply")
+            original = app.screen
+            original.query_one(ChatInput).load_text("unsent draft")
             await pilot.press("f6")
             await _screen_contains(pilot, "review-turn · awaiting_approval")
             await pilot.press("enter")
@@ -333,14 +336,23 @@ async def test_recheck_updates_exact_displayed_review_without_writing(tmp_path, 
             records.interrupt_stale_turns(before=datetime.now(timezone.utc) + timedelta(seconds=2))
             unavailable = True
             await pilot.press("r")
-            await _screen_contains(pilot, "The Gateway did not confirm that saved turn")
+            await _screen_contains(pilot, "Could not confirm saved turn review-turn.")
+            await _screen_contains(pilot, "R rechecks this turn · Esc closes")
+            assert pending_list.highlighted_child is other
+            assert app.screen.query_one("#saved-turn-body").has_focus
             assert "awaiting_approval" in str(pending.query_one(saved_turns.Label).render())
             unavailable = False
             await pilot.press("r")
             await _screen_contains(pilot, "review-turn · interrupted · read-only")
+            await _screen_contains(pilot, "Effects could not be confirmed.")
+            await _screen_contains(pilot, "Verify what happened before trying again.")
             assert "interrupted" in str(pending.query_one(saved_turns.Label).render())
             assert "completed" in str(other.query_one(saved_turns.Label).render())
             assert app.screen.query_one("#saved-turn-body").has_focus
+            await pilot.press("escape")
+            assert app.screen is original
+            assert original.query_one(ChatInput).has_focus
+            assert original.query_one(ChatInput).text == "unsent draft"
     assert [(method, path) for method, path in reads if path.endswith("/saved-view")] == [
         ("GET", "/api/v1/turns/review-turn/saved-view"),
     ] * 3
