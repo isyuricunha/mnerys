@@ -12,7 +12,8 @@ from src.gateway_text_launch import GatewaySessionBusy
 from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryError, TelegramRateLimited
 from src.telegram_enrollment import SqlTelegramEnrollment, TelegramEnrollmentDenied
 from src.telegram_gateway import (
-    TelegramImageRouteUnavailable, current_private_delivery_route, is_current_telegram_owner, require_current_private_binding,
+    TelegramChatPolicyDenied, TelegramImageRouteUnavailable, current_private_delivery_route,
+    is_current_telegram_owner, require_current_private_binding,
     require_telegram_delivery_window,
     start_linked_telegram_attachment,
     start_linked_telegram_text,
@@ -76,9 +77,6 @@ def _reply_to_rejected_attachment(
     services: Any, update: TelegramInbound, *, api: TelegramBotApi, enrollment: SqlTelegramEnrollment, now: int,
     image_route_unavailable: bool = False,
 ) -> None:
-    require_telegram_inbound(update)
-    if (update.bot_id != api.bot_id or update.sender_id != update.chat_id or update.thread_id is not None):
-        return
     if image_route_unavailable:
         if update.kind not in TELEGRAM_ATTACHMENT_KINDS or not isinstance(
             update.attachment, (TelegramImageDocument, TelegramPhoto),
@@ -97,6 +95,16 @@ def _reply_to_rejected_attachment(
         message = "Mnerys could not use that document. Try sending a non-empty UTF-8 .txt or .md file up to 32 KiB."
     else:
         return
+    _reply_to_current_private_input(services, update, api=api, enrollment=enrollment, now=now, message=message)
+
+
+def _reply_to_current_private_input(
+    services: Any, update: TelegramInbound, *, api: TelegramBotApi,
+    enrollment: SqlTelegramEnrollment, now: int, message: str,
+) -> None:
+    require_telegram_inbound(update)
+    if update.bot_id != api.bot_id or update.sender_id != update.chat_id or update.thread_id is not None:
+        return
     try:
         current = current_private_delivery_route(
             chat_id=update.chat_id, message_date=update.message_date, link_id=update.binding.link_id,
@@ -109,7 +117,7 @@ def _reply_to_rejected_attachment(
     try:
         api.send_text(update.chat_id, message)
     except TelegramRateLimited:
-        raise  # The cursor already covers the rejected input.
+        raise  # The cursor already covers this resolved input.
     except TelegramDeliveryError:
         pass  # Optional guidance; never resend an uncertain acknowledgement.
 
@@ -134,6 +142,7 @@ async def run_telegram_poll_cycle(
     batch = await asyncio.to_thread(api.get_updates, next_offset=position.offset(int(clock())))
     handled = launched = unconfirmed = 0
     for item in batch:
+        update = None
         try:
             claim = read_polled_pairing_claim(item)
             if claim is not None:
@@ -209,6 +218,22 @@ async def run_telegram_poll_cycle(
                 elif update is not None and update.kind == "callback" and on_approval_callback is not None:
                     await on_approval_callback(update)
                 # Unsupported update shapes or disabled callbacks grant nothing.
+        except TelegramChatPolicyDenied as exc:
+            position = await asyncio.to_thread(cursor.advance, position, item, now=int(clock()))
+            handled += 1
+            if update is not None and (update.kind == "text" or update.kind in TELEGRAM_ATTACHMENT_KINDS):
+                message = (
+                    "Mnerys did not start a turn. The linked account cannot use this model. "
+                    "Choose an allowed model in Mnerys, then send a new message."
+                    if exc.status_code == 403 else
+                    "Mnerys did not start a turn. The linked account reached its message limit. "
+                    "Try a new message after the allowance resets."
+                )
+                await asyncio.to_thread(
+                    _reply_to_current_private_input, services, update,
+                    api=api, enrollment=enrollment, now=int(clock()), message=message,
+                )
+            continue
         except GatewaySessionBusy:
             return TelegramPollCycle(handled, launched, unconfirmed, paused=True)
         except AdmissionDenied as exc:

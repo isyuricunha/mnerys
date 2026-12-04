@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from core.database import Base, Session, TelegramEnrollment, TelegramPollCursor, TelegramSessionLink
+from core.database import Base, ChatMessage, Session, TelegramEnrollment, TelegramPollCursor, TelegramSessionLink
 from src.gateway_admission import GatewayAdmission, Principal, SessionOwnership
 from src.gateway_text_launch import GatewaySessionBusy
 from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryRejected, TelegramRateLimited
@@ -27,7 +27,8 @@ BASE_TIME = 10_000_000
 def sqlite(tmp_path):
     engine = create_engine("sqlite:///" + str(tmp_path / "poll.sqlite"))
     Base.metadata.create_all(engine, tables=[
-        Session.__table__, TelegramEnrollment.__table__, TelegramSessionLink.__table__, TelegramPollCursor.__table__,
+        Session.__table__, ChatMessage.__table__, TelegramEnrollment.__table__, TelegramSessionLink.__table__,
+        TelegramPollCursor.__table__,
     ])
     factory = sessionmaker(bind=engine, expire_on_commit=False)
     with factory.begin() as db:
@@ -460,3 +461,66 @@ async def test_unusable_documents_only_get_guidance_on_a_verified_private_link(s
         "Mnerys could not use that document. Send a non-empty UTF-8 .txt or .md file up to 32 KiB, "
         "or a PNG or JPEG file up to 2 MiB and 2048 × 2048 pixels with a vision-enabled model."
     ] if case in ("unsupported", "oversize") else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ("model", "quota", "revoked"))
+async def test_poll_reports_linked_policy_denial_once_without_starting_a_turn(sqlite, monkeypatch, policy):
+    enrollment = SqlTelegramEnrollment(sqlite, BOT, clock=lambda: BASE_TIME)
+    _enroll(enrollment)
+    cursor = SqlTelegramPollCursor(sqlite, BOT)
+    requests = []
+    hint = (
+        "Mnerys did not start a turn. The linked account reached its message limit. "
+        "Try a new message after the allowance resets."
+        if policy == "quota" else
+        "Mnerys did not start a turn. The linked account cannot use this model. "
+        "Choose an allowed model in Mnerys, then send a new message."
+    )
+    if policy == "quota":
+        monkeypatch.setattr("routes.chat_helpers.SessionLocal", sqlite)
+        with sqlite.begin() as db:
+            db.add(ChatMessage(id="earlier", session_id="session", role="user", content="Earlier request"))
+        privileges = {"max_messages_per_day": 1}
+    else:
+        privileges = {"block_all_models": True}
+
+    def get_privileges(_owner):
+        if policy == "revoked":
+            # The separately verified route vanished after ingress, while
+            # the policy denial was being determined.
+            with sqlite.begin() as db:
+                db.query(TelegramSessionLink).delete()
+        return privileges
+
+    services = SimpleNamespace(
+        gateway_turn_records=object(),
+        auth_manager=SimpleNamespace(users={"alice": {}}, get_privileges=get_privileges),
+    )
+    session = SimpleNamespace(id="session", owner="alice", incarnation_id="generation",
+                              model="private-fixture-model", archived=False)
+
+    def post(path, body):
+        request = json.loads(body)
+        requests.append((path.rsplit("/", 1)[-1], request))
+        if path.endswith("/getUpdates"):
+            offset = request.get("offset", 0)
+            messages = [_message(11, actor=ACTOR + 1), _message(12, text="Private fixture request")]
+            return _result({"ok": True, "result": [item for item in messages if item["update_id"] >= offset]})
+        assert policy != "revoked"
+        assert path.endswith("/sendMessage") and request == {
+            "chat_id": ACTOR, "text": hint, "link_preview_options": {"is_disabled": True},
+        }
+        assert cursor.read().offset(BASE_TIME + 1) == 13
+        # No definitive acknowledgement. An owner may send a new message;
+        # the consumed update must not cause the notice or prompt to retry.
+        raise ConnectionError("ambiguous fixture send")
+
+    options = dict(
+        services=services, api=TelegramBotApi(f"{BOT}:synthetic", transport=post),
+        enrollment=enrollment, load_session=lambda _: session, clock=lambda: BASE_TIME + 1,
+    )
+    assert await run_telegram_poll_cycle(cursor=cursor, **options) == TelegramPollCycle(2, 0, 0, False)
+    assert await run_telegram_poll_cycle(cursor=SqlTelegramPollCursor(sqlite, BOT), **options) == TelegramPollCycle(0, 0, 0, False)
+    expected_methods = ["getUpdates", "getUpdates"] if policy == "revoked" else ["getUpdates", "sendMessage", "getUpdates"]
+    assert [method for method, _ in requests] == expected_methods

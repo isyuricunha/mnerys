@@ -30,6 +30,10 @@ _MAX_AGE = 24 * 60 * 60
 _CLOCK_SKEW = 30
 
 
+class TelegramChatPolicyDenied(AdmissionDenied):
+    """The shared owner model policy or message allowance refused a new turn."""
+
+
 class TelegramImageRouteUnavailable(AdmissionDenied):
     """The linked route is not confirmed for images before any download."""
 
@@ -109,7 +113,8 @@ def require_telegram_chat_limits(services: Any, owner: str, session: Any) -> dic
     try:
         return enforce_owner_chat_limits(services.auth_manager, owner, session)
     except HTTPException as exc:
-        raise AdmissionDenied(exc.status_code, "The linked account cannot use this model or has reached its limit") from None
+        denial = TelegramChatPolicyDenied if exc.status_code in (403, 429) else AdmissionDenied
+        raise denial(exc.status_code, "The linked account cannot use this model or has reached its limit") from None
 
 
 def _prepare_linked_turn(
