@@ -371,11 +371,32 @@ export function initAgentProfiles(apiBase, getSessionId, returnFocus) {
     if (!label) { say('Enter a name for this profile.'); name.focus(); return; }
     storeDocument();
     run(async () => {
-      const saved = await request(profilePath(profileId), json('PUT', {
-        name: label, documents: current.documents, expected_revision: current.revision ?? null,
-      }));
-      showDraft(saved, { keepMemory: profileId === current.id && Boolean(current.revision) });
-      await refreshAfterWrite('Profile saved.', saved.id);
+      const documents = { ...current.documents };
+      const expectedRevision = current.revision ?? null;
+      const unconfirmed = () => say('Profile save was not confirmed. Copy your draft before reloading.');
+      let saved;
+      try {
+        saved = await request(profilePath(profileId), json('PUT', {
+          name: label, documents, expected_revision: expectedRevision,
+        }));
+      } catch (error) {
+        if (error.status && error.status < 500) throw error;
+        unconfirmed();
+        return;
+      }
+      const stored = saved?.documents;
+      // Do not install a different, stale or incomplete draft as proof of a write.
+      if (saved?.id !== profileId || saved.name !== label
+          || typeof saved.revision !== 'string' || !/^[a-f0-9]{64}$/.test(saved.revision)
+          || saved.revision === expectedRevision
+          || !stored || typeof stored !== 'object' || Array.isArray(stored)
+          || Object.keys(stored).length !== Object.keys(documents).length
+          || Object.entries(documents).some(([key, value]) => !Object.hasOwn(stored, key) || stored[key] !== value)) {
+        unconfirmed();
+        return;
+      }
+      showDraft(saved, { keepMemory: profileId === current.id && Boolean(expectedRevision) });
+      await refreshAfterWrite('Profile saved.', profileId);
     });
   });
   primary.addEventListener('click', () => {

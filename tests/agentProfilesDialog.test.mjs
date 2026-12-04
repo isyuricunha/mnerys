@@ -29,6 +29,36 @@ for (const width of [1280, 360]) {
       const saved = await page.request.get(origin + '/api/v1/agent-profiles/' + profileId);
       assert.equal(saved.headers()['cache-control'], 'no-store');
       assert.deepEqual((await saved.json()).documents, { 'SOUL.md': 'Private <strong>literal</strong> text.', 'MEMORY.md': 'A second context document.' });
+      // The Gateway can commit a write even when the browser receives a
+      // contradictory receipt. Do not switch to that receipt's profile or
+      // overwrite the draft; recovering must remain an explicit read.
+      const saveUrl = origin + '/api/v1/agent-profiles/' + profileId;
+      let saveAttempts = 0;
+      const draft = modal.getByLabel('Document text');
+      const edit = modal.getByLabel('Edit a saved profile');
+      await draft.fill('Exact draft retained without a confirmed receipt.');
+      await page.route(saveUrl, async route => {
+        if (route.request().method() !== 'PUT') return route.continue();
+        saveAttempts++;
+        const saved = await route.fetch();
+        assert.equal(saved.status(), 200);
+        await route.fulfill({response: saved, json: {...await saved.json(), id: 'unrelated-profile', documents: {}}});
+      });
+      await modal.getByRole('button', {name: 'Save profile'}).click();
+      await modal.getByText('Profile save was not confirmed. Copy your draft before reloading.', {exact: true})
+        .waitFor({timeout: 1500});
+      assert.equal(await edit.inputValue(), profileId);
+      assert.equal(await modal.getByLabel('Profile ID', {exact: true}).inputValue(), profileId);
+      assert.equal(await draft.inputValue(), 'Exact draft retained without a confirmed receipt.');
+      assert.equal(saveAttempts, 1);
+      assert.equal((await (await page.request.get(saveUrl)).json()).documents['SOUL.md'],
+        'Exact draft retained without a confirmed receipt.', 'the real Gateway did commit despite the contradictory receipt');
+      await page.unroute(saveUrl);
+      page.once('dialog', dialog => dialog.accept());
+      await modal.getByRole('button', {name: 'Reload profiles'}).click();
+      await modal.getByText('Profile selection applies', {exact: false}).waitFor();
+      await edit.selectOption(profileId);
+
       await modal.getByRole('button', { name: 'Make default' }).click();
       await modal.getByText('Account default updated.').waitFor();
       assert.deepEqual(await page.evaluate(() => window.makeTurn('chat-one')), {use_default_profile: 'true'});
