@@ -40,3 +40,52 @@ test('Web marks only the exact image-to-text route that the CLI can discover', a
     await browser.close();
   }
 });
+
+test('narrow model picker returns keyboard focus without summoning touch input', async () => {
+  const base = process.env.MNERYS_WATCH_BROWSER_FIXTURE;
+  assert.ok(base);
+  const browser = await chromium.launch({
+    headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
+  });
+  try {
+    const page = await browser.newPage({ viewport: { width: 320, height: 680 }, hasTouch: true, isMobile: true });
+    const url = base + '/model-picker-keyboard-fixture';
+    await page.route(url, route => route.fulfill({ contentType: 'text/html', body: `
+      <!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
+      <style>.hidden{display:none}</style>
+      <main id="model-picker-wrap">
+        <button id="model-picker-btn">Select model</button>
+        <div class="hidden" id="model-picker-menu">
+          <input id="model-picker-search" aria-label="Search models">
+          <button id="model-picker-refresh-btn">Refresh models</button>
+          <div id="model-picker-list"></div>
+        </div>
+      </main>` }));
+    await page.goto(url);
+    await page.evaluate(async () => {
+      const { initModelPicker } = await import('/static/js/modelPicker.js');
+      initModelPicker({});
+    });
+    const trigger = page.getByRole('button', { name: 'Select model' });
+    const search = page.getByRole('textbox', { name: 'Search models' });
+    const refresh = page.getByRole('button', { name: 'Refresh models' });
+    assert.equal(await page.evaluate(() => innerWidth), 320);
+    await page.keyboard.press('Tab');
+    assert.equal(await trigger.evaluate(el => document.activeElement === el), true);
+    assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+    await page.keyboard.press('Enter');
+    assert.equal(await trigger.getAttribute('aria-expanded'), 'true');
+    assert.equal(await search.evaluate(el => document.activeElement === el), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await refresh.evaluate(el => document.activeElement === el), true);
+    await page.keyboard.press('Escape');
+    await search.waitFor({ state: 'hidden' });
+    assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+    assert.equal(await trigger.evaluate(el => document.activeElement === el), true);
+    await trigger.tap();
+    await search.waitFor({ state: 'visible' });
+    assert.equal(await search.evaluate(el => document.activeElement === el), false);
+  } finally {
+    await browser.close();
+  }
+});

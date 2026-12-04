@@ -58,8 +58,7 @@ function _pickerModelKey(m) {
 }
 
 // ── Shared keyboard nav for model pickers ──
-function _handlePickerKeydown(e, listEl, itemSelector, closeFn) {
-  if (e.key === 'Escape') { closeFn(); return; }
+function _handlePickerKeydown(e, listEl, itemSelector) {
   if (e.key === 'Enter') {
     e.preventDefault();
     const active = listEl.querySelector(itemSelector + '.kb-active') || listEl.querySelector(itemSelector);
@@ -206,9 +205,12 @@ function _initModelPickerDropdown() {
   if (!wrap || !btn || !menu || !search || !listEl) return;
   if (wrap.dataset.modelPickerBound === '1') return;
   wrap.dataset.modelPickerBound = '1';
+  btn.setAttribute('aria-controls', menu.id);
+  btn.setAttribute('aria-expanded', 'false');
 
   function _close() {
     if (menu.classList.contains('hidden')) return;
+    btn.setAttribute('aria-expanded', 'false');
     // Restore scroll button
     const _scrollBtn = document.getElementById('scroll-bottom-btn');
     if (_scrollBtn) _scrollBtn.style.display = '';
@@ -789,6 +791,7 @@ async function _pick(m) {
     if (menu.classList.contains('hidden') || menu.classList.contains('closing')) {
       // Force-clear any in-progress close animation
       menu.classList.remove('closing', 'hidden');
+      btn.setAttribute('aria-expanded', 'true');
       const hasCache = _hasModelCache();
       if (hasCache) {
         _populate('');
@@ -801,7 +804,9 @@ async function _pick(m) {
           updateModelPicker();
         }).catch(() => {});
       }
-      if (window.innerWidth >= 768) search.focus();
+      // Keyboard and assistive activation should reach search even on a
+      // narrow screen. Touch activation still avoids opening the keyboard.
+      if (window.innerWidth >= 768 || e.detail === 0) search.focus();
       // Hide scroll button so it doesn't overlap
       const _scrollBtn = document.getElementById('scroll-bottom-btn');
       if (_scrollBtn) _scrollBtn.style.display = 'none';
@@ -832,8 +837,15 @@ async function _pick(m) {
       }
     });
   }
+  wrap.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || menu.classList.contains('hidden') || menu.classList.contains('closing')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    _close();
+    btn.focus();
+  });
   search.addEventListener('keydown', (e) => {
-    _handlePickerKeydown(e, listEl, '.model-switch-item', _close);
+    _handlePickerKeydown(e, listEl, '.model-switch-item');
   });
   const addModelsBtn = document.getElementById('model-picker-add-models-btn');
   if (addModelsBtn) {
