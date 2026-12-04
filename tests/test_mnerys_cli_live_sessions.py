@@ -75,7 +75,7 @@ def empty_live_env(tmp_path_factory):
         for _ in range(60):
             try:
                 probe = subprocess.run(
-                    ["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+                    ["curl", "--noproxy", "*", "-s", "-o", "/dev/null", "-w", "%{http_code}",
                      f"http://127.0.0.1:{port}/api/health"],
                     capture_output=True, text=True, timeout=5, check=False,
                 )
@@ -107,6 +107,8 @@ def _cli(empty_live_env, *args, timeout=120, check=True):
             "MNERYS_ENDPOINT": empty_live_env["endpoint"],
             "MNERYS_TOKEN": "test-token",
             "MNERYS_SESSION_ID": "",
+            "NO_PROXY": "*",
+            "no_proxy": "*",
             "XDG_CONFIG_HOME": str(Path(empty_live_env["root"]) / "xdg-config"),
         },
         timeout=timeout, check=check,
@@ -116,7 +118,7 @@ def _cli(empty_live_env, *args, timeout=120, check=True):
 def _listed_sessions(endpoint: str) -> list[dict]:
     with httpx.Client(
         base_url=endpoint,
-        headers={"Authorization": "Bearer test-token"}, timeout=10,
+        headers={"Authorization": "Bearer test-token"}, timeout=10, trust_env=False,
     ) as client:
         return client.get("/api/v1/sessions").json().get("sessions", [])
 
