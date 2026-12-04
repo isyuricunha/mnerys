@@ -931,7 +931,11 @@ test restarts the process and opens the same Telegram-origin turn in a
 signed-in Web page and installed CLI and TUI. An exact original-message
 `/turnstatus` confirms the saved delivery after restart, without invoking
 the model or resending the answer. The test uses disposable SQLite and
-loopback Bot API and model fixtures, not live services. No callback
+loopback Bot API and model fixtures, not live services. In the same
+fixture, an ordinary CLI chat token cannot revoke the link. After the
+signed-in Web owner revokes it, the poller consumes a status request and a
+new message without replying, calling the model, or changing saved history.
+No callback
 authority or private profile documents are granted. The native Bot API
 adapter sends only committed final text, and stores durable message
 receipts per part. A lost acknowledgement stays unknown instead of
@@ -1003,8 +1007,9 @@ isolation and restart tests.
 The CLI can replace a named profile without sending an old credential to
 the replacement endpoint. Optional `connect --verify` checks v1 model
 discovery before saving; an unsuccessful check preserves the previous
-profile. An installed wheel was tested against the loopback Gateway
-router. This verifies Gateway access, not provider inference or the
+profile. An explicit token source takes precedence over an inherited token;
+empty standard input with the stdin option means no token. An installed
+wheel verified these outcomes and rollback against a native loopback Gateway. This verifies Gateway access, not provider inference or the
 shared Web/CLI onboarding exit gate. The Web `/setup` flow creates
 an owner-only provider endpoint and never adds the credential to an
 existing shared endpoint or makes a private model the server default.
@@ -1127,7 +1132,8 @@ and records that it did not schedule a retry. Stopping an in-flight
 manual run records the aborted receipt without moving a newer paused
 deadline or clearing a replacement one-time occurrence. Local SQLite
 and PostgreSQL 17 worker tests cover those cases and the unchanged
-schedule.
+schedule. A failed run likewise records its error without undoing an
+in-flight pause or advancing a replacement deadline.
 
 - Deliver shared workflow definitions, scheduled/conditional jobs,
   long-running resumable tasks, notifications, MCP-powered integrations
@@ -1257,8 +1263,9 @@ schedule state as the Web Tasks chips. The Gateway filters before the result
 limit, and the CLI rejects an unconfirmed filter rather than treating an old
 server's full list as a confirmed match. The installed keyboard TUI
 opens the same owner-scoped filter with F4, then A for Active or P for
-Paused. It shows up to 20 summaries and R refreshes the current filter.
-Enter opens up to 20 saved runs for the selected workflow only. The TUI
+Paused. It starts with 20 summaries. M shows 20 more at a time up to the Gateway's
+100-row cap, and R refreshes the current filter. Both retain the selected
+workflow when it still appears. Enter opens up to 20 saved runs for the selected workflow only. The TUI
 requires the exact identity in the response, and distinguishes queue
 time, start, finish, a pending stop and an unconfirmed worker outcome.
 The local Gateway exercise confirms that these views read but do not
@@ -1270,6 +1277,9 @@ cancellation. For a control-aware remote worker, a separately acknowledged
 request stays pending in shared Web and CLI history while that worker
 owns the receipt. A stale row cannot stop a different run. The paired CLI
 does not inherit interactive browser stop authority for general workflows.
+A native Chromium test delays the matching pending-stop response; returning
+to Tasks keeps that tab visible while the pending confirmation still appears.
+The response is a browser fixture, not a test of worker cancellation.
 
 - Align Web, CLI, TUI and Telegram authentication, permissions, agent
   selection, model/account profiles, CWD, approval policy, YOLO state,
@@ -1317,6 +1327,11 @@ synthetic local provider, the installed CLI connected, listed models, and
 sent one turn. The installed TUI opened the exact saved reply without
 starting another turn. This tests the published wheel, not signed
 provenance, a clean OS, ARM64, or the unpublished licensing fix.
+Separately, on 2026-12-04 the public GHCR tags `v0` and `v0.19.0` returned
+the same OCI index. The published Linux AMD64 and ARM64 manifests and
+configuration blobs matched the advertised digests, sizes and platform
+metadata. This registry-only check did not download image layers, verify
+signed provenance, or boot either image with Compose.
 
 - Maintain the distinct [installation profiles](deployment/INSTALLATION_PROFILES.md) for the **lightweight remote CLI/TUI client**, **native full server**, and **optional Docker Compose**. Validate each profile on a clean machine before closing M7.
 - Maintain a persistent private preview over Tailscale with a stable endpoint, real checks, controlled restarts and verified rollback. **Strict zero downtime is not a requirement.**
