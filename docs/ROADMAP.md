@@ -948,8 +948,11 @@ and revocation, tested in the desktop and mobile browser. Active turns
 send Telegram's native typing indicator without exporting draft text
 or tool events. A separately opted-in Notes review can be transferred
 from the browser to one private Telegram chat, then approved once or
-denied through the original durable Gateway fence. Notes contents and
-results stay in Mnerys. Linked private chats now accept bounded UTF-8
+denied through the original durable Gateway fence. An in-process ASGI test
+uses native login and session middleware to verify that transfer requires
+a signed-in same-origin request and that both decisions persist in SQLite
+through a synthetic Bot API callback. The Notes operation is inert. Notes
+contents and results stay in Mnerys. Linked private chats now accept bounded UTF-8
 `.txt`/`.md` documents as owner-scoped attachments with tools disabled.
 An individual Telegram photo or a PNG/JPEG sent as a file uses the
 same private upload pipeline and exact vision-capable route as CLI.
@@ -1116,8 +1119,11 @@ backlog test verifies this ordering in SQLite and PostgreSQL 17.
 If an inert manual run finishes after a concurrent pause or change to its
 schedule, recovery of that terminal receipt does not overwrite the new
 schedule. A deferred run also keeps a superseding pause or deadline
-and records that it did not schedule a retry. The existing behavior when
-the schedule is unchanged remains.
+and records that it did not schedule a retry. Stopping an in-flight
+manual run records the aborted receipt without moving a newer paused
+deadline or clearing a replacement one-time occurrence. Local SQLite
+and PostgreSQL 17 worker tests cover those cases and the unchanged
+schedule.
 
 - Deliver shared workflow definitions, scheduled/conditional jobs,
   long-running resumable tasks, notifications, MCP-powered integrations
@@ -1210,7 +1216,9 @@ to make the two clients look the same.
 
 In the TUI, reselecting the current conversation keeps the unsent draft.
 A conversation that disappeared after listing does not replace the current
-one. In the Web workspace picker, typing a path does not allow saving it
+one. The session picker also keeps the controls for an active turn:
+creating or switching conversations waits until the turn finishes or is
+cancelled. In the Web workspace picker, typing a path does not allow saving it
 until it has been browsed and confirmed; older browse responses cannot
 overwrite newer input. The installed CLI verified the persisted folder in
 local desktop and phone-viewport Chromium tests.
@@ -1295,7 +1303,14 @@ daemon and does not verify startup, drivers or hardware.
 The local CLI wheel, source archive and wheel rebuilt from that archive
 without Git include the same AGPL license as the source tree. A fresh
 remote-client install does not pull in the server stack or the optional
-TUI. This verifies local artifacts, not a published release.
+TUI. This verifies local artifacts, not a published release. Separately,
+the downloaded [v0.19.0 CLI wheel](https://github.com/isyuricunha/mnerys/releases/tag/v0.19.0)
+matched the release asset digest and installed in fresh Python 3.11
+environments on Linux AMD64. With a disposable native Gateway and a
+synthetic local provider, the installed CLI connected, listed models, and
+sent one turn. The installed TUI opened the exact saved reply without
+starting another turn. This tests the published wheel, not signed
+provenance, a clean OS, ARM64, or the unpublished licensing fix.
 
 - Maintain the distinct [installation profiles](deployment/INSTALLATION_PROFILES.md) for the **lightweight remote CLI/TUI client**, **native full server**, and **optional Docker Compose**. Validate each profile on a clean machine before closing M7.
 - Maintain a persistent private preview over Tailscale with a stable endpoint, real checks, controlled restarts and verified rollback. **Strict zero downtime is not a requirement.**
