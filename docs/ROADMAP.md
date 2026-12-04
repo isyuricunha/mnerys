@@ -1000,7 +1000,10 @@ contents. The [opt-in connector](architecture/TELEGRAM_CLIENT.md) runs
 these loops only after schema, bot identity and transport checks. The
 connector rejects concurrent startup on the same instance before those
 checks finish, keeping readiness unavailable until verified. A stopped
-instance can restart; this is not multi-process coordination. Owner
+instance can restart; this is not multi-process coordination. Transient
+read-only Bot API startup checks receive bounded retries with backoff.
+Definitive identity, authorization or webhook rejection leaves polling
+off. Readiness remains unset until both transport checks are confirmed. Owner
 HTTP endpoints and the Web composer support same-origin enrollment
 and revocation, tested in the desktop and mobile browser. Active turns
 send Telegram's native typing indicator without exporting draft text
@@ -1364,7 +1367,11 @@ in the TUI archive picker, selecting the stale result keeps the current
 draft and focus. Opening the restored conversation requires a new
 selection from the active list. A stale CLI history offset reports the
 latest available offset without automatically fetching or changing the
-requested page. A CLI conversation edit with a reviewed revision only
+requested page. The CLI rejects contradictory page bounds or malformed
+rows instead of printing partial history. Hidden rows can still make a
+valid page shorter than its recorded bound. Gateway settings, history
+and export report 503 if stored data cannot be read, distinct from an
+absent or inaccessible conversation. A CLI conversation edit with a reviewed revision only
 reports success after the Gateway confirms the next revision and the
 requested settings it can compare exactly. An unconfirmed edit is not
 retried.
@@ -1379,7 +1386,10 @@ show whether a named local connection was selected, without implying
 anything about the current provider or account identity.
 In the keyboard TUI, an archived search result is verified before
 opening. If it disappeared, the original composer keeps its draft
-and focus; a concurrently restored hit stays read-only.
+and focus; a concurrently restored hit stays read-only. Selecting a
+current-conversation search hit can refresh recent confirmed history in
+place while idle, preserving the draft and cursor. It does not replace
+an active stream or an unconfirmed page.
 For model edits, the highlighted conversation must also be the
 open active conversation. The keyboard picker shows its exact ID.
 After an unconfirmed change, `R` reads the latest routes and revision
@@ -1401,6 +1411,8 @@ overwrite newer input. The installed CLI verified the persisted folder in
 local desktop and phone-viewport Chromium tests. The primary Library
 Archive also discards delayed results from a previous modal opening; a
 conversation restored during that request stays out of the reopened list.
+The standalone fallback Archive also rejects an older search response
+after a newer filter and ignores overlapping pagination reads.
 
 The keyboard TUI can list the exact conversation's recent saved turns
 and open a selected turn through the same read-only Gateway projection
@@ -1549,7 +1561,9 @@ archive, not every supported version or the newer package metadata.
 On a later candidate, an offline local-only version tag produced three
 identical CLI wheels, including one built outside Git from the source
 archive. The release verifier accepted the tagged artifacts and rejected
-the untagged development build. The rebuilt wheel installed with its
+the untagged development build. It also checks that the external
+artifact filename, the archive's metadata path and the unique name and
+version agree with the tag. The rebuilt wheel installed with its
 AGPL license and without server or optional TUI dependencies. This is
 a local packaging check, not a published release or signed provenance.
 A fresh offline server environment also booted the native app with no
