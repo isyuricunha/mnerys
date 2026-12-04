@@ -33,6 +33,10 @@ def notify_telegram_progress(
             or turn["session_id"] != current.session_id or turn["incarnation_id"] != current.incarnation_id
         ):
             continue
+        # Reading the turn and reading the live link are separate operations.
+        # Do not publish an activity hint if the link changed during the read.
+        if bindings.get((target.chat_id, target.chat_id, None)) != current:
+            continue
         visited.add(target.chat_id)
         try:
             api.show_typing(target.chat_id)
