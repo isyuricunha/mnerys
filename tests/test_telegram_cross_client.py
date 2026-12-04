@@ -32,6 +32,11 @@ VISION_MODEL = "native-vision-fixture"
 UNSUPPORTED_CAPTION = "This unsupported file must not start a turn"
 HINT_PREFIX = "Mnerys could not use that document."
 ANSWER = "The native Gateway saved this fixture answer."
+# A supplementary character occupies two UTF-16 units. Deliberately
+# include literal Markdown and a distinct last part that must not be sent.
+MULTIPART_PREFIX = "[café](literal)" + "x" * (4096 - len("[café](literal)") - 2) + "🐈"
+MULTIPART_MIDDLE = "界" * 4096
+MULTIPART_TAIL = "Último trecho — not sent after uncertainty."
 PAUSED = "Telegram link paused: restore the conversation in Mnerys to continue."
 CANCELLED = "The turn for that message was cancelled."
 CONFIRMATION = "The turn for that message completed. Telegram acknowledged the reply."
@@ -107,7 +112,7 @@ class _Transcript:
 
 
 @contextmanager
-def _loopback_services(*, hold_model=False, delivery_error=None):
+def _loopback_services(*, hold_model=False, delivery_error=None, answer=ANSWER, unacknowledged=ANSWER):
     state = _Transcript()
     release_model = Event()
     from tests.test_gateway_cli_image_uploads import picture
@@ -158,7 +163,7 @@ def _loopback_services(*, hold_model=False, delivery_error=None):
                     self.close_connection = True
                     return
                 frames = []
-                for text, finish in ((ANSWER, None), ("", "stop")):
+                for text, finish in ((answer, None), ("", "stop")):
                     frames.append("data: " + json.dumps({
                         "id": "native-completion-fixture", "object": "chat.completion.chunk",
                         "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": finish}],
@@ -189,8 +194,10 @@ def _loopback_services(*, hold_model=False, delivery_error=None):
                     result = [row for row in state.updates if row["update_id"] >= offset][:data["limit"]]
                 elif method in {"sendMessage", "sendChatAction"} and data.get("chat_id") == CHAT_ID:
                     if method == "sendMessage":
+                        if data["text"] in (MULTIPART_PREFIX, MULTIPART_MIDDLE) and "parse_mode" in data:
+                            state.errors.append("unexpected multipart parse mode")
                         state.replies.append(data["text"])
-                        if data["text"] == ANSWER and delivery_error == "unknown":
+                        if data["text"] == unacknowledged and delivery_error == "unknown":
                             # The request reached the fixture, but no response
                             # confirms whether the remote side acted on it.
                             self.close_connection = True
@@ -261,13 +268,20 @@ asyncio.run(main())
 """
 
 
-@pytest.mark.parametrize("scenario", ("text", "document", "cancelled", "photo", "unknown", "rejected", "relinked"))
+@pytest.mark.parametrize("scenario", (
+    "text", "document", "cancelled", "photo", "unknown", "rejected", "relinked", "multipart",
+))
 def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env, tmp_path, scenario):
     with_document = scenario == "document"
     cancel = scenario == "cancelled"
     with_photo = scenario == "photo"
     relinked = scenario == "relinked"
-    delivery_error = scenario if scenario in DELIVERY_STATUS else None
+    multipart = scenario == "multipart"
+    delivery_error = "unknown" if multipart else scenario if scenario in DELIVERY_STATUS else None
+    answer = MULTIPART_PREFIX + MULTIPART_MIDDLE + MULTIPART_TAIL if multipart else ANSWER
+    expected_attempts = [MULTIPART_PREFIX, MULTIPART_MIDDLE] if multipart else [ANSWER]
+    if multipart:
+        assert all(len(part.encode("utf-16-le")) // 2 == 4096 for part in expected_attempts)
     model = VISION_MODEL if with_photo else "native-text-fixture"
     wheel_python = None if cancel or delivery_error or relinked else install_tui_wheel(live_env, tmp_path)
     data = tmp_path / "native-data"
@@ -334,7 +348,10 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
     headers = {"Origin": endpoint, "Sec-Fetch-Site": "same-origin"}
     account = {"username": "telegram-owner-fixture", "password": new_fixture_password()}
     with (
-        _loopback_services(hold_model=cancel, delivery_error=delivery_error) as (service_port, state),
+        _loopback_services(
+            hold_model=cancel, delivery_error=delivery_error, answer=answer,
+            unacknowledged=MULTIPART_MIDDLE if multipart else ANSWER,
+        ) as (service_port, state),
         httpx.Client(base_url=endpoint, headers=headers, trust_env=False, timeout=8) as browser,
     ):
         with run_server(service_port):
@@ -395,7 +412,8 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
                 _until(lambda: 34 in state.snapshot()[1], "committed cancelled turn cursor")
                 assert state.snapshot()[0][replies_prefix:] == []
             else:
-                _until(lambda: state.snapshot()[0][replies_prefix:] == [ANSWER], "original Telegram reply")
+                _until(lambda: state.snapshot()[0][replies_prefix:] == expected_attempts,
+                       "original Telegram reply attempts")
                 _until(lambda: 34 in state.snapshot()[1], "committed original cursor")
                 saved = json.loads(cli("turns", "list", "--session", sid, "--json"))
                 turn, = saved["turns"]
@@ -406,7 +424,11 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
                     photo_ref, = initial_history[0]["metadata"]["attachments"]
                     assert photo_ref["id"] and photo_ref["name"] == "image-attachment.jpg"
                 if delivery_error:
-                    _until(lambda: reply_receipt(tid) == [(delivery_error, None)],
+                    expected_receipts = (
+                        [("sent", replies_prefix + 1), ("unknown", None)] if multipart
+                        else [(delivery_error, None)]
+                    )
+                    _until(lambda: reply_receipt(tid) == expected_receipts,
                            "terminal reply delivery receipt")
                 elif relinked:
                     links_url = "/api/v1/telegram/links"
@@ -441,15 +463,23 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
 
             if delivery_error:
                 state.input(34, "/turnstatus", reply_to=original)
-                expected = [ANSWER, DELIVERY_STATUS[delivery_error]]
+                expected = [*expected_attempts, DELIVERY_STATUS[delivery_error]]
                 _until(lambda: state.snapshot()[0][replies_prefix:] == expected,
                        "exact original delivery status after restart")
                 _until(lambda: 35 in state.snapshot()[1], "committed delivery status cursor")
-                assert reply_receipt(tid) == [(delivery_error, None)]
+                if multipart:
+                    _until(lambda: state.snapshot()[1][before_restart_poll:].count(35) >= 3,
+                           "idle polling after multipart status")
+                assert reply_receipt(tid) == expected_receipts
                 status = json.loads(cli("turns", "status", tid, "--json"))
                 assert (status["turn_id"], status["session_id"], status["status"]) == (tid, sid, "completed")
                 web = browser.get(f"/turns/{tid}")
-                assert web.status_code == 200 and tid in web.text and ANSWER in web.text
+                assert web.status_code == 200 and tid in web.text and answer in web.text
+                if multipart:
+                    # Telegram transport state and saved text are separate:
+                    # the complete answer remains visible to the owner.
+                    history = json.loads(cli("sessions", "show", sid, "--json"))["history"]
+                    assert history[-1] == {"role": "assistant", "content": answer}
                 replies, _, prompts = state.snapshot()
                 assert replies[replies_prefix:] == expected
                 prompt, = prompts
