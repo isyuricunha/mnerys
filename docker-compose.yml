@@ -95,6 +95,29 @@ services:
       # Find yours with:  id -u  /  id -g
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
+    healthcheck:
+      # Liveness only: protected readiness and optional integrations stay separate.
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import http.client, json, os, sys
+          host = os.getenv("APP_BIND") or "127.0.0.1"
+          host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
+          try:
+              conn = http.client.HTTPConnection(host, int(os.getenv("APP_PORT") or "7000"), timeout=3)
+              conn.request("GET", "/api/health")
+              response = conn.getresponse()
+              data = json.loads(response.read(2048))
+              healthy = response.status == 200 and isinstance(data, dict) and data.get("status") == "healthy"
+          except (OSError, ValueError, http.client.HTTPException):
+              healthy = False
+          sys.exit(0 if healthy else 1)
+      interval: 10s
+      timeout: 5s
+      start_period: 40s
+      retries: 3
     depends_on:
       searxng:
         condition: service_healthy
@@ -105,7 +128,7 @@ services:
   chromadb:
     image: docker.io/chromadb/chroma:1.5.9@sha256:1e0b73a187a28757c572acba508c46f48c9e8b0acaf5c20e6d95cdedce1acdf6
     ports:
-      - "${CHROMADB_BIND:-127.0.0.1}:8100:8000"
+      - "${CHROMADB_BIND:-127.0.0.1}:${CHROMADB_HOST_PORT:-8100}:8000"
     volumes:
       # The image runs `chroma run /config.yaml`, whose persist_path is "/data".
       # It declares no VOLUME, so anything written outside a mount lives in the
@@ -141,7 +164,7 @@ services:
         /usr/local/searxng/.venv/bin/python /tmp/migrate-searxng-settings.py /etc/searxng/settings.yml || true
         exec /usr/local/searxng/entrypoint.sh
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${SEARXNG_HOST_PORT:-8080}:8080"
     volumes:
       - searxng-data:/etc/searxng
       - ./config/searxng/settings.yml:/tmp/searxng-settings.yml.template:ro,z
@@ -175,11 +198,11 @@ services:
     image: docker.io/binwiederhier/ntfy:v2.32.0@sha256:59250e1d8be2ee2186c4560322f625faef22ace380331f05b63f8842dbd62602
     command: serve
     ports:
-      - "${NTFY_BIND:-127.0.0.1}:8091:80"
+      - "${NTFY_BIND:-127.0.0.1}:${NTFY_HOST_PORT:-8091}:80"
     volumes:
       - ntfy-cache:/var/cache/ntfy
     environment:
-      - NTFY_BASE_URL=${NTFY_BASE_URL:-http://localhost:8091}
+      - NTFY_BASE_URL=${NTFY_BASE_URL:-http://localhost:${NTFY_HOST_PORT:-8091}}
     restart: unless-stopped
 
 volumes:

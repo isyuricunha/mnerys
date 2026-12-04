@@ -73,3 +73,26 @@ def test_delete_model_rejects_symlink_cache_dir(tmp_path, monkeypatch):
 
     assert exc.value.status_code == 400
     assert (outside / "keep.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_admin_download_can_provision_an_empty_runtime_cache(tmp_path, monkeypatch):
+    _install_fastembed_stub(monkeypatch)
+    monkeypatch.setattr(embedding_routes, "_cache_dir", lambda: str(tmp_path))
+    calls = []
+
+    class DownloadingModel:
+        @staticmethod
+        def list_supported_models():
+            return [{"model": "test-model", "sources": {"hf": "org/test-model"}}]
+
+        def __init__(self, **kwargs):
+            calls.append(kwargs)
+            assert not kwargs.get("local_files_only")
+
+    monkeypatch.setattr(sys.modules["fastembed"], "TextEmbedding", DownloadingModel)
+    download = _route_endpoint("/api/embeddings/models/{model_name:path}/download", "POST")
+
+    assert await download("test-model") == {"status": "downloaded", "model": "test-model"}
+    assert calls == [{"model_name": "test-model", "cache_dir": str(tmp_path)}]
+    assert "test-model" not in embedding_routes._downloading

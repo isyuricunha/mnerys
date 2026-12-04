@@ -5,7 +5,7 @@ Embedding clients for RAG and memory vector search.
 
 Priority order:
   1. HTTP API (Ollama / vLLM / llama.cpp) — set EMBEDDING_URL in .env
-  2. Local fastembed (ONNX, ~50MB) — zero config fallback
+  2. Local fastembed (ONNX) — use a model already provisioned in the cache
 
 Set EMBEDDING_URL in .env, e.g.:
   EMBEDDING_URL=http://localhost:11434/v1/embeddings   (ollama)
@@ -130,7 +130,7 @@ class EmbeddingClient:
 
 
 class FastEmbedClient:
-    """Local embedding client using fastembed (ONNX). No external service needed."""
+    """Local embedding client backed by an already-provisioned FastEmbed model."""
 
     def __init__(self, model: Optional[str] = None):
         try:
@@ -148,36 +148,14 @@ class FastEmbedClient:
         # check looks (both default to this same path).
         cache_dir = FASTEMBED_CACHE_DIR
         os.makedirs(cache_dir, exist_ok=True)
-        # Windows self-heal: the HuggingFace-hub cache stores model files as
-        # symlinks (snapshots/<rev>/model.onnx -> ../../blobs/<hash>). On a
-        # network-share / UNC data dir Windows refuses to follow them
-        # ([WinError 1463] "symbolic link cannot be followed because its type is
-        # disabled"), and a cache copied between machines can carry dead symlinks
-        # too. Either way fastembed tries to load a broken symlink and fails
-        # *without* re-downloading, leaving semantic memory degraded. Detect a
-        # broken-symlink model in the cache and drop the contaminated hub dir so
-        # fastembed re-fetches (it falls back to its CDN tarball of real files,
-        # which load fine). Best-effort; only ever removes a verifiably dead link.
-        if os.name == "nt":
-            try:
-                import glob, shutil
-                for _onnx in glob.glob(os.path.join(cache_dir, "**", "*.onnx"), recursive=True):
-                    if os.path.islink(_onnx) and not os.path.exists(_onnx):
-                        _root = _onnx
-                        while os.path.basename(_root) and not os.path.basename(_root).startswith("models--"):
-                            _parent = os.path.dirname(_root)
-                            if _parent == _root:
-                                break
-                            _root = _parent
-                        if os.path.basename(_root).startswith("models--"):
-                            logger.warning(
-                                "Embedding cache has a broken symlink (%s); clearing %s "
-                                "so fastembed re-downloads real files", _onnx, _root,
-                            )
-                            shutil.rmtree(_root, ignore_errors=True)
-            except Exception as _e:
-                logger.debug("embedding cache symlink-heal skipped: %s", _e)
-        kwargs = {"model_name": self.model, "cache_dir": cache_dir}
+        # Model provisioning belongs to the explicit admin download. Runtime
+        # startup must neither fetch a model over the network nor clear an
+        # existing cache when a file cannot be read.
+        kwargs = {
+            "model_name": self.model,
+            "cache_dir": cache_dir,
+            "local_files_only": True,
+        }
         # Isolated evaluation and worker fleets can run many Odysseus
         # processes on one host.  FastEmbed otherwise lets ONNX Runtime size
         # a thread pool from the whole machine for every process, which can

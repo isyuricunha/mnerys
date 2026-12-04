@@ -111,9 +111,15 @@ def test_host_network_overlay_uses_host_namespace_without_port_mapping():
 
     assert "network_mode: host" in text
     assert "ports: !reset []" in text
-    assert "SEARXNG_INSTANCE=${ODYSSEUS_HOST_NETWORK_SEARXNG_INSTANCE:-http://127.0.0.1:8080}" in text
+    assert (
+        "SEARXNG_INSTANCE=${ODYSSEUS_HOST_NETWORK_SEARXNG_INSTANCE:-"
+        "http://127.0.0.1:${SEARXNG_HOST_PORT:-8080}}" in text
+    )
     assert "CHROMADB_HOST=${ODYSSEUS_HOST_NETWORK_CHROMADB_HOST:-127.0.0.1}" in text
-    assert "CHROMADB_PORT=${ODYSSEUS_HOST_NETWORK_CHROMADB_PORT:-8100}" in text
+    assert (
+        "CHROMADB_PORT=${ODYSSEUS_HOST_NETWORK_CHROMADB_PORT:-"
+        "${CHROMADB_HOST_PORT:-8100}}" in text
+    )
     assert "ODYSSEUS_CONTAINER_NETWORK_MODE=host" in text
     assert '--port "$${APP_PORT:-7011}"' in text
 
