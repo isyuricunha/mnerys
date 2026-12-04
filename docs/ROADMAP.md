@@ -1337,9 +1337,14 @@ process before acknowledgment and advances its disposable lease to
 expiry. Web and CLI show an unconfirmed worker outcome while the
 lease is expired. A fresh process runs recovery twice without starting
 another action and stores an aborted receipt with delivery still
-uncertain. The schedule stays paused. After recovery, read-only clients
-show only `aborted`; carrying the durable uncertainty into those
-views without exposing private error text remains open.
+uncertain. The schedule stays paused. Recovery now records a durable
+marker alongside the aborted receipt. A restarted native Gateway
+returns that same receipt and warning to the signed-in Web and installed
+CLI without repeating the action; the TUI renders the same safe summary.
+A cooperative stop does not show this warning. The change was checked
+on SQLite and an existing PostgreSQL 17 schema. Older aborted receipts
+without a marker are not reclassified from private errors. None of
+these checks uses a real external action or guarantees delivery.
 
 - Align Web, CLI, TUI and Telegram authentication, permissions, agent
   selection, model/account profiles, CWD, approval policy, YOLO state,

@@ -485,6 +485,11 @@ and leaves `started_at` null for a queued run. A pending stop is shown
 while the worker still owns the run. When the Gateway confirms an expired
 worker lease on a queued or running receipt, Web and CLI show that the
 final outcome is not confirmed. This does not mark the run as stopped.
+If recovery later aborts the run without confirming whether it had
+effects, Web, CLI and TUI keep that warning and advise checking before
+rerunning. The current Gateway reports `worker_outcome_unconfirmed: true`
+in the JSON receipt only in that case. Older records without a recovery
+marker and confirmed stops do not include the field.
 A pending request is not confirmation that the run stopped. A stop targets
 one run, not the overall schedule. General workflow
 stop is available to a signed-in Web owner only; the paired CLI's workflow
