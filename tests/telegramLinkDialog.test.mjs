@@ -36,11 +36,13 @@ test('Browser links and unlinks Telegram without retaining codes', {skip: !origi
       const verifier = (await claimed.json()).verification_code;
       const field = modal.getByLabel('Verification code');
       await field.fill('xxxxxxxxxxxx');
-      await modal.getByRole('button', {name: 'Confirm pairing'}).click();
+      await field.press('Enter');
       await modal.getByText('The request could not be applied.', {exact: false}).waitFor();
       assert.equal(await field.inputValue(), '');
-      await field.fill(verifier);
-      await modal.getByRole('button', {name: 'Confirm pairing'}).click();
+      await page.waitForFunction(() => document.activeElement?.id === 'telegram-link-code',
+                                 undefined, {timeout: 1500});
+      await page.keyboard.type(verifier);
+      await page.keyboard.press('Enter');
       await modal.getByText('Telegram linked to this conversation.').waitFor();
       assert.equal(await open.count(), 0);
       assert.equal(await page.locator('#telegram-link-deep-link').getAttribute('href'), null);

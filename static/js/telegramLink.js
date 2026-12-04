@@ -149,16 +149,19 @@ export function initTelegramLink(apiBase, getSessionId, returnFocus) {
     say('Pairing link ready. Do not share it.');
   }));
 
-  form.addEventListener('submit', event => {
+  form.addEventListener('submit', async event => {
     event.preventDefault();
     if (!loaded || !pairingAllowed || !offer) return;
     const verifier = code.value;
     code.value = '';
-    run(async () => {
+    await run(async () => {
       await request('/pairing/confirm', {session_id: sessionId, pairing_id: offer, verification_code: verifier});
       clearOffer();
       await refreshAfterWrite('Telegram linked to this conversation.');
     });
+    // Disabling the fieldset during confirmation blurs its controls. If
+    // the form still accepts a retry, let the user enter a new code directly.
+    if (dialog.open && offer && !fields.disabled) code.focus();
   });
 }
 
