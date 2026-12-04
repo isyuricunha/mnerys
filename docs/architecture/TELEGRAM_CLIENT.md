@@ -161,8 +161,8 @@ keeps the caption and attachment reference, not a copy of its raw bytes.
 If a recognized text document is definitively rejected, such as for
 invalid UTF-8, the still-linked private chat gets a short format hint
 instead of a model reply. A temporary download failure leaves the update
-pending. The hint is sent at most once per update; if it is missing, try
-sending a valid document again. Other file types may be ignored.
+pending. Mnerys attempts the hint at most once per update. If you receive
+it, correct the file before sending it again. Other file types may be ignored.
 
 Send one PNG or JPEG **as a file** using Telegram's
 [Document](https://core.telegram.org/bots/api#document) update, or send
