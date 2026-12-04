@@ -931,8 +931,10 @@ test restarts the process and opens the same Telegram-origin turn in a
 signed-in Web page and installed CLI and TUI. An exact original-message
 `/turnstatus` confirms the saved delivery after restart, without invoking
 the model or resending the answer. The test uses disposable SQLite and
-loopback Bot API and model fixtures, not live services. In the same
-fixture, an ordinary CLI chat token cannot revoke the link. After the
+loopback Bot API and model fixtures, not live services. An owner-archived
+conversation stays paused across restart. Restoring it through Web
+recovers the original delivery status without invoking the model again.
+In the same fixture, an ordinary CLI chat token cannot revoke the link. After the
 signed-in Web owner revokes it, the poller consumes a status request and a
 new message without replying, calling the model, or changing saved history.
 No callback
@@ -1009,8 +1011,13 @@ the replacement endpoint. Optional `connect --verify` checks v1 model
 discovery before saving; an unsuccessful check preserves the previous
 profile. An explicit token source takes precedence over an inherited token;
 empty standard input with the stdin option means no token. An installed
-wheel verified these outcomes and rollback against a native loopback Gateway. This verifies Gateway access, not provider inference or the
-shared Web/CLI onboarding exit gate. The Web `/setup` flow creates
+wheel verified these outcomes and rollback against a native loopback
+Gateway. Saved connection selection uses an explicit profile, then
+`MNERYS_PROFILE`, then the last connected profile. Two isolated native
+Gateways confirmed that the installed CLI selects the intended catalog;
+a missing selected profile makes no fallback request. These checks
+verify Gateway access, not provider inference or the shared Web/CLI
+onboarding exit gate. The Web `/setup` flow creates
 an owner-only provider endpoint and never adds the credential to an
 existing shared endpoint or makes a private model the server default.
 Private setup requires a signed-in administrator. Explicit verification
@@ -1086,8 +1093,13 @@ not deliver at their former time; a task already delivered cannot be
 reopened. SQLite, PostgreSQL and Chromium tests cover replay, a competing
 delivery and both directions of Web/CLI handoff. This is a bounded
 one-time workflow, not a resumable agent run.
-General workflow definitions, longer resumable runs and Telegram
-notification delivery remain open. On
+A successful action workflow delivers its result to the owner's pending
+Web notifications when that output was explicitly enabled at admission
+and remains enabled at completion. Its saved receipt remains readable
+after consuming the notice; CLI/TUI receipt metadata omits the body.
+SQLite and PostgreSQL 17 cover the queue and stored receipt, not browser
+display. Silent defaults remain unchanged. General workflow definitions,
+longer resumable runs and Telegram notification delivery remain open. On
 startup, an existing one-time workflow that began before a crash pauses
 for review instead of silently repeating potentially completed effects;
 a merely queued one remains eligible. The native scheduler also checks
@@ -1228,7 +1240,12 @@ In the TUI, reselecting the current conversation keeps the unsent draft.
 A conversation that disappeared after listing does not replace the current
 one. The session picker also keeps the controls for an active turn:
 creating or switching conversations waits until the turn finishes or is
-cancelled. In the Web workspace picker, typing a path does not allow saving it
+cancelled. For model edits, the highlighted conversation must also be the
+open active conversation. The keyboard picker shows its exact ID.
+In Web agent settings, if a selected profile can no longer be read,
+the picker and unsaved draft stay on the previously loaded profile;
+signed-in Chromium covers desktop and phone viewports.
+In the Web workspace picker, typing a path does not allow saving it
 until it has been browsed and confirmed; older browse responses cannot
 overwrite newer input. The installed CLI verified the persisted folder in
 local desktop and phone-viewport Chromium tests. The primary Library
