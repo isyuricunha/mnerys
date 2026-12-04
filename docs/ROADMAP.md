@@ -934,6 +934,12 @@ the model or resending the answer. The test uses disposable SQLite and
 loopback Bot API and model fixtures, not live services. An owner-archived
 conversation stays paused across restart. Restoring it through Web
 recovers the original delivery status without invoking the model again.
+A second native fixture accepts a UTF-8 text document and uses one
+local model turn, then recovers the caption and reply after restart.
+Web retains the attachment reference; CLI history returns visible
+text, not attachment metadata. The installed TUI and Telegram status
+recover the same reply and delivery state. An unsupported PDF is
+refused without downloading it or starting a turn.
 In the same fixture, an ordinary CLI chat token cannot revoke the link. After the
 signed-in Web owner revokes it, the poller consumes a status request and a
 new message without replying, calling the model, or changing saved history.
@@ -1240,7 +1246,12 @@ In the TUI, reselecting the current conversation keeps the unsent draft.
 A conversation that disappeared after listing does not replace the current
 one. The session picker also keeps the controls for an active turn:
 creating or switching conversations waits until the turn finishes or is
-cancelled. For model edits, the highlighted conversation must also be the
+cancelled. A stale CLI history offset reports the latest available
+offset without automatically fetching or changing the requested page.
+In the keyboard TUI, an archived search result is verified before
+opening. If it disappeared, the original composer keeps its draft
+and focus; a concurrently restored hit stays read-only.
+For model edits, the highlighted conversation must also be the
 open active conversation. The keyboard picker shows its exact ID.
 In Web agent settings, if a selected profile can no longer be read,
 the picker and unsaved draft stay on the previously loaded profile;
