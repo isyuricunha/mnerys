@@ -254,8 +254,14 @@ class GatewayClient:
         return {key: view[key] for key in keys}
 
     def turn_snapshot(self, turn_id: str) -> dict:
-        response = self._request("GET", f"/api/v1/turns/{turn_id}")
-        return response.json()
+        response = self._request("GET", f"/api/v1/turns/{quote(turn_id, safe='')}")
+        try:
+            snapshot = response.json()
+            if response.status_code != 200 or not isinstance(snapshot, dict):
+                raise ValueError
+        except (ValueError, RecursionError):
+            raise MnerysCliError("Gateway did not confirm the turn status") from None
+        return snapshot
 
     def turn_events(self, turn_id: str, after_seq: int = 0) -> list[dict]:
         """Fetch and parse the sanitized SSE event stream."""

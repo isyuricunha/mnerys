@@ -691,3 +691,36 @@ def test_models_command_does_not_report_an_invalid_catalog_as_empty(monkeypatch,
     output = capsys.readouterr()
     assert output.out == ""
     assert "valid model catalog" in output.err
+
+
+def test_cli_turn_status_reports_invalid_gateway_response_without_a_traceback(
+    monkeypatch, tmp_path, capsys,
+):
+    from mnerys_cli.cli import main
+
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    calls = []
+    expected = {"turn_id": "exact-turn", "session_id": "saved-chat", "status": "completed", "terminal": None}
+    replies = [
+        httpx.Response(200, text="<html>fixture reverse proxy response</html>"),
+        _ok_json({**expected, "turn_id": "different-turn"}),
+        _ok_json(expected),
+    ]
+
+    def respond(request):
+        calls.append((request.method, request.url.path))
+        return replies.pop(0)
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token, **kw: GatewayClient(
+        endpoint, token, transport=_transport(respond), **kw,
+    ))
+    args = ["turns", "status", "exact-turn", "--json"]
+    for _ in range(2):
+        assert main(args) == 1
+        out = capsys.readouterr()
+        assert not out.out and "Gateway did not confirm the turn status" in out.err
+        assert "Traceback" not in out.err and "fixture reverse proxy response" not in out.err
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out) == expected
+    assert calls == [("GET", "/api/v1/turns/exact-turn")] * 3
