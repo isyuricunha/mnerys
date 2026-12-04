@@ -1123,6 +1123,24 @@ workflow history.
 
 #### M5.10 — Integrated capability acceptance and closeout
 
+[Local M5.5 acceptance](../tests/test_skill_native_revision_parity.py)
+exercises the native Web API with two signed-in accounts and an installed
+CLI attached to the same Gateway.
+The non-owner cannot preview or restore a private skill revision. The
+owner must use the current revision to restore it as a draft. After a
+server restart, the restored draft remains outside the model-facing skill
+index and both clients still read the same saved session settings they
+support. The CLI settings projection does not verify the archive flag;
+the authenticated Web API checks that flag separately. No skill or model
+is run by this test.
+
+Keep local acceptance separate from the remaining live gates. An
+authenticated, persisted read does not prove provider inference, tool
+execution, prompt-cache behavior, autonomous learning, or delivery on a
+real Telegram bot. Run those gates in a dedicated authorized environment,
+with actual receipts or state changes as evidence. Local successes do not
+replace required CI, security scanning, or release verification.
+
 - Validate real providers, native tools, approvals, YOLO, CWD, MCP,
   skills, agent identity, memory, onboarding, Telegram and workflows
   through the one Gateway, with safe default permissions and accurate
