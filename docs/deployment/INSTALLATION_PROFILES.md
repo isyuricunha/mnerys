@@ -294,7 +294,9 @@ explicit `snapshot --out PATH` still replaces that path after successful
 staging. `scripts/odysseus-backup list` lists regular, visible `.tar.gz`
 and `.tgz` files in the default backup directory. Unfinished writes, links
 and unrelated files are not listed. A listing is not proof of integrity:
-`scripts/odysseus-backup verify PATH` checks the archive structure. Use
+`scripts/odysseus-backup verify PATH` checks the archive structure, including
+that files and directories can form a consistent tree. It does not open
+SQLite databases. Use
 `scripts/odysseus-backup restore PATH --check` to stage that archive
 privately beside the configured data directory and
 check any SQLite databases in the staged copy. It does not replace or

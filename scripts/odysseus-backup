@@ -283,10 +283,11 @@ def cmd_verify(args):
 
 
 def _validate_restore_members(members):
-    """Reject archive entries that can escape data/ during restore."""
+    """Require a tree of regular files and directories rooted at data/."""
     if not any(m.isfile() for m in members):
         fail("refusing an archive with no application files")
     names = set()
+    regular_files = set()
     for m in members:
         rel = PurePosixPath(m.name)
         if rel.is_absolute() or ".." in rel.parts:
@@ -298,8 +299,15 @@ def _validate_restore_members(members):
         names.add(rel)
         if m.issym() or m.islnk():
             fail(f"refusing tarball with link entry: {m.name!r}")
-        if not (m.isdir() or m.isfile()):
+        if m.isfile():
+            regular_files.add(rel)
+        elif not m.isdir():
             fail(f"refusing tarball with special file entry: {m.name!r}")
+
+    # A valid archive may omit parent directory headers or list them after
+    # their children, but no regular member may also be an ancestor.
+    if any(parent in regular_files for rel in names for parent in rel.parents):
+        fail("refusing an archive with a regular file used as a directory")
 
 
 def _extract_restore_members(tar, members, root: Path, *, sync_files: bool = False) -> None:

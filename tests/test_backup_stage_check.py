@@ -1,5 +1,6 @@
 """The native backup CLI can prove staged SQLite integrity without activating it."""
 
+import io
 import json
 import os
 from pathlib import Path
@@ -51,3 +52,45 @@ def test_restore_check_validates_private_copy_and_leaves_live_data_unchanged(tmp
     assert not (live / "app.db").exists()
     assert not list(tmp_path.glob("live.before-restore-*"))
     assert not list(tmp_path.glob(".mnerys-restore-*"))
+
+
+@pytest.mark.parametrize("child_first", (False, True))
+def test_verify_rejects_regular_file_used_as_directory(tmp_path, child_first):
+    # The gzip and tar headers are sound, but no filesystem can stage
+    # these two regular members as the same tree.
+    archive = tmp_path / "fixture.tgz"
+    entries = ["data/collection", "data/collection/note.txt"]
+    with tarfile.open(archive, "w:gz") as tar:
+        for name in reversed(entries) if child_first else entries:
+            member = tarfile.TarInfo(name)
+            member.size = 1
+            tar.addfile(member, io.BytesIO(b"x"))
+    environment = {**os.environ, "ODYSSEUS_DATA_DIR": str(tmp_path / "live")}
+    for args in (("verify", str(archive)), ("restore", str(archive), "--check")):
+        result = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True,
+                                text=True, env=environment, cwd=tmp_path, timeout=15)
+        assert result.returncode != 0
+        assert "regular file used as a directory" in result.stderr
+        assert not result.stdout
+    assert not (tmp_path / "live").exists()
+    assert not list(tmp_path.glob(".mnerys-restore-*"))
+
+
+@pytest.mark.parametrize("explicit_parent", (False, True))
+def test_verify_accepts_implicit_and_out_of_order_directories(tmp_path, explicit_parent):
+    archive = tmp_path / "fixture.tgz"
+    with tarfile.open(archive, "w:gz") as tar:
+        member = tarfile.TarInfo("data/collection/notes/note.txt")
+        member.size = 1
+        tar.addfile(member, io.BytesIO(b"x"))
+        if explicit_parent:
+            directory = tarfile.TarInfo("data/collection")
+            directory.type = tarfile.DIRTYPE
+            tar.addfile(directory)
+    environment = {**os.environ, "ODYSSEUS_DATA_DIR": str(tmp_path / "live")}
+    for args in (("verify", str(archive)), ("restore", str(archive), "--check")):
+        result = subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True,
+                                text=True, env=environment, cwd=tmp_path, timeout=15)
+        assert result.returncode == 0, result.stderr
+        assert json.loads(result.stdout)["ok"] is True
+    assert not (tmp_path / "live").exists()
