@@ -393,6 +393,14 @@ watch with a separate live preview of text already released by the
 Gateway. It stops collecting preview text at 32,768 characters, keeps
 watching for the saved status, and clears the preview on completion or
 stop. Neither mode promotes partial output into the saved reply.
+
+**F8** asks the Gateway to confirm the active conversation and shows its
+Web URL without opening a browser or copying it. Sign in as the same
+owner to follow the link. **F9** opens the saved conversation history
+without touching the current transcript or draft. Use Left or Right to
+read an older or newer page, and Escape to return. Long conversations
+open on the latest saved messages rather than the first page.
+
 Opening or reloading a saved view does not start
 inference or accept a tool approval. Choose **Watch status** on the active Web page, or use
 `turns watch`, to check the same saved turn until it settles. Web also
