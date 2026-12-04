@@ -303,3 +303,31 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
             assert state.snapshot()[0][1:] == [ANSWER, CONFIRMATION]
             prompt, = state.snapshot()[2]
             assert prompt.splitlines()[-1] == QUESTION
+
+            # Revocation changes the Telegram route, not the saved conversation.
+            # The native chat bearer deliberately lacks browser owner authority.
+            link, = browser.get("/api/v1/telegram/links", params={"session_id": sid}).json()["links"]
+            assert link["active"] and link["chat_id"] == CHAT_ID
+            revoke = {
+                "session_id": sid, "linked_session_id": link["session_id"], "chat_id": CHAT_ID,
+                "incarnation_id": link["incarnation_id"], "link_id": link["link_id"],
+            }
+            with httpx.Client(base_url=endpoint, headers=headers, trust_env=False, timeout=8) as terminal:
+                denied = terminal.post(
+                    "/api/v1/telegram/link/revoke", headers={"Authorization": "Bearer " + token}, json=revoke,
+                )
+                assert denied.status_code == 403
+                assert "signed-in browser owner" in denied.json()["detail"]
+            assert browser.get("/api/v1/telegram/links", params={"session_id": sid}).json()["links"] == [link]
+            removed = browser.post("/api/v1/telegram/link/revoke", json=revoke)
+            assert removed.status_code == 200 and removed.json() == {"revoked": True}
+            assert browser.get("/api/v1/telegram/links", params={"session_id": sid}).json()["links"] == []
+
+            state.input(34, "/turnstatus", reply_to=original)
+            state.input(35, "Ordinary message from the unlinked chat")
+            _until(lambda: 36 in state.snapshot()[1], "cursor past both unlinked messages")
+            replies, _, calls = state.snapshot()
+            assert replies[1:] == [ANSWER, CONFIRMATION]
+            assert calls == [prompt]
+            assert browser.get(f"/api/v1/sessions/{sid}").json()["history"] == persisted["history"]
+            assert json.loads(cli("turns", "list", "--session", sid, "--json")) == saved
