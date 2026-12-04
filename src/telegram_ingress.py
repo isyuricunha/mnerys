@@ -340,7 +340,7 @@ def _accept_bot_update(
     command = kind == "text" and isinstance(content, str) and _has_native_command_prefix(content, message.get("entities"))
     key = (sender_id, chat_id, thread_id)
     if (
-        command and content == "/status" and private_status_binding is not None
+        command and content.rstrip() == "/status" and private_status_binding is not None
         and chat_kind == "private" and thread_id is None
     ):
         kind = "link_status"

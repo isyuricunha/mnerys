@@ -180,8 +180,9 @@ async def test_unimplemented_bot_command_is_acknowledged_without_starting_a_turn
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("archived", (False, True))
+@pytest.mark.parametrize("suffix", ("", " \n"), ids=("exact", "trailing-whitespace"))
 async def test_private_status_reports_only_current_link_without_starting_a_turn(
-    isolated_legacy_session_database, monkeypatch, archived,
+    isolated_legacy_session_database, monkeypatch, archived, suffix,
 ):
     session, _manager, engine, *_ = isolated_legacy_session_database
     factory = sessionmaker(bind=engine)
@@ -194,7 +195,7 @@ async def test_private_status_reports_only_current_link_without_starting_a_turn(
             db.get(Session, session.id).archived = True
 
     def status(update_id, **kwargs):
-        item = _message(update_id, text="/status", **kwargs)
+        item = _message(update_id, text="/status" + suffix, **kwargs)
         item["message"]["entities"] = [{"type": "bot_command", "offset": 0, "length": 7}]
         return item
 
@@ -203,7 +204,9 @@ async def test_private_status_reports_only_current_link_without_starting_a_turn(
     topic["message"]["message_thread_id"] = 42
     old = status(12)
     old["message"]["date"] = BASE_TIME
-    items = [foreign, topic, old, status(13)]
+    with_argument = status(13)
+    with_argument["message"]["text"] = "/status detail"
+    items = [foreign, topic, old, with_argument, status(14)]
     posted = []
     cursor = SqlTelegramPollCursor(factory, BOT)
 
@@ -212,9 +215,9 @@ async def test_private_status_reports_only_current_link_without_starting_a_turn(
         if path.endswith("/getUpdates"):
             return _result({"ok": True, "result": [
                 row for row in items if row["update_id"] >= payload.get("offset", 0)
-            ]})
+            ][:payload["limit"]]})
         assert path.endswith("/sendMessage") and payload["chat_id"] == ACTOR
-        assert cursor.read().offset(BASE_TIME + 1) == 14
+        assert cursor.read().offset(BASE_TIME + 1) == 15
         posted.append(payload["text"])
         # Emulate a reply with unknown acknowledgement; it must not be retried.
         return 200, b"not a Telegram acknowledgement"
@@ -234,6 +237,8 @@ async def test_private_status_reports_only_current_link_without_starting_a_turn(
         )
 
     assert await cycle() == TelegramPollCycle(4, 0, 0, paused=False)
+    assert posted == []
+    assert await cycle() == TelegramPollCycle(1, 0, 0, paused=False)
     assert await cycle() == TelegramPollCycle(0, 0, 0, paused=False)
     assert posted == ([
         "Telegram link paused: restore the conversation in Mnerys to continue."
@@ -243,6 +248,6 @@ async def test_private_status_reports_only_current_link_without_starting_a_turn(
     with factory() as db:
         assert db.get(Session, session.id).archived is archived
     services.auth_manager.users.clear()
-    items.append(status(14))
+    items.append(status(15))
     assert await cycle() == TelegramPollCycle(1, 0, 0, paused=False)
     assert len(posted) == 1
