@@ -19,6 +19,25 @@ test('preview, restore conflict and valid draft restore on desktop and mobile', 
     await desktop.keyboard.press('Escape');
     assert.equal(await desktop.locator('dialog[open]').count(), 0);
     assert.equal(await desktop.evaluate(() => document.activeElement.textContent), 'Revision history');
+    // A successful response must still match the exact historical selection.
+    await desktop.route(/\/api\/skills\/fixture\/revisions\/[a-f0-9]{64}$/, async route => {
+      const response = await route.fetch();
+      const saved = await response.json();
+      await route.fulfill({ response, json: { ...saved, id: '0'.repeat(64), markdown: 'Unrelated revision text' } });
+    });
+    await desktop.getByRole('button', { name: 'Revision history' }).click();
+    await desktop.getByText('Could not load this revision.').waitFor({ timeout: 2500 });
+    assert.equal(await preview.textContent(), '');
+    assert.equal(await desktop.getByRole('button', { name: 'Restore as draft' }).isDisabled(), true);
+    await desktop.getByRole('button', { name: 'Close', exact: true }).click();
+    await desktop.route(`${origin}/api/skills/fixture/revisions`, async route => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), current_revision: 'not-a-revision' } });
+    });
+    await desktop.getByRole('button', { name: 'Revision history' }).click();
+    await desktop.getByText('Could not load revision history.').waitFor({ timeout: 2500 });
+    assert.equal(await desktop.getByLabel('Saved revision').isDisabled(), true);
+    assert.equal(await desktop.getByRole('button', { name: 'Restore as draft' }).isDisabled(), true);
     await desktop.close();
 
     const mobile = await browser.newPage({ viewport: { width: 360, height: 640 }, isMobile: true });
@@ -46,6 +65,21 @@ test('preview, restore conflict and valid draft restore on desktop and mobile', 
     assert.deepEqual(current.procedure, ['Read <original> fixture']);
     assert.equal(current.status, 'draft');
     assert.equal(current.audit_verdict, null);
+    await mobile.getByRole('button', { name: 'Revision history' }).click();
+    await mobile.getByText('Previewing saved Markdown.').waitFor();
+    let restoreRequests = 0;
+    await mobile.route(/\/api\/skills\/fixture\/revisions\/[a-f0-9]{64}\/restore$/, async route => {
+      restoreRequests++;
+      const response = await route.fetch();
+      assert.equal(response.status(), 200);
+      await route.fulfill({ response, json: { ...await response.json(), name: 'another-skill' } });
+    });
+    await mobile.getByRole('button', { name: 'Restore as draft' }).click();
+    await mobile.getByText('Could not confirm the restore. Check history before retrying.').waitFor({ timeout: 2500 });
+    assert.equal(await mobile.getByRole('dialog').isVisible(), true);
+    assert.equal(await mobile.getByRole('button', { name: 'Restore as draft' }).isDisabled(), true);
+    assert.equal(await mobile.getByLabel('Saved revision').isDisabled(), true);
+    assert.equal(restoreRequests, 1);
     await mobile.close();
   } finally {
     await browser.close();

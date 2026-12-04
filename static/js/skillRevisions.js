@@ -1,4 +1,8 @@
 /** Owner-scoped Markdown revision preview and explicit draft restore. */
+const REVISION_ID = /^[a-f0-9]{64}$/;
+const MAX_HISTORY_ROWS = 20; // services/memory/skill_history.py
+const isRevisionId = value => typeof value === 'string' && REVISION_ID.test(value);
+
 export async function openSkillRevisions(base, name, { onRestored, returnFocus } = {}) {
   if (document.querySelector('.skill-revision-dialog')) return;
   const root = `${base}/api/skills/${encodeURIComponent(name)}/revisions`;
@@ -31,6 +35,7 @@ export async function openSkillRevisions(base, name, { onRestored, returnFocus }
   const lifecycle = new AbortController();
   let loadingPreview;
   let currentRevision;
+  const revisions = new Map();
   let selectedRevision;
   let restoring = false;
   let conflicted = false;
@@ -55,14 +60,17 @@ export async function openSkillRevisions(base, name, { onRestored, returnFocus }
     preview.textContent = '';
     if (conflicted) return;
     const revision = select.value;
-    if (!revision) return;
+    const reviewed = revisions.get(revision);
+    if (!reviewed) return;
     status.textContent = 'Loading preview…';
     try {
-      const response = await fetch(`${root}/${encodeURIComponent(revision)}`, { signal });
-      if (!response.ok) throw new Error('Preview unavailable');
-      const { markdown } = await response.json();
+      const response = await fetch(`${root}/${encodeURIComponent(revision)}`, { signal, cache: 'no-store' });
+      if (response.status !== 200) throw new Error('Preview unavailable');
+      const saved = await response.json();
       if (signal.aborted) return;
-      preview.textContent = markdown;
+      if (saved?.id !== revision || saved.version !== reviewed.version || saved.at !== reviewed.at
+          || typeof saved.markdown !== 'string') throw new Error('Preview mismatch');
+      preview.textContent = saved.markdown;
       selectedRevision = revision;
       restore.disabled = false;
       status.textContent = 'Previewing saved Markdown.';
@@ -88,7 +96,10 @@ export async function openSkillRevisions(base, name, { onRestored, returnFocus }
         status.textContent = 'This skill changed. Close and reopen history before restoring.';
         return;
       }
-      if (!res.ok) throw new Error('Restore failed');
+      if (res.status !== 200) throw new Error('Restore failed');
+      const receipt = await res.json();
+      if (receipt?.name !== name || receipt.status !== 'draft'
+          || !isRevisionId(receipt.current_revision)) throw new Error('Restore mismatch');
     } catch {
       status.textContent = 'Could not confirm the restore. Check history before retrying.';
       conflicted = true;
@@ -104,17 +115,22 @@ export async function openSkillRevisions(base, name, { onRestored, returnFocus }
 
   dialog.showModal();
   try {
-    const response = await fetch(root, { signal: lifecycle.signal });
-    if (!response.ok) throw new Error('History unavailable');
+    const response = await fetch(root, { signal: lifecycle.signal, cache: 'no-store' });
+    if (response.status !== 200) throw new Error('History unavailable');
     const data = await response.json();
     if (lifecycle.signal.aborted) return;
+    const rows = data?.revisions;
+    if (!isRevisionId(data?.current_revision) || !Array.isArray(rows) || rows.length > MAX_HISTORY_ROWS
+        || rows.some(row => !isRevisionId(row?.id) || typeof row.version !== 'string'
+          || !Number.isSafeInteger(row.at) || row.at < 0 || row.at > 8.64e12)
+        || new Set(rows.map(row => row.id)).size !== rows.length) throw new Error('History mismatch');
     currentRevision = data.current_revision;
-    const rows = data.revisions || [];
     if (!rows.length) {
       status.textContent = 'No previous revisions yet.';
       return;
     }
     for (const row of rows) {
+      revisions.set(row.id, row);
       const option = document.createElement('option');
       option.value = row.id;
       option.textContent = `${row.version} · ${new Date(row.at * 1000).toLocaleString()}`;

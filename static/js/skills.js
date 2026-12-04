@@ -7,7 +7,7 @@
 
 import uiModule from './ui.js?v=20260916largetoolscroll1';
 import * as spinnerModule from './spinner.js';
-import { openSkillRevisions } from './skillRevisions.js';
+import { openSkillRevisions } from './skillRevisions.js?v=20261204exactrevision1';
 import {
   bindMenuDismiss,
   dismissOrRemove,
