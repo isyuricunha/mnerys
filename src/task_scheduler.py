@@ -1099,6 +1099,7 @@ class TaskScheduler:
         from core.database import SessionLocal, ScheduledTask, TaskRun
 
         db = SessionLocal()
+        admitted_schedule = None
 
         def queued_run():
             row = db.query(TaskRun).filter(
@@ -1520,18 +1521,20 @@ class TaskScheduler:
                 run_obj.status = "error"
                 run_obj.error = f"{type(exec_exc).__name__}: {exec_exc}"[:2000]
                 run_obj.finished_at = _utcnow()
-                task_obj = db.get(ScheduledTask, task_id)
-                same_occurrence = task_obj is not None and (
-                    scheduled_for is None or task_obj.next_run == scheduled_for
-                )
-                if same_occurrence and (task_obj.trigger_type or "schedule") == "schedule":
-                    task_obj.last_run = _utcnow()
-                    task_obj.next_run = compute_next_run(
-                        task_obj.schedule, task_obj.scheduled_time,
-                        task_obj.scheduled_day, task_obj.scheduled_date,
-                        after=_utcnow(), cron_expression=task_obj.cron_expression,
-                        tz_name=_resolve_task_timezone(db, task_obj),
-                    )
+                task_obj = owned_schedule().one_or_none() if admitted_schedule is not None else None
+                if task_obj is not None and (admitted_schedule["trigger_type"] or "schedule") == "schedule":
+                    # An execution error belongs to this receipt, not to a
+                    # replacement schedule. Compare again at the write, including
+                    # pauses and deadline-only edits to a manual run's task.
+                    exact_schedule(owned_schedule()).update({
+                        ScheduledTask.last_run: run_obj.finished_at,
+                        ScheduledTask.next_run: compute_next_run(
+                            admitted_schedule["schedule"], admitted_schedule["scheduled_time"],
+                            admitted_schedule["scheduled_day"], admitted_schedule["scheduled_date"],
+                            after=run_obj.finished_at, cron_expression=admitted_schedule["cron_expression"],
+                            tz_name=_resolve_task_timezone(db, task_obj),
+                        ),
+                    }, synchronize_session=False)
                 notify = task_obj is not None and (task_obj.task_type or "llm") in {"llm", "research"}
                 notify_owner = task_obj.owner if notify else None
                 db.commit()

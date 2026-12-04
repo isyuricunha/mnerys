@@ -352,3 +352,52 @@ async def test_scheduled_dispatch_rechecks_definition_after_claim_commit(store, 
         assert run.status == "skipped" and "changed" in run.result.lower()
         assert task.model == "replacement-fixture-model"
         assert task.status == "paused" and task.next_run is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["unchanged", "pause", "replacement"])
+async def test_failed_manual_run_only_advances_the_admitted_schedule(store, monkeypatch, change):
+    from datetime import datetime, timedelta
+
+    now = datetime(2090, 12, 3, 12)
+    old_deadline = now - timedelta(minutes=1)
+    new_deadline = now + timedelta(hours=7)
+    with store.begin() as db:
+        task = db.get(database.ScheduledTask, "selected")
+        task.trigger_type = "schedule"
+        task.schedule = "daily"
+        task.scheduled_time = "11:59"
+        task.next_run = old_deadline
+
+    async def quiet(_reason):
+        pass
+
+    async def fail_after_concurrent_edit(_task, *, run_id):
+        if change != "unchanged":
+            with store.begin() as db:
+                task = db.get(database.ScheduledTask, "selected")
+                if change == "pause":
+                    task.status = "paused"
+                    task.next_run = None
+                else:
+                    task.next_run = new_deadline
+        raise RuntimeError("Synthetic execution failure")
+
+    monkeypatch.setattr("src.task_scheduler._utcnow", lambda: now)
+    monkeypatch.setattr("src.interactive_gate.wait_for_interactive_quiet", quiet)
+    scheduler = TaskScheduler(None)
+    monkeypatch.setattr(scheduler, "_execute_action", fail_after_concurrent_edit)
+    await scheduler._execute_task("selected")
+
+    with store() as db:
+        row = db.query(database.TaskRun).one()
+        assert row.status == "error"
+        assert row.finished_at == now
+        assert row.error == "RuntimeError: Synthetic execution failure"
+        task = db.get(database.ScheduledTask, "selected")
+        assert task.status == ("paused" if change == "pause" else "active")
+        assert task.next_run == {
+            "unchanged": now + timedelta(hours=23, minutes=59),
+            "pause": None,
+            "replacement": new_deadline,
+        }[change]
