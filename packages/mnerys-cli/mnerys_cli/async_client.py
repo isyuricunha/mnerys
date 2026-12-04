@@ -45,11 +45,13 @@ class AsyncGatewayClient:
 
     async def _request(
         self, method: str, path: str, *, json_body=None, params=None,
+        timeout: float | None = None,
     ) -> httpx.Response:
         try:
             response = await self._client.request(
                 method, self.endpoint + path, headers=self._headers(),
                 json=json_body, params=params,
+                timeout=self._timeout if timeout is None else timeout,
             )
         except httpx.TransportError as exc:
             raise MnerysCliError(f"Could not reach {self.endpoint}: {exc}") from exc
@@ -80,6 +82,27 @@ class AsyncGatewayClient:
             body["idempotency_key"] = idempotency_key
         response = await self._request("POST", "/api/v1/turns", json_body=body)
         return response.json()
+
+    async def session_turns(self, session_id: str, *, limit: int) -> dict:
+        response = await self._request(
+            "GET", "/api/v1/sessions/" + quote(session_id, safe="") + "/turns",
+            params={"limit": limit}, timeout=5,
+        )
+        return GatewayClient._require_session_turns(response, session_id, limit)
+
+    async def saved_turn_view(self, turn_id: str, *, after_text: int | None = None) -> dict:
+        response = await self._request(
+            "GET", "/api/v1/turns/" + quote(turn_id, safe="") + "/saved-view",
+            params={"after_text": after_text} if after_text is not None else None,
+            timeout=5,
+        )
+        return GatewayClient._require_saved_turn_view(response, turn_id, after_text)
+
+    async def notification_history(self, *, limit: int) -> dict:
+        response = await self._request(
+            "GET", "/api/v1/workflows/notifications", params={"limit": limit}, timeout=5,
+        )
+        return GatewayClient._require_workflow_view(response, "notifications", limit)
 
     async def turn_snapshot(self, turn_id: str) -> dict:
         response = await self._request("GET", f"/api/v1/turns/{turn_id}")

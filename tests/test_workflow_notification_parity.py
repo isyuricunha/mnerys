@@ -1,4 +1,4 @@
-"""The installed CLI and signed-in Web agree on the same saved notification receipts."""
+"""The installed terminal clients and signed-in Web agree on saved receipt metadata."""
 from datetime import datetime
 import json
 import os
@@ -14,6 +14,7 @@ from core.database import NotificationLog
 from tests.helpers.accounts import new_fixture_password
 from tests.test_mcp_native_live import _native_app
 from tests.test_mnerys_cli_live_gateway import REPO, live_env
+from tests.test_mnerys_tui_packaged_live import install_tui_wheel
 
 
 _BROWSER_CASE = r"""
@@ -55,8 +56,58 @@ try {
 """
 
 
+_TUI_CASE = """
+import asyncio
+import json
+import os
+from pathlib import Path
+import sys
+
+import mnerys_cli
+from mnerys_cli.async_client import AsyncGatewayClient
+from mnerys_cli.tui.app import MnerysTui
+from mnerys_cli.tui.chat import ChatInput, ChatScreen
+
+assert Path(mnerys_cli.__file__).is_relative_to(Path(sys.prefix))
+
+
+async def wait_until(predicate, phase):
+    try:
+        async with asyncio.timeout(6):
+            while not predicate():
+                await asyncio.sleep(0.02)
+    except TimeoutError:
+        raise AssertionError("Packaged TUI did not reach " + phase) from None
+
+
+async def main():
+    endpoint = os.environ["MNERYS_RECEIPT_ENDPOINT"]
+    expected = json.loads(os.environ["MNERYS_RECEIPT_ROWS"])
+    async with AsyncGatewayClient(endpoint, sys.stdin.readline().strip()) as client:
+        app = MnerysTui(client, endpoint)
+        async with app.run_test(size=(84, 24)) as pilot:
+            await wait_until(lambda: isinstance(app.screen, ChatScreen)
+                             and app.screen.query_one(ChatInput).has_focus, "chat")
+            original = app.screen
+            assert original.session_id == os.environ["MNERYS_RECEIPT_SESSION"]
+            await pilot.press("f7")
+            await wait_until(lambda: len(app.screen.query("#receipt-list Label")) == len(expected),
+                             "saved workflow receipts")
+            actual = [str(label.render()) for label in app.screen.query("#receipt-list Label")]
+            assert actual == [
+                " · ".join((row["name"], row["status"], row["timestamp"])) for row in expected
+            ]
+            await pilot.press("escape")
+            await wait_until(lambda: app.screen is original and original.query_one(ChatInput).has_focus,
+                             "composer restored")
+
+
+asyncio.run(main())
+"""
+
+
 @pytest.mark.parametrize("browser_view", [False, True], ids=["native-http", "chromium"])
-def test_native_web_and_installed_cli_share_stable_history(live_env, tmp_path, browser_view):
+def test_native_web_and_installed_terminal_share_stable_history(live_env, tmp_path, browser_view):
     node = shutil.which("node")
     if browser_view and (node is None or not (REPO / "node_modules/playwright").is_dir()):
         pytest.skip("Chromium harness is not installed")
@@ -101,6 +152,31 @@ def test_native_web_and_installed_cli_share_stable_history(live_env, tmp_path, b
                 assert other.post("/api/auth/login", json=bob).status_code == 200
                 other_log = other.get("/api/tasks/notification-logs").json()["notifications"]
                 assert [item["id"] for item in other_log] == ["receipt-foreign"]
+            model = web.post("/api/model-endpoints", data={
+                "name": "Inert receipt fixture", "base_url": "http://127.0.0.1:9/v1",
+                "endpoint_kind": "local", "skip_probe": "true", "container_local": "true",
+                "shared": "false", "pinned_models": '["receipt-fixture-model"]',
+            })
+            assert model.status_code == 200
+            created = web.post("/api/v1/sessions", json={
+                "name": "Read-only receipt fixture", "endpoint_id": model.json()["id"],
+                "model": "receipt-fixture-model",
+            })
+            assert created.status_code == 201
+            session_url = f"/api/v1/sessions/{created.json()['session_id']}"
+            before = web.get(session_url).json()
+            python = install_tui_wheel(live_env, tmp_path)
+            env = {**os.environ, "MNERYS_RECEIPT_ENDPOINT": endpoint,
+                   "MNERYS_RECEIPT_SESSION": created.json()["session_id"],
+                   "MNERYS_RECEIPT_ROWS": json.dumps(expected)}
+            env.pop("PYTHONPATH", None)
+            result = subprocess.run(
+                [str(python), "-I", "-c", _TUI_CASE], cwd=tmp_path,
+                input=token.json()["token"] + "\n", capture_output=True, text=True,
+                timeout=30, env=env,
+            )
+            assert token.json()["token"] not in result.stdout + result.stderr
+            assert result.returncode == 0, result.stdout + result.stderr
             if browser_view:
                 result = subprocess.run(
                     [node, "--input-type=module", "--eval", _BROWSER_CASE], cwd=REPO,
@@ -111,6 +187,7 @@ def test_native_web_and_installed_cli_share_stable_history(live_env, tmp_path, b
                     },
                 )
                 assert result.returncode == 0, result.stdout + result.stderr
+            assert web.get(session_url).json() == before
             assert json.loads(cli("workflows", "notifications", "--json")) == summary
             with factory() as db:
                 assert db.query(NotificationLog).count() == 3

@@ -18,6 +18,8 @@ from mnerys_cli.errors import MnerysCliError
 from mnerys_cli.tui.events import TurnTracker
 from mnerys_cli.tui.pump import TurnPump
 from mnerys_cli.tui.search import SearchScreen, SearchSelection
+from mnerys_cli.tui.notifications import NotificationHistoryScreen
+from mnerys_cli.tui.saved_turns import SavedTurnsScreen
 from mnerys_cli.tui.widgets import (
     AssistantMessage,
     SystemNotice,
@@ -64,6 +66,8 @@ class ChatScreen(Screen[None]):
         Binding("ctrl+r", "refresh_reasoning", "Refresh reasoning", priority=True, show=False),
         Binding("ctrl+f", "open_search", "Search saved messages", priority=True, show=False),
         Binding("ctrl+s", "open_sessions", "Sessions", priority=True, show=False),
+        Binding("f6", "open_saved_turns", "Saved turns", priority=True, show=False),
+        Binding("f7", "open_notification_history", "Notification history", priority=True, show=False),
         Binding("a", "approve", "Approve", priority=True, show=False),
         Binding("d", "deny", "Deny", priority=True, show=False),
     ]
@@ -271,6 +275,18 @@ class ChatScreen(Screen[None]):
         for entry in detail.get("history", []):
             await self._mount_history_entry(entry)
         self.conversation.scroll_end(animate=False, force=True)
+
+    def action_open_saved_turns(self) -> None:
+        self.app.push_screen(
+            SavedTurnsScreen(self.client, self.session_id),
+            callback=lambda _: self._focus_composer(),
+        )
+
+    def action_open_notification_history(self) -> None:
+        self.app.push_screen(
+            NotificationHistoryScreen(self.client),
+            callback=lambda _: self._focus_composer(),
+        )
 
     def action_open_search(self) -> None:
         if not self._search_preview:

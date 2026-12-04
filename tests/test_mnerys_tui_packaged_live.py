@@ -27,9 +27,9 @@ import mnerys_cli
 assert Path(mnerys_cli.__file__).is_relative_to(Path(sys.prefix))
 
 
-async def wait_until(predicate, phase):
+async def wait_until(predicate, phase, seconds=6):
     try:
-        async with asyncio.timeout(6):
+        async with asyncio.timeout(seconds):
             while not predicate():
                 await asyncio.sleep(0.02)
     except TimeoutError:
@@ -59,6 +59,59 @@ async def main():
                 assert saved.status_code == 200 and saved.json()["effort"] == "low"
             await pilot.press("ctrl+r")
             await wait_until(lambda: selector.value == "low" and not selector.disabled, "reasoning changed in Web")
+            await pilot.press("f6")
+            await wait_until(lambda: one_search_result(app.screen), "saved turn for the current conversation")
+            await pilot.press("enter")
+            await wait_until(
+                lambda: any(
+                    os.environ["MNERYS_EXPECTED_REPLY"] in str(widget.render())
+                    for widget in app.screen.query("#saved-turn-text")
+                ),
+                "exact saved assistant reply from the Gateway",
+            )
+            assert os.environ["MNERYS_EXPECTED_TURN"] in str(app.screen.query_one("#saved-turn-notice").render())
+            await pilot.press("escape")
+            await wait_until(lambda: app.screen is original and focused_chat(original), "composer after saved turn")
+            async with httpx.AsyncClient(base_url=os.environ["MNERYS_ENDPOINT"], trust_env=False,
+                                         cookies={"odysseus_session": "owner-cookie"}) as web:
+                created = await web.post("/api/v1/turns", json={
+                    "session_id": "image-session", "message": "watch-visible-preview",
+                })
+                assert created.status_code == 201
+                watched = created.json()["turn_id"]
+                await pilot.press("f6")
+                await wait_until(
+                    lambda: any(len(view) == 2 for view in app.screen.query(ListView)),
+                    "two saved turns for the current conversation",
+                )
+                await pilot.press("p")
+                await wait_until(
+                    lambda: any(
+                        f"{watched} · running · watching" in str(widget.render())
+                        for widget in app.screen.query("#saved-turn-notice")
+                    ),
+                    "watch follows the exact running Web turn",
+                )
+                await wait_until(
+                    lambda: any(
+                        "First <i>preview</i>" in str(widget.render())
+                        for widget in app.screen.query("#saved-turn-preview")
+                    ),
+                    "released preview remains literal and separate from the saved reply",
+                )
+                assert "First <i>preview</i>" not in str(app.screen.query_one("#saved-turn-text").render())
+                assert "private tool-shaped metadata" not in str(app.screen.query_one("#saved-turn-preview").render())
+                await wait_until(
+                    lambda: "Canonical final <em>literal</em>." in str(app.screen.query_one("#saved-turn-text").render()),
+                    "watch displays the confirmed saved reply", seconds=12,
+                )
+                assert not app.screen.query_one("#saved-turn-preview").display
+                same_turn = (await web.get(f"/api/v1/turns/{watched}/saved-view")).json()
+                assert same_turn == {
+                    "turn_id": watched, "status": "completed", "text": "Canonical final <em>literal</em>.",
+                }
+                await pilot.press("escape")
+                await wait_until(lambda: app.screen is original and focused_chat(original), "composer after watch")
             await pilot.press("ctrl+f", "tab", "space", "shift+tab", "s", "a", "v", "e", "d", "enter")
             await wait_until(lambda: one_search_result(app.screen), "single archived search result")
             await pilot.press("down", "enter")
@@ -77,6 +130,22 @@ asyncio.run(main())
 """
 
 
+def install_tui_wheel(live_env, tmp_path):
+    wheel = next((live_env["root"] / "dist").glob("*.whl"))
+    uv = shutil.which("uv")
+    assert uv is not None  # the live_env fixture has already required it
+    venv = tmp_path / "tui-venv"
+    subprocess.run([sys.executable, "-m", "venv", str(venv)], cwd=tmp_path, check=True, timeout=60)
+    bin_dir = venv / ("Scripts" if os.name == "nt" else "bin")
+    python = bin_dir / ("python.exe" if os.name == "nt" else "python")
+    install = subprocess.run(
+        [uv, "pip", "install", "--python", str(python), str(wheel) + "[tui]"],
+        cwd=tmp_path, text=True, capture_output=True, timeout=120,
+    )
+    assert install.returncode == 0, install.stdout + install.stderr
+    return python
+
+
 def test_installed_tui_extra_reopens_the_same_archived_cli_and_web_history(live_env, tmp_path):
     # Archive only the isolated TCP fixture. Both CLI and HTTP read the same
     # saved message before the TUI opens it without a send or restore action.
@@ -91,21 +160,23 @@ def test_installed_tui_extra_reopens_the_same_archived_cli_and_web_history(live_
         before = web.get("/api/v1/sessions/session-1").json()
     assert [item["message_id"] for item in terminal["results"]] == ["saved-message"]
 
-    wheel = next((live_env["root"] / "dist").glob("*.whl"))
-    uv = shutil.which("uv")
-    assert uv is not None  # the live_env fixture has already required it
-    venv = tmp_path / "tui-venv"
-    subprocess.run([sys.executable, "-m", "venv", str(venv)], cwd=tmp_path, check=True, timeout=60)
-    bin_dir = venv / ("Scripts" if os.name == "nt" else "bin")
-    python = bin_dir / ("python.exe" if os.name == "nt" else "python")
-    install = subprocess.run(
-        [uv, "pip", "install", "--python", str(python), str(wheel) + "[tui]"],
-        cwd=tmp_path, text=True, capture_output=True, timeout=120,
-    )
-    assert install.returncode == 0, install.stdout + install.stderr
+    # A signed-in Web client creates a turn in the same conversation the TUI
+    # will open. Read the exact final from both API entry points before review.
+    with httpx.Client(base_url=live_env["endpoint"], trust_env=False, timeout=5,
+                      cookies={"odysseus_session": "owner-cookie"}) as web:
+        created = web.post("/api/v1/turns", json={"session_id": "image-session", "message": "read this later"})
+        assert created.status_code == 201
+        turn_id = created.json()["turn_id"]
+        saved_turn = json.loads(_cli(live_env, "turns", "watch", turn_id, "--wait", "8", "--json").stdout)
+        assert saved_turn["status"] == "completed" and saved_turn["text"] == "Olá, CLI!"
+        assert saved_turn.pop("timed_out") is False
+        assert web.get(f"/api/v1/turns/{turn_id}/saved-view").json() == saved_turn
+
+    python = install_tui_wheel(live_env, tmp_path)
     env = {
         **os.environ, **_profile_env(tmp_path), "MNERYS_ENDPOINT": live_env["endpoint"],
         "MNERYS_TOKEN": "test-token",
+        "MNERYS_EXPECTED_REPLY": saved_turn["text"], "MNERYS_EXPECTED_TURN": turn_id,
     }
     env.pop("PYTHONPATH", None)
     result = subprocess.run([str(python), "-I", "-c", _PACKAGED_PILOT],

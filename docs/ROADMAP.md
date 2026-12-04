@@ -1167,6 +1167,29 @@ to make the two clients look the same.
 | Turn recovery | Web and the noninteractive CLI can find recent turn IDs for the exact current conversation. The CLI can also check or replay a turn without another model call. Cancellation that cannot be confirmed by the matching worker is refused. A CLI turn link opens the same saved status and completed response in a signed-in Web view without rerunning it; installed CLI and browser checks cover this read-only path. Web and CLI can explicitly watch the same saved status with bounded read-only requests; stopping the watcher does not cancel the turn. For Gateway turns they can also display the same bounded preview of already-recorded assistant text, ordered by cursor, with the saved final response kept separate. The opt-in Web HTTP strict text profile shares the same run ID and records confirmed assistant text for CLI lookup. The installed CLI followed an actual Web request over loopback through a simulated provider and read the same final after native restart and SQLite archive restore. Neither client showed buffered provider text before the completion gate released it. With the existing Web Core recovery switch enabled, a completed ordinary Web composer turn can also reference its confirmed assistant message. The Web and CLI read that exact, still-visible conversation row. Edits show up on the next read; hiding or deleting the message removes the text from the turn view. The composer offers a saved-turn link only when the authenticated server advertises an exact durable turn. That page includes the CLI watch command. The journal does not copy the text or expose live provider frames. This does not enable recovery by default or migrate unsupported rich Web turns. |
 | General workflows and resume | Web and the installed CLI share a read-only view of exact persisted run summaries. The signed-in Tasks history links to that same private view and the exact CLI command without starting a run. The installed CLI shows both history timestamps in text mode. Saved notification history uses the same owner-scoped ordering and receipt timestamps in the existing Web log and CLI; the CLI never receives message bodies. Neither history consumes pending Web notices. Existing Web scheduler controls and CLI summaries are not the same lifecycle. The one-time reminder is the proven writable subset. |
 
+The keyboard TUI can list the exact conversation's recent saved turns
+and open a selected turn through the same read-only Gateway projection
+as Web and CLI. A packaged TUI witness reads a reply created by the
+signed-in Web fixture on the same loopback Gateway and matches the
+installed CLI's ID and saved text. An explicit, bounded TUI watch also
+follows that projection to a saved final reply. Stopping, closing,
+timing out, or selecting a different turn does not cancel inference or
+apply an approval. The keyboard TUI also offers an opt-in, bounded
+preview using the same Gateway text cursor as Web and CLI. A packaged
+TUI witness confirms that already released text remains literal and
+separate from the final reply; tool metadata is excluded and the view
+clears when the final reply is available. This does not authorize
+streaming unreleased provider output.
+
+The installed keyboard TUI also opens the latest 20 workflow notification
+receipts with F7. Signed-in Chromium, the installed CLI and the installed
+TUI agree on receipt order, status and timestamps for one owner on the
+same local native Gateway. The terminal lists metadata only, excludes
+other accounts, and refuses oversized or unreadable responses. Opening
+and closing the panel does not change the conversation or consume a
+notice. This verifies receipt history, not scheduler management or
+Telegram delivery.
+
 The installed CLI can filter saved workflows by the same Active or Paused
 schedule state as the Web Tasks chips. The Gateway filters before the result
 limit, and the CLI rejects an unconfirmed filter rather than treating an old

@@ -118,6 +118,8 @@ class HelpScreen(ModalScreen[None]):
                 ("r", "re-check the Gateway connection"),
                 ("ctrl+s", "open the session list"),
                 ("ctrl+f", "search saved messages"),
+                ("F6", "read saved turns for this conversation"),
+                ("F7", "read recent workflow notification receipts"),
                 ("ctrl+r", "refresh the saved account reasoning preference"),
                 ("enter", "send the composed message"),
                 ("alt+enter", "insert a newline in the composer"),

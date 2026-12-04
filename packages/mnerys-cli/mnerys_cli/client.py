@@ -184,6 +184,10 @@ class GatewayClient:
             "GET", "/api/v1/sessions/" + quote(session_id, safe="") + "/turns",
             params={"limit": limit},
         )
+        return self._require_session_turns(response, session_id, limit)
+
+    @staticmethod
+    def _require_session_turns(response: httpx.Response, session_id: str, limit: int) -> dict:
         try:
             data = response.json()
             if response.status_code != 200 or not isinstance(data, dict) or data.get("session_id") != session_id:
@@ -216,6 +220,12 @@ class GatewayClient:
             "GET", "/api/v1/turns/" + quote(turn_id, safe="") + "/saved-view", timeout=timeout,
             params={"after_text": after_text} if after_text is not None else None,
         )
+        return self._require_saved_turn_view(response, turn_id, after_text)
+
+    @staticmethod
+    def _require_saved_turn_view(
+        response: httpx.Response, turn_id: str, after_text: int | None = None,
+    ) -> dict:
         try:
             view = response.json()
             states = {"running", "completed", "failed", "cancelled", "interrupted",
@@ -638,6 +648,13 @@ class GatewayClient:
                 raise ValueError("Invalid workflow schedule filter")
             params["status"] = status_filter
         response = self._request("GET", path, params=params)
+        return self._require_workflow_view(response, key, limit, workflow_id, status_filter)
+
+    @staticmethod
+    def _require_workflow_view(
+        response: httpx.Response, key: str, limit: int, workflow_id: str | None = None,
+        status_filter: str | None = None,
+    ) -> dict:
         try:
             payload = response.json()
             rows = payload.get(key) if isinstance(payload, dict) else None
@@ -649,6 +666,15 @@ class GatewayClient:
             ):
                 raise ValueError
             if type(payload.get("has_more")) is not bool:
+                raise ValueError
+            if key == "notifications" and (
+                len(rows) > limit or any(
+                    not isinstance(row.get("id"), str) or not row["id"]
+                    or any(row.get(name) is not None and not isinstance(row[name], str)
+                           for name in ("workflow_id", "name", "status", "timestamp"))
+                    for row in rows
+                )
+            ):
                 raise ValueError
             if key == "runs" and "workflow_id" in payload and payload["workflow_id"] != workflow_id:
                 raise ValueError

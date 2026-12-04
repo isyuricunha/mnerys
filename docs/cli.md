@@ -382,7 +382,18 @@ available, the saved completed reply as plain text. The URL does not grant
 access. **Recent turns in this conversation** opens the same read-only
 index in the browser. If you no longer have the link, `turns list --session ID` lists
 recent IDs and status for that exact current conversation, without model
-calls or message text. Opening or reloading a saved view does not start
+calls or message text. In the interactive TUI, press **F6** in the
+conversation to list its latest 20 saved turns. Use the arrow keys and
+Enter to read the exact saved status and completed reply, Tab to scroll,
+and Escape to return. Press **W** to watch the selected turn's saved
+status for up to two minutes. Press W again or close the panel to stop
+watching without cancelling the turn. Enter on another row stops the
+previous watch and reads that row once. **P** starts the same bounded
+watch with a separate live preview of text already released by the
+Gateway. It stops collecting preview text at 32,768 characters, keeps
+watching for the saved status, and clears the preview on completion or
+stop. Neither mode promotes partial output into the saved reply.
+Opening or reloading a saved view does not start
 inference or accept a tool approval. Choose **Watch status** on the active Web page, or use
 `turns watch`, to check the same saved turn until it settles. Web also
 shows a bounded live preview of already-recorded assistant text from
@@ -424,7 +435,11 @@ stop is available to a signed-in Web owner only; the paired CLI's workflow
 history grant does not authorize cancellation. The notification command
 returns the same ordered receipt
 summaries as the authorized Web log, but omits notification bodies. These
-reads do not consume pending Web notices or retry an action.
+reads do not consume pending Web notices or retry an action. In the TUI,
+press **F7** from a conversation to see the latest 20 workflow notification
+receipts (workflow, status, and saved timestamp). Use the arrow keys to
+scroll and Escape to return. The panel is account-wide and read-only; it
+does not show notification bodies or mark Web notices as read.
 
 These commands show recent status and receipt metadata from the same
 scheduler used by Web. They do not execute a workflow, consume
