@@ -35,6 +35,19 @@ class ModelRoute:
     host: str = ""
 
 
+async def _read_model_picker(client, session_id: str) -> tuple[list[ModelRoute], dict]:
+    models = await client.models()
+    settings = await client.session_settings(session_id)
+    routes: dict[tuple[str, str], ModelRoute] = {}
+    for item in models if isinstance(models, list) else ():
+        if not isinstance(item, dict):
+            continue
+        model, endpoint, host = item.get("id"), item.get("endpoint_id"), item.get("host")
+        if isinstance(model, str) and model and isinstance(endpoint, str) and endpoint:
+            routes.setdefault((model, endpoint), ModelRoute(model, endpoint, host if isinstance(host, str) else ""))
+    return list(routes.values()), settings
+
+
 @dataclass(frozen=True)
 class SessionSelection:
     session_id: str
@@ -232,18 +245,10 @@ class SessionsScreen(ModalScreen[SessionSelection | None]):
             await self._notify("Open the highlighted conversation before changing its model.")
             return
         try:
-            models = await self.client.models()
-            settings = await self.client.session_settings(session_id)
-        except MnerysCliError as exc:
-            await self._notify(str(exc))
+            routes, settings = await _read_model_picker(self.client, session_id)
+        except MnerysCliError:
+            await self._notify("Could not confirm the current routes. Press C to check again.")
             return
-        routes = {}
-        for item in models if isinstance(models, list) else ():
-            if not isinstance(item, dict):
-                continue
-            model, endpoint, host = item.get("id"), item.get("endpoint_id"), item.get("host")
-            if isinstance(model, str) and model and isinstance(endpoint, str) and endpoint:
-                routes.setdefault((model, endpoint), ModelRoute(model, endpoint, host if isinstance(host, str) else ""))
         if not routes:
             await self._notify("The Gateway exposes no registered model routes to select.")
             return
@@ -253,7 +258,7 @@ class SessionsScreen(ModalScreen[SessionSelection | None]):
             return
         if self.app.screen is self:
             self.app.push_screen(ModelScreen(
-                self.client, session_id, list(routes.values()), revision=revision,
+                self.client, session_id, routes, revision=revision,
                 current=(settings.get("model"), settings.get("endpoint_id")),
                 on_chosen=self._apply_model,
             ))
@@ -270,7 +275,10 @@ class SessionsScreen(ModalScreen[SessionSelection | None]):
 class ModelScreen(ModalScreen[str]):
     """Pick one model; the server validates and persists the preference."""
 
-    BINDINGS = [Binding("escape", "close", "Close")]
+    BINDINGS = [
+        Binding("escape", "close", "Close"),
+        Binding("r", "refresh_routes", "Refresh routes"),
+    ]
 
     def __init__(
         self, client, session_id: str, routes: list[ModelRoute], *,
@@ -294,12 +302,15 @@ class ModelScreen(ModalScreen[str]):
             self.notice = Label("", classes="help-line", markup=True)
             yield self.notice
             yield Label(
-                "[class='help-line']enter pick · escape close (server-validated)[/]",
+                "[class='help-line']enter pick · r refresh routes · escape close[/]",
                 classes="help-line", markup=True,
             )
 
     async def on_mount(self) -> None:
+        await self._populate_routes()
         self.list_view.focus()
+
+    async def _populate_routes(self) -> None:
         for index, route in enumerate(self.routes):
             marker = "▸" if (route.model, route.endpoint_id) == self.current else " "
             label = " · ".join(part for part in (route.host, route.endpoint_id) if part)
@@ -310,6 +321,37 @@ class ModelScreen(ModalScreen[str]):
 
     async def action_close(self) -> None:
         self.dismiss(None)
+
+    async def action_refresh_routes(self) -> None:
+        if self.app.screen is not self:
+            return
+        # A failed read must leave nothing actionable from the old review.
+        self._attempted = True
+        self.list_view.disabled = True
+        self.routes = []
+        await self.list_view.clear()
+        try:
+            routes, settings = await _read_model_picker(self.client, self.session_id)
+            revision = settings.get("revision")
+            if (
+                not routes or type(revision) is not int or revision < 0
+                or settings.get("archived") is True
+            ):
+                raise MnerysCliError("Gateway did not confirm selectable routes")
+        except MnerysCliError:
+            self.notice.update(
+                "[class='error']Could not confirm the current routes. R to check again or Escape to close.[/]",
+            )
+            return
+        if self.app.screen is not self:
+            return
+        self.routes, self.revision = routes, revision
+        self.current = settings.get("model"), settings.get("endpoint_id")
+        await self._populate_routes()
+        self.notice.update("Routes refreshed. Select a route to make a change.")
+        self._attempted = False
+        self.list_view.disabled = False
+        self.list_view.focus()
 
     async def on_list_view_selected(self, event: ListView.Selected) -> None:
         selected = event.item
@@ -334,7 +376,7 @@ class ModelScreen(ModalScreen[str]):
                 raise MnerysCliError("Gateway did not confirm the selected route")
         except MnerysCliError:
             self.notice.update(
-                "[class='error']Change not confirmed. Close and reopen to review the current route.[/]",
+                "[class='error']Change not confirmed. Press R to review the current routes without retrying the change.[/]",
             )
             return
         if self.app.screen is self:

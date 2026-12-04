@@ -13,7 +13,7 @@ from textual.app import App
 from textual.widgets import Input, Static
 
 from mnerys_cli.async_client import AsyncGatewayClient
-from mnerys_cli.tui.chat import ChatScreen
+from mnerys_cli.tui.chat import ChatInput, ChatScreen
 
 
 def _ok(body, status=200):
@@ -23,7 +23,7 @@ def _ok(body, status=200):
 
 
 def _session_gateway() -> tuple[AsyncGatewayClient, dict]:
-    state: dict = {"created": [], "patched": [], "details": [], "limits": []}
+    state: dict = {"created": [], "patched": [], "details": [], "limits": [], "settings": []}
 
     def handler(request):
         path = request.url.path
@@ -38,21 +38,29 @@ def _session_gateway() -> tuple[AsyncGatewayClient, dict]:
             state["created"].append(body.get("name"))
             return _ok({"id": "s3", "session_id": "s3", "name": body["name"], "model": "vendor/new"}, 201)
         if path == "/api/v1/models":
+            if state.get("catalog_unavailable"):
+                return _ok({"detail": "private route error"}, 503)
             return _ok({"models": [
                 {"id": "m1", "host": "a", "endpoint_id": "route-a"},
                 {"id": "vendor/big", "host": "b", "endpoint_id": "route-b"},
                 {"id": "vendor/new", "host": "same-host", "endpoint_id": "route-c"},
-                {"id": "vendor/new", "host": "same-host", "endpoint_id": "route-d"},
+                *([] if state.get("route_disappeared") else [
+                    {"id": "vendor/new", "host": "same-host", "endpoint_id": "route-d"},
+                ]),
                 {"id": "missing-endpoint"},
             ]})
         if path.startswith("/api/v1/sessions/s") and method == "PATCH":
             body = json.loads(request.content)
             state["patched"].append((path.rsplit("/", 1)[-1], body))
             session_id = path.rsplit("/", 1)[-1]
+            if body["expected_revision"] != state.get("revision", 4):
+                return _ok({"detail": "settings changed"}, 409)
             return _ok({"id": session_id, "name": "n", "model": body["model"],
                         "endpoint_id": body["endpoint_id"], "revision": body["expected_revision"] + 1})
         if path == "/api/v1/sessions/s1/settings" and method == "GET":
-            return _ok({"id": "s1", "model": "m1", "endpoint_id": "route-a", "revision": 4})
+            state["settings"].append(path)
+            return _ok({"id": "s1", "model": "m1", "endpoint_id": "route-a",
+                        "revision": state.get("revision", 4)})
         if path.startswith("/api/v1/sessions/s") and path.endswith("/limits") and method == "GET":
             session_id = path.split("/")[-2]
             state["limits"].append(session_id)
@@ -268,6 +276,50 @@ async def test_model_change_is_server_validated_and_updates_the_header():
         assert state["patched"][-1] == ("s1", {
             "model": "vendor/new", "endpoint_id": "route-d", "expected_revision": 4,
         })
+
+async def test_failed_model_selection_requires_refresh_then_explicit_new_choice():
+    client, state = _session_gateway()
+    app = _Harness(client)
+    async with app.run_test(size=(110, 36)) as pilot:
+        await _settle(pilot, "model m1")
+        draft = app.screen.query_one(ChatInput)
+        draft.text = "keep this draft"
+        await pilot.press("ctrl+s", "c")
+        await _settle(pilot, "route-d")
+        picker = app.screen
+        picker.list_view.index = 3
+        state.update(revision=5, route_disappeared=True)
+        await pilot.press("enter")
+        await _settle(pilot, "Change not confirmed")
+        assert picker.list_view.disabled
+        assert len(state["patched"]) == 1
+        await pilot.press("enter")
+        assert len(state["patched"]) == 1
+
+        state["catalog_unavailable"] = True
+        await pilot.press("r")
+        rendered = await _settle(pilot, "Could not confirm the current routes")
+        assert "private route error" not in rendered
+        assert picker.list_view.disabled and not picker.list_view.children
+        assert len(state["patched"]) == 1
+
+        state["catalog_unavailable"] = False
+        await pilot.press("r")
+        await _settle(pilot, "Routes refreshed")
+        assert picker.list_view.has_focus and not picker.list_view.disabled
+        assert len(picker.list_view.children) == 3
+        assert len(state["patched"]) == 1
+        assert state["settings"] == ["/api/v1/sessions/s1/settings"] * 2
+        await pilot.press("down", "down", "down", "enter")
+        await _settle(pilot, "model vendor/new")
+        assert state["patched"][-1] == ("s1", {
+            "model": "vendor/new", "endpoint_id": "route-c", "expected_revision": 5,
+        })
+        assert len(state["patched"]) == 2
+        await pilot.press("escape")
+        await pilot.pause()
+        assert draft.text == "keep this draft" and draft.has_focus
+
 
 async def test_late_limits_for_same_model_on_old_route_are_discarded():
     import asyncio
