@@ -127,6 +127,7 @@ class HelpScreen(ModalScreen[None]):
                 ("F6", "read saved turns for this conversation"),
                 ("F7", "read recent workflow notification receipts"),
                 ("F8", "show the Web URL and export command for the active conversation"),
+                ("F10", "read advertised tool names"),
                 ("ctrl+r", "refresh the saved account reasoning preference"),
                 ("enter", "send the composed message"),
                 ("alt+enter", "insert a newline in the composer"),

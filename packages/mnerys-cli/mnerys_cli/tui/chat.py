@@ -22,6 +22,7 @@ from mnerys_cli.tui.search import SearchScreen, SearchSelection
 from mnerys_cli.tui.notifications import NotificationHistoryScreen
 from mnerys_cli.tui.onboarding import OnboardingStatusScreen
 from mnerys_cli.tui.saved_turns import SavedTurnsScreen
+from mnerys_cli.tui.tool_inventory import ToolInventoryScreen
 from mnerys_cli.tui.workflows import WorkflowListScreen
 from mnerys_cli.tui.working_directory import WorkingDirectoryScreen
 from mnerys_cli.tui.widgets import (
@@ -246,6 +247,7 @@ class ChatScreen(Screen[None]):
         Binding("f6", "open_saved_turns", "Saved turns", priority=True, show=False),
         Binding("f7", "open_notification_history", "Notification history", priority=True, show=False),
         Binding("f9", "open_saved_history", "Saved history", priority=True),
+        Binding("f10", "open_tool_inventory", "Advertised tools", priority=True, show=False),
         Binding("a", "approve", "Approve", priority=True, show=False),
         Binding("d", "deny", "Deny", priority=True, show=False),
     ]
@@ -544,6 +546,9 @@ class ChatScreen(Screen[None]):
             NotificationHistoryScreen(self.client),
             callback=lambda _: self._focus_composer(),
         )
+
+    def action_open_tool_inventory(self) -> None:
+        self.app.push_screen(ToolInventoryScreen(self.client))
 
     def action_open_search(self) -> None:
         if not self._search_preview:
