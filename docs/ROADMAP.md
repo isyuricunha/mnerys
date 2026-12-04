@@ -968,8 +968,11 @@ Signed-in Web and authenticated CLI can reopen an exact saved turn. In an
 active private Telegram link, replying to the sender's original recent
 message with `/turnstatus` reads only its saved state; it does not expose
 internal IDs, watch activity, or repeat work. Legacy Telegram messages
-without an origin ID cannot be looked up by this command. A completed turn
-does not prove Telegram received the reply. Scheduled notification history
+without an origin ID cannot be looked up by this command. A completed turn alone
+does not prove Telegram received the reply. For that exact linked turn,
+the command distinguishes a Bot API acknowledgment for all saved reply
+parts from an unconfirmed delivery. An acknowledgment does not prove
+a person received or read the reply. Scheduled notification history
 is owner-scoped in Web/CLI/TUI; Telegram push delivery is not implemented. Conversation pairing is
 not permission to export account-wide notifications or private turn links.
 See [scheduled notification behavior and limits](architecture/TELEGRAM_CLIENT.md#scheduled-notifications).
@@ -1109,6 +1112,9 @@ workflow history. The bounded periodic recovery sweep handles expired
 running receipts before abandoned queued ones. It uses database-clock
 lease expiry to order each class and does not dispatch jobs. An isolated
 backlog test verifies this ordering in SQLite and PostgreSQL 17.
+If an inert manual run finishes after a concurrent pause or change to its
+schedule, recovery of that terminal receipt does not overwrite the new
+schedule. The existing behavior when the schedule is unchanged remains.
 
 - Deliver shared workflow definitions, scheduled/conditional jobs,
   long-running resumable tasks, notifications, MCP-powered integrations
@@ -1133,8 +1139,10 @@ The non-owner cannot preview or restore a private skill revision. The
 owner must use the current revision to restore it as a draft. After a
 server restart, the restored draft remains outside the model-facing skill
 index and both clients still read the same saved session settings they
-support. The CLI settings projection does not verify the archive flag;
-the authenticated Web API checks that flag separately. No skill or model
+support. The installed CLI also reports an authoritative archive flag when the
+Gateway supplies it. A native Web archive and restore verifies that
+both clients read the same flag and revision; legacy absence remains
+unknown. No skill or model
 is run by this test.
 
 Keep local acceptance separate from the remaining live gates. An
@@ -1266,6 +1274,10 @@ migration. After migration the native app read the same answer, and the
 old app read it again from a separate verified pre-upgrade restore.
 This tested local source builds and stopped writers, not a deployed
 container rollback or a live database upgrade.
+Docker Compose v5.7.0 rendered the base, AMD and NVIDIA configurations
+with default and explicit settings. The standalone GPU configurations
+matched the corresponding overlays. Config rendering did not require a
+daemon and does not verify startup, drivers or hardware.
 
 - Maintain the distinct [installation profiles](deployment/INSTALLATION_PROFILES.md) for the **lightweight remote CLI/TUI client**, **native full server**, and **optional Docker Compose**. Validate each profile on a clean machine before closing M7.
 - Maintain a persistent private preview over Tailscale with a stable endpoint, real checks, controlled restarts and verified rollback. **Strict zero downtime is not a requirement.**
