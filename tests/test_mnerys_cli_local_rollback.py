@@ -21,12 +21,12 @@ def test_cli_source_wheel_upgrade_and_rollback_preserve_the_saved_profile(live_e
     if confirmed_tag.returncode != 0:
         pytest.skip(f"Local Git tag {tag} is required for the release-source rollback test")
 
-    def run(args, *, cwd=tmp_path, environment=None, secret=None, timeout=90):
+    def run(args, *, cwd=tmp_path, environment=None, secret=None, timeout=90, expected_code=0):
         completed = subprocess.run(
             args, cwd=cwd, input=secret, text=True, env=environment, capture_output=True, timeout=timeout,
         )
-        assert completed.returncode == 0, completed.stderr
         assert "test-token" not in completed.stdout + completed.stderr
+        assert completed.returncode == expected_code, completed.stderr
         return completed.stdout
 
     source = tmp_path / "tagged"
@@ -50,12 +50,18 @@ def test_cli_source_wheel_upgrade_and_rollback_preserve_the_saved_profile(live_e
 
     def install(wheel):
         run([uv, "pip", "install", "--python", python, str(wheel)])
+        run([
+            python, "-I", "-c",
+            "import sys, mnerys_cli; from pathlib import Path; "
+            "assert Path(mnerys_cli.__file__).is_relative_to(Path(sys.prefix))",
+        ], environment=environment)
 
-    def cli(*args, secret=None):
-        return run([entry, *args], environment=environment, secret=secret, timeout=15)
+    def cli(*args, secret=None, expected_code=0):
+        return run([entry, *args], environment=environment, secret=secret, timeout=15,
+                   expected_code=expected_code)
 
-    def verified_models():
-        assert any(row["id"] == "m1" for row in json.loads(cli("models", "list", "--profile", "work", "--json")))
+    def verified_models(profile="work"):
+        assert any(row["id"] == "m1" for row in json.loads(cli("models", "list", "--profile", profile, "--json")))
 
     install(old_wheel)
     assert cli("--version").strip() == "mnerys 0.19.0"
@@ -70,7 +76,18 @@ def test_cli_source_wheel_upgrade_and_rollback_preserve_the_saved_profile(live_e
     assert page["session"]["id"] == "session-1"
     assert page["history"][0]["content"] == "Saved conversation text."
 
+    # A profile first saved by a newer binary uses its managed credential
+    # format. Keeping an older profile through upgrade does not imply that
+    # the older reader can use credentials written after upgrade.
+    cli("connect", "--profile", "new-client", "--endpoint", live_env["endpoint"],
+        "--token-stdin", "--verify", secret="test-token\n")
+    verified_models("new-client")
+
     install(old_wheel)
     assert cli("--version").strip() == "mnerys 0.19.0"
     verified_models()
+    cli("models", "list", "--profile", "new-client", "--json", expected_code=4)
+    cli("connect", "--profile", "new-client", "--endpoint", live_env["endpoint"],
+        "--token-stdin", secret="test-token\n")
+    verified_models("new-client")
     assert "Olá, CLI!" in cli("chat", "Rollback acceptance fixture", "--session", "session-1", "--profile", "work")

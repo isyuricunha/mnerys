@@ -29,13 +29,19 @@ uv tool install https://github.com/isyuricunha/mnerys/releases/download/vX.Y.Z/m
 ```
 
 Upgrade by installing the newer wheel. For a client-only rollback, reinstall
-the previous trusted wheel without removing the local configuration directory.
-The CLI installer does not migrate server data. A local Linux/Python 3.11 drill
-built the v0.19.0 tag and a development wheel from source, upgraded and rolled
-back one installation, and verified that the old client continued the exact
-conversation created after upgrade. The saved profile and its token stayed
-unchanged. The drill used a loopback Gateway fixture, not published binaries,
-a production server, or a real model.
+the previous trusted wheel and keep the local configuration directory. The CLI
+installer does not migrate server data. Do not assume an older CLI can read
+credentials for profiles created or updated by a newer version.
+
+A local Linux/Python 3.11 drill built the v0.19.0 tag and a development wheel
+from source, then upgraded and rolled back one installation. The unchanged
+pre-upgrade profile remained authenticated, and the old client continued the
+same saved conversation. A separate profile first saved by the newer client
+could not authenticate after rollback to v0.19.0. Reconnecting that profile
+through the old client's normal `mnerys connect` flow with a valid token from
+the trusted Gateway restored access. This does not migrate credentials between
+formats. The drill used a loopback Gateway fixture, not published binaries, a
+production server, or a real model.
 
 Uninstall:
 
