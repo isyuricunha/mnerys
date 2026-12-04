@@ -262,6 +262,7 @@ class ChatScreen(Screen[None]):
         self._search_preview = search_preview
         self._initial_history = initial_history
         self._history_offset = 0
+        self._refreshing_history = False
         self._session_archived = False
         self.session_model: str | None = None
         self.session_endpoint_id: str | None = None
@@ -429,9 +430,10 @@ class ChatScreen(Screen[None]):
         self.model_limits = limits
         self._update_header()
 
-    async def reload_history(self, detail: dict | None = None) -> None:
-        """Load the persisted conversation from the Gateway (never local)."""
-        await self.conversation.remove_children()
+    async def reload_history(self, detail: dict | None = None, *, refresh_current: bool = False) -> None:
+        """Load saved history without replacing a current chat on an uncertain read."""
+        if not refresh_current:
+            await self.conversation.remove_children()
         try:
             if detail is None:
                 detail = await self.client.session_detail(self.session_id)
@@ -447,6 +449,7 @@ class ChatScreen(Screen[None]):
             )
             return
         page = _history_page(detail, self.session_id)
+        latest_unconfirmed = False
         if page and detail["has_more_after"]:
             offset = max(0, page[2] - _HISTORY_PAGE_SIZE)
             try:
@@ -459,23 +462,58 @@ class ChatScreen(Screen[None]):
             if receipt and receipt[:2] == (offset, _HISTORY_PAGE_SIZE) and not latest["has_more_after"]:
                 detail, page, meta = latest, receipt, latest["session"]
             else:
+                latest_unconfirmed = True
+        if refresh_current:
+            # The search detail read may finish after a new turn starts or a
+            # different screen opens. Do not disturb that interaction.
+            if self.app.screen is not self:
+                return
+            if self._history_refresh_blocked():
+                await self.conversation.mount(SystemNotice(
+                    "A turn is still settling. Press F9 to read saved history.", tone="pending",
+                ))
+                return
+            if not page or latest_unconfirmed or meta.get("archived") is not False:
                 await self.conversation.mount(SystemNotice(
                     "Latest saved history could not be confirmed. Press F9 to browse.", tone="pending",
                 ))
-        self._history_offset = ((page[2] - 1) // _HISTORY_PAGE_SIZE) * _HISTORY_PAGE_SIZE if page and page[0] else 0
-        if page and page[0]:
-            await self.conversation.mount(SystemNotice("Showing recent history. Press F9 for older pages."))
-        if type(meta.get("archived")) is bool:
-            self._session_archived = meta["archived"]
-            self.query_one(ChatInput).disabled = self._session_archived or self._search_preview
-        self.session_model = meta.get("model") or self.session_model
-        self.session_endpoint_id = meta.get("endpoint_id") or None
-        revision = meta.get("revision")
-        self.session_revision = revision if type(revision) is int and revision >= 0 else None
-        await self._refresh_model_limits()
-        for entry in detail.get("history", []):
-            await self._mount_history_entry(entry)
-        self.conversation.scroll_end(animate=False, force=True)
+                self.conversation.scroll_end(animate=False, force=True)
+                return
+            self._refreshing_history = True
+            self.query_one(ChatInput).disabled = True
+        try:
+            if refresh_current:
+                await self.conversation.remove_children()
+            if latest_unconfirmed:
+                await self.conversation.mount(SystemNotice(
+                    "Latest saved history could not be confirmed. Press F9 to browse.", tone="pending",
+                ))
+            self._history_offset = ((page[2] - 1) // _HISTORY_PAGE_SIZE) * _HISTORY_PAGE_SIZE if page and page[0] else 0
+            if page and page[0]:
+                await self.conversation.mount(SystemNotice("Showing recent history. Press F9 for older pages."))
+            if not refresh_current:
+                if type(meta.get("archived")) is bool:
+                    self._session_archived = meta["archived"]
+                    self.query_one(ChatInput).disabled = self._session_archived or self._search_preview
+                self.session_model = meta.get("model") or self.session_model
+                self.session_endpoint_id = meta.get("endpoint_id") or None
+                revision = meta.get("revision")
+                self.session_revision = revision if type(revision) is int and revision >= 0 else None
+                await self._refresh_model_limits()
+            for entry in detail.get("history", []):
+                await self._mount_history_entry(entry)
+            self.conversation.scroll_end(animate=False, force=True)
+        finally:
+            if refresh_current:
+                self._refreshing_history = False
+                if self.is_mounted:
+                    self.query_one(ChatInput).disabled = self._session_archived or self._search_preview
+
+    def _history_refresh_blocked(self) -> bool:
+        # Even a cancelling pump or an approval waiting after its stream
+        # ended still owns widgets in the current transcript.
+        return (self._refreshing_history or self._sending or self.active_pump is not None
+                or self.pending_approval_id is not None)
 
     def action_open_saved_history(self) -> None:
         self.app.push_screen(
@@ -545,7 +583,9 @@ class ChatScreen(Screen[None]):
             await self.app.push_screen(preview, callback=lambda _: self._focus_composer())
             return
         if selected.session_id == self.session_id and not self._session_archived:
-            await self._focus_composer()
+            await self.reload_history(opened, refresh_current=True)
+            if self.app.screen is self:
+                await self._focus_composer()
             return
         await self._replace_chat(selected.session_id, meta, initial_history=opened)
 
@@ -628,7 +668,7 @@ class ChatScreen(Screen[None]):
         await self._replace_chat(session_id, meta, initial_history=opened)
 
     def _conversation_busy(self) -> bool:
-        return self._sending or self._tracker_is_live()
+        return self._refreshing_history or self._sending or self._tracker_is_live()
 
     async def _replace_chat(self, selected: str, meta: dict, *, initial_history: dict | None = None) -> None:
         if self.app.screen is not self:
@@ -669,7 +709,7 @@ class ChatScreen(Screen[None]):
         the turn, so a second Enter during the create-then-mount window can
         never start a duplicate turn.
         """
-        if self._search_preview:
+        if self._search_preview or self._refreshing_history:
             return
         if self._session_archived:
             await self.conversation.mount(SystemNotice(

@@ -122,19 +122,64 @@ async def test_search_does_not_replace_a_new_scope_with_a_late_response(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_active_search_preserves_the_current_conversation_draft(tmp_path, monkeypatch):
+@pytest.mark.parametrize("state", ["idle", "pending-approval", "cancelling", "unconfirmed-page"])
+async def test_active_search_refreshes_only_confirmed_history_when_idle(tmp_path, monkeypatch, state):
+    from types import SimpleNamespace
+
+    from core import database
+
     gateway = build_v1_app(monkeypatch, tmp_path, seed_session_id="web-1")
     transport = httpx.ASGITransport(app=gateway)
     async with AsyncGatewayClient("http://gateway.test", "tok", transport=transport) as client:
         app = _Harness(client, "web-1")
         async with app.run_test(size=(84, 26)) as pilot:
             original = app.screen
-            await pilot.press("d", "r", "a", "f", "t", "ctrl+f", "h", "e", "l", "l", "o", "enter")
-            await _screen_contains(pilot, "hello from the web")
+            await _screen_contains(pilot, "web reply")
+
+            async def unexpected_model_limits(*args, **kwargs):
+                pytest.fail("Passive history refresh must not probe model limits")
+
+            monkeypatch.setattr(client, "model_limits", unexpected_model_limits)
+            await pilot.press("d", "r", "a", "f", "t", "left", "left")
+            composer = original.query_one(ChatInput)
+            original_cursor = composer.cursor_location
+            with database.SessionLocal() as db:
+                db.add(database.ChatMessage(
+                    id="web-late", session_id="web-1", role="user",
+                    content="newly saved elsewhere", timestamp=database.utcnow_naive(),
+                ))
+                db.commit()
+            await pilot.press("ctrl+f", "n", "e", "w", "l", "y", "enter")
+            await _screen_contains(pilot, "newly saved elsewhere")
+            if state == "pending-approval":
+                original.pending_approval_id = "fixture-pending"
+            elif state == "cancelling":
+                original.active_pump = SimpleNamespace(_cancel_requested=True)
+            elif state == "unconfirmed-page":
+                real_detail = client.session_detail
+
+                async def unconfirmed_detail(*args, **kwargs):
+                    detail = await real_detail(*args, **kwargs)
+                    return {**detail, "total": -1}
+
+                monkeypatch.setattr(client, "session_detail", unconfirmed_detail)
             await pilot.press("down", "enter")
             assert app.screen is original
-            composer = app.screen.query_one(ChatInput)
+            if state == "idle":
+                await _screen_contains(pilot, "newly saved elsewhere")
+            else:
+                await _screen_contains(pilot, (
+                    "Latest saved history could not be confirmed" if state == "unconfirmed-page"
+                    else "A turn is still settling"
+                ))
+                await _screen_contains(pilot, "web reply")
+                from mnerys_cli.tui.widgets import UserMessage
+                assert not any("newly saved elsewhere" in str(row.render())
+                               for row in original.query(UserMessage))
             assert composer.has_focus and composer.text == "draft"
+            assert composer.cursor_location == original_cursor
+    with database.SessionLocal() as db:
+        assert db.query(database.GatewayTurn).count() == 0
 
 
 @pytest.mark.asyncio

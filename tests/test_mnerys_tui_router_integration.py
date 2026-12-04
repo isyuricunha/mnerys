@@ -97,7 +97,7 @@ async def test_tui_model_picker_preserves_exact_route_and_refuses_an_old_selecti
         return screen
 
     async with app.run_test(size=(110, 36)) as pilot:
-        await _settle(pilot, "model m1 · route one · context 65,536 (provider)")
+        await _settle(pilot, "model m1 · route one · connection: unnamed · context 65,536 (provider)")
         await pilot.press("ctrl+s")
         await _settle(pilot, "enter open")
         await _settle(pilot, "Other conversation")
@@ -153,5 +153,5 @@ async def test_tui_model_picker_preserves_exact_route_and_refuses_an_old_selecti
         assert app.screen is not reopened
         saved = await fixture_client.session_settings("web-1")
         assert (saved["model"], saved["endpoint_id"], saved["revision"]) == ("m1", "two", 2)
-        await _settle(pilot, "model m1 · route two · context 131,072 (provider)")
+        await _settle(pilot, "model m1 · route two · connection: unnamed · context 131,072 (provider)")
         assert (await fixture_client.session_settings(other_id)) == other_before
