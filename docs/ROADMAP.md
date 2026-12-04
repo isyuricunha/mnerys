@@ -1105,7 +1105,10 @@ pending and terminal history with the installed CLI using an inert action.
 Workers without an exact live control record reject remote requests. Stop
 the old scheduler before upgrading from a version that does not record
 ownership. Skipped runs remain visible in the
-workflow history.
+workflow history. The bounded periodic recovery sweep handles expired
+running receipts before abandoned queued ones. It uses database-clock
+lease expiry to order each class and does not dispatch jobs. An isolated
+backlog test verifies this ordering in SQLite and PostgreSQL 17.
 
 - Deliver shared workflow definitions, scheduled/conditional jobs,
   long-running resumable tasks, notifications, MCP-powered integrations
@@ -1220,7 +1223,11 @@ Telegram delivery.
 The installed CLI can filter saved workflows by the same Active or Paused
 schedule state as the Web Tasks chips. The Gateway filters before the result
 limit, and the CLI rejects an unconfirmed filter rather than treating an old
-server's full list as a confirmed match.
+server's full list as a confirmed match. The installed keyboard TUI
+opens the same owner-scoped filter with F4, then A for Active or P for
+Paused. It shows up to 20 summaries and R refreshes the current filter.
+The local Gateway exercise confirms that this view reads but does not
+start, pause, or retry workflows.
 
 The Web Activity stop control names the exact run it is stopping. It
 confirms an aborted receipt only after the owning worker finishes
