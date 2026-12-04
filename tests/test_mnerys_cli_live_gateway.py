@@ -145,6 +145,18 @@ def test_live_discovery_commands(live_env):
     assert agents.returncode == 0
 
 
+def test_installed_cli_lists_same_model_on_separate_registered_routes(live_env):
+    import json
+
+    all_models = _cli(live_env, "models", "list", "--json")
+    assert all_models.returncode == 0, all_models.stderr
+    assert [item["endpoint_id"] for item in json.loads(all_models.stdout)
+            if item["id"] == "fixture-vision"] == ["native", "proxy"]
+    proxy = _cli(live_env, "models", "list", "--endpoint-id", "proxy", "--json")
+    assert proxy.returncode == 0, proxy.stderr
+    assert json.loads(proxy.stdout) == [{"id": "fixture-vision", "endpoint_id": "proxy"}]
+
+
 def test_live_image_catalog_filter_does_not_promote_a_model_alias(live_env):
     import json
 

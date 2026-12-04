@@ -313,7 +313,13 @@ Use `sessions settings SESSION_ID --json` to check the exact conversation's
 older Gateway may omit the flag; an omitted flag does not mean the
 conversation is active.
 
-`mnerys models list` shows each model's registered endpoint ID.
+`mnerys models list` shows each model's registered endpoint ID when the
+Gateway reports one. The same model on separate endpoints remains separate;
+use `--endpoint-id` to select a route in the inventory. An ambiguous or
+invalid catalog is reported as a failure, not as an empty inventory.
+JSON output contains only model IDs, registered endpoint IDs, hosts and
+the cached image capability flag when supplied. Listing does not run
+provider inference or verify credentials.
 Use `mnerys models health --json` to inspect recent provider observations
 from your account's admitted Gateway turns. This is the same private
 observation source shown in **Settings → AI Defaults → Provider activity**

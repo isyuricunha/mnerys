@@ -680,6 +680,39 @@ def test_cli_replay_preserves_last_cursor_and_rejects_an_incomplete_page(monkeyp
     assert dict(calls[0].url.params) == {"after_seq": "3", "limit": "9"}
 
 
+def test_model_catalog_preserves_distinct_routes_without_echoing_unknown_fields():
+    rows = [
+        {"id": "vendor/shared", "endpoint_id": "route-a", "host": "example.test",
+         "image_input_cached": True, "extra": {"private": "should not leave the gateway"}},
+        {"id": "vendor/shared", "endpoint_id": "route-b", "image_input_cached": "true"},
+        {"id": "legacy"},
+    ]
+    with GatewayClient("https://gateway.test", "fixture", transport=_transport(
+        lambda _: _ok_json({"models": rows}),
+    )) as client:
+        assert client.models() == [
+            {"id": "vendor/shared", "endpoint_id": "route-a", "host": "example.test", "image_input_cached": True},
+            {"id": "vendor/shared", "endpoint_id": "route-b"},
+            {"id": "legacy"},
+        ]
+
+
+@pytest.mark.parametrize("rows", [
+    [{"id": "same", "endpoint_id": "route"}, {"id": "same", "endpoint_id": "route"}],
+    [{"id": "legacy"}, {"id": "legacy"}],
+    [{"id": "name\n"}],
+    [{"id": "model", "endpoint_id": {}}],
+    [{"id": "model", "endpoint_id": " "}],
+    [{"id": "model", "host": {"private": "not a host"}}],
+])
+def test_model_catalog_refuses_ambiguous_or_malformed_route_metadata(rows):
+    with GatewayClient("https://gateway.test", "fixture", transport=_transport(
+        lambda _: _ok_json({"models": rows}),
+    )) as client:
+        with pytest.raises(MnerysCliError, match="valid model catalog"):
+            client.models()
+
+
 def test_models_filter_uses_registered_endpoint_id_not_model_alias(monkeypatch, capsys, tmp_path):
     from mnerys_cli.cli import main
 

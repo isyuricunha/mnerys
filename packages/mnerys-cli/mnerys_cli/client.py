@@ -1010,7 +1010,35 @@ class GatewayClient:
         return models
 
     def models(self) -> list[dict]:
-        return self._require_model_catalog(self._request("GET", "/api/v1/models"))
+        rows = self._require_model_catalog(self._request("GET", "/api/v1/models"))
+        # Project only the public v1 inventory, never arbitrary model metadata
+        # from the remote response (particularly for machine-readable output).
+        seen: set[tuple[str, str | None]] = set()
+        result: list[dict] = []
+        for row in rows:
+            model_id, endpoint, host = row["id"], row.get("endpoint_id"), row.get("host")
+            if (
+                not model_id.isprintable() or model_id != model_id.strip()
+                or ("endpoint_id" in row and (
+                    not isinstance(endpoint, str) or not endpoint.isprintable()
+                    or endpoint != endpoint.strip()
+                ))
+                or ("host" in row and (
+                    not isinstance(host, str) or (host and (
+                        not host.isprintable() or any(c.isspace() or c in "/@?#\\" for c in host)
+                    ))
+                ))
+            ):
+                raise MnerysCliError("Gateway did not confirm a valid model catalog")
+            route = (model_id, endpoint)
+            if route in seen:
+                raise MnerysCliError("Gateway did not confirm a valid model catalog: duplicate route")
+            seen.add(route)
+            model = {key: row[key] for key in ("id", "host", "endpoint_id") if key in row}
+            if type(row.get("image_input_cached")) is bool:
+                model["image_input_cached"] = row["image_input_cached"]
+            result.append(model)
+        return result
 
     @staticmethod
     def _require_advertised_inventory(response: httpx.Response, category: str) -> list:
