@@ -65,12 +65,12 @@ Screen {
     color: $eclipse-text;
 }
 
-HelpScreen {
+HelpScreen, ConversationLinkScreen {
     align: center middle;
     background: rgba(23, 25, 28, 0.92);
 }
 
-#help-panel {
+#help-panel, #conversation-link-panel {
     width: 72;
     height: auto;
     max-height: 90%;
@@ -120,6 +120,7 @@ class HelpScreen(ModalScreen[None]):
                 ("ctrl+f", "search saved messages"),
                 ("F6", "read saved turns for this conversation"),
                 ("F7", "read recent workflow notification receipts"),
+                ("F8", "show the Web URL for the active conversation"),
                 ("ctrl+r", "refresh the saved account reasoning preference"),
                 ("enter", "send the composed message"),
                 ("alt+enter", "insert a newline in the composer"),
@@ -143,6 +144,25 @@ class HelpScreen(ModalScreen[None]):
         self.app.pop_screen()
 
 
+class ConversationLinkScreen(ModalScreen[None]):
+    """Display a verified link as plain text; never launch or copy it."""
+
+    BINDINGS = [Binding("escape", "close", "Close", show=False)]
+
+    def __init__(self, url: str) -> None:
+        super().__init__()
+        self.url = url
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="conversation-link-panel"):
+            yield Static("Conversation Web URL", markup=False)
+            yield Static(self.url, id="conversation-web-url", markup=False)
+            yield Static("Escape to close", markup=False)
+
+    def action_close(self) -> None:
+        self.dismiss()
+
+
 class MnerysTui(App[None]):
     """The first-party Mnerys terminal experience."""
 
@@ -154,6 +174,7 @@ class MnerysTui(App[None]):
         Binding("question_mark", "help", "Help"),
         Binding("f1", "help", "Help"),  # works while composing
         Binding("r", "refresh", "Refresh"),
+        Binding("f8", "show_conversation_link", "Conversation Web URL", show=False),
     ]
 
     def __init__(self, client, endpoint: str, *, profile: str | None = None):
@@ -251,6 +272,32 @@ class MnerysTui(App[None]):
             return distribution_version()
         except Exception:
             return "unavailable"
+
+    def action_show_conversation_link(self) -> None:
+        from mnerys_cli.tui.chat import ChatScreen
+
+        screen = self.screen
+        if isinstance(screen, ChatScreen):
+            self.run_worker(
+                self._show_conversation_link(screen, screen.session_id),
+                exclusive=True, group="conversation-link",
+            )
+
+    async def _show_conversation_link(self, screen, session_id: str) -> None:
+        from mnerys_cli.errors import MnerysCliError
+        from mnerys_cli.tui.conversation_link import confirmed_conversation_url
+
+        try:
+            url = await confirmed_conversation_url(screen.client, session_id)
+        except MnerysCliError:
+            # Gateway/network exceptions can carry private server details.
+            if self.screen is screen and screen.session_id == session_id:
+                self.notify("Could not confirm the conversation Web URL.", severity="error")
+            return
+        # A session switch replaces ChatScreen. Confirm both identity and
+        # presence on top after the await, also excluding modal overlays.
+        if self.screen is screen and screen.session_id == session_id:
+            self.push_screen(ConversationLinkScreen(url))
 
     async def action_quit(self) -> None:
         """Quit after asking the Gateway to cancel any active turn."""
