@@ -40,7 +40,7 @@ socket.socket.connect = _guard_connect(socket.socket.connect)
 socket.socket.connect_ex = _guard_connect(socket.socket.connect_ex)
 socket.getaddrinfo = _resolve
 
-from src import telegram_bot_api  # noqa: E402
+from src import model_metadata, telegram_bot_api  # noqa: E402
 
 
 def _local_bot_api(path, body, *, timeout):
@@ -55,17 +55,27 @@ def _local_bot_api(path, body, *, timeout):
 
 def _local_file_download(path, limit):
     expected_prefix = "/file/bot"
-    if not path.startswith(expected_prefix) or not path.endswith("/documents/input.txt"):
+    allowed_paths = ("/documents/input.txt", "/photos/selected.jpg")
+    fixture_path = next((item for item in allowed_paths if path.endswith(item)), None)
+    if not path.startswith(expected_prefix) or fixture_path is None:
         raise ValueError("Unexpected fixture file route")
     connection = HTTPConnection("127.0.0.1", _FIXTURE_PORT, timeout=3)
     try:
-        connection.request("GET", "/fixture-file/documents/input.txt")
+        connection.request("GET", "/fixture-file" + fixture_path)
         response = connection.getresponse()
         return response.status, response.read(limit + 1)
     finally:
         connection.close()
 
 
+def _fixture_cached_image_input(model, url):
+    # The loopback provider is not an official catalog entry. Simulate only
+    # its cached image-input capability; route admission and upload checks
+    # still use the native Gateway implementations.
+    return model == "native-vision-fixture" and url == f"http://127.0.0.1:{_FIXTURE_PORT}/v1/chat/completions"
+
+
+model_metadata.cached_image_to_text = _fixture_cached_image_input
 telegram_bot_api._send_https = _local_bot_api
 telegram_bot_api._download_https = _local_file_download
 

@@ -1,5 +1,7 @@
 """One native signed-in account and SQLite turn across four real clients."""
+import base64
 from contextlib import contextmanager
+from io import BytesIO
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -12,6 +14,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from PIL import Image
 
 from tests.helpers.accounts import new_fixture_password
 from tests.test_mnerys_cli_live_gateway import REPO, _free_port, _profile_env, live_env  # noqa: F401
@@ -22,6 +25,9 @@ BOT_ID, CHAT_ID = 712534, 891523
 QUESTION = "A synthetic question from Telegram"
 TEXT_BODY = "Café da manhã: synthetic document fixture."
 FILE_KEY = "fixture_document"
+PHOTO_KEY = "fixture_photo"
+PHOTO_PATH = "photos/selected.jpg"
+VISION_MODEL = "native-vision-fixture"
 UNSUPPORTED_CAPTION = "This unsupported file must not start a turn"
 HINT_PREFIX = "Mnerys could not use that document."
 ANSWER = "The native Gateway saved this fixture answer."
@@ -52,7 +58,7 @@ class _Transcript:
         self.downloads = []
         self.model_messages = []
 
-    def input(self, update_id, text, *, reply_to=None, native_command=False, document=None):
+    def input(self, update_id, text, *, reply_to=None, native_command=False, document=None, photo=False):
         message = {
             "message_id": update_id, "date": int(time.time()), "text": text,
             "from": {"id": CHAT_ID, "is_bot": False},
@@ -66,6 +72,15 @@ class _Transcript:
                 "file_id": file_id, "file_unique_id": file_id + "_stable",
                 "file_name": filename, "mime_type": mime, "file_size": len(TEXT_BODY.encode()),
             }
+        if photo:
+            del message["text"]
+            message["caption"] = text
+            message["photo"] = [
+                {"file_id": "discarded_thumbnail", "file_unique_id": "fixture_thumb_stable",
+                 "width": 6, "height": 8},
+                {"file_id": PHOTO_KEY, "file_unique_id": PHOTO_KEY + "_stable",
+                 "width": 12, "height": 16},
+            ]
         if reply_to is not None:
             message["reply_to_message"] = reply_to
         if reply_to is not None or native_command:
@@ -84,6 +99,9 @@ class _Transcript:
 def _loopback_services(*, hold_model=False):
     state = _Transcript()
     release_model = Event()
+    from tests.test_gateway_cli_image_uploads import picture
+
+    photo_bytes = picture("JPEG", metadata=True)
 
     class Service(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -99,6 +117,11 @@ def _loopback_services(*, hold_model=False):
             self.wfile.write(body)
 
         def do_GET(self):
+            if self.path == "/fixture-file/" + PHOTO_PATH:
+                with state.lock:
+                    state.downloads.append(self.path)
+                self._response(photo_bytes, content_type="image/jpeg")
+                return
             if self.path == "/fixture-file/documents/input.txt":
                 with state.lock:
                     state.downloads.append(self.path)
@@ -107,13 +130,15 @@ def _loopback_services(*, hold_model=False):
             if self.path not in {"/", "/v1", "/models", "/v1/models"}:
                 self.send_error(404)
                 return
-            self._response({"object": "list", "data": [{"id": "native-text-fixture"}]})
+            self._response({"object": "list", "data": [{"id": "native-text-fixture"}, {"id": VISION_MODEL}]})
 
         def do_POST(self):
             data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if self.path == "/v1/chat/completions":
                 with state.lock:
                     state.prompts.append(data["messages"][-1]["content"])
+                    if data.get("model") not in {"native-text-fixture", VISION_MODEL}:
+                        state.errors.append("unexpected model")
                     state.model_messages.append(data["messages"])
                 if hold_model:
                     release_model.wait(timeout=30)
@@ -143,6 +168,10 @@ def _loopback_services(*, hold_model=False):
                     state.file_lookups.append(data["file_id"])
                     result = {"file_id": FILE_KEY, "file_unique_id": FILE_KEY + "_stable",
                               "file_size": len(TEXT_BODY.encode()), "file_path": "documents/input.txt"}
+                elif method == "getFile" and data == {"file_id": PHOTO_KEY}:
+                    state.file_lookups.append(data["file_id"])
+                    result = {"file_id": PHOTO_KEY, "file_unique_id": PHOTO_KEY + "_stable",
+                              "file_path": PHOTO_PATH}
                 elif method == "getUpdates":
                     offset = data.get("offset", 0)
                     state.offsets.append(offset)
@@ -212,10 +241,12 @@ asyncio.run(main())
 """
 
 
-@pytest.mark.parametrize("scenario", ("text", "document", "cancelled"))
+@pytest.mark.parametrize("scenario", ("text", "document", "cancelled", "photo"))
 def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env, tmp_path, scenario):
     with_document = scenario == "document"
     cancel = scenario == "cancelled"
+    with_photo = scenario == "photo"
+    model = VISION_MODEL if with_photo else "native-text-fixture"
     wheel_python = None if cancel else install_tui_wheel(live_env, tmp_path)
     data = tmp_path / "native-data"
     port = _free_port()
@@ -285,12 +316,12 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
             registered = browser.post("/api/model-endpoints", data={
                 "name": "Loopback acceptance provider", "base_url": f"http://127.0.0.1:{service_port}/v1",
                 "endpoint_kind": "local", "skip_probe": "true", "container_local": "true",
-                "shared": "false", "pinned_models": '["native-text-fixture"]',
+                "shared": "false", "pinned_models": json.dumps([model]),
             })
             assert registered.status_code == 200
             session = browser.post("/api/session", data={
                 "name": "Native Telegram turn", "endpoint_id": registered.json()["id"],
-                "model": "native-text-fixture", "rag": "false", "skip_validation": "true",
+                "model": model, "rag": "false", "skip_validation": "true",
             })
             assert session.status_code == 200
             sid = session.json()["id"]
@@ -321,7 +352,7 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
                 assert browser.get(f"/api/v1/sessions/{sid}").json()["history"] == []
                 replies_prefix += 1
             document = (FILE_KEY, "input.txt", "text/plain") if with_document else None
-            original = state.input(33, QUESTION, document=document)
+            original = state.input(33, QUESTION, document=document, photo=with_photo)
             if cancel:
                 _until(lambda: len(state.snapshot()[2]) == 1, "running loopback model")
                 turn, = json.loads(cli("turns", "list", "--session", sid, "--json"))["turns"]
@@ -338,6 +369,10 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
                 turn, = saved["turns"]
                 tid = turn["turn_id"]
                 assert turn["status"] == "completed"
+                if with_photo:
+                    initial_history = browser.get(f"/api/v1/sessions/{sid}").json()["history"]
+                    photo_ref, = initial_history[0]["metadata"]["attachments"]
+                    assert photo_ref["id"] and photo_ref["name"] == "image-attachment.jpg"
                 archive_url = f"/api/v1/sessions/{sid}/archive"
                 archived = browser.post(archive_url, json={"archived": True})
                 assert archived.status_code == 200 and archived.json()["archived"] is True
@@ -393,6 +428,11 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
                 messages, = state.model_messages
                 assert sum(TEXT_BODY in message["content"] for message in messages
                            if isinstance(message.get("content"), str)) == 1
+            if with_photo:
+                assert persisted["history"][0]["metadata"]["attachments"] == [photo_ref]
+                assert "base64" not in json.dumps(persisted) and PHOTO_KEY not in json.dumps(persisted)
+                assert state.file_lookups == [PHOTO_KEY]
+                assert state.downloads == ["/fixture-file/" + PHOTO_PATH]
             # The installed CLI projects visible roles and text, not Web attachment metadata.
             assert json.loads(cli("sessions", "show", sid, "--json"))["history"] == [
                 {"role": row["role"], "content": row["content"]} for row in persisted["history"]
@@ -408,7 +448,29 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
             assert pilot.returncode == 0, pilot.stderr
             assert state.snapshot()[0][replies_prefix:] == [ANSWER, PAUSED, CONFIRMATION]
             prompt, = state.snapshot()[2]
-            assert prompt.splitlines()[-1] == QUESTION
+            if with_photo:
+                messages, = state.model_messages
+                user_contents = [msg["content"] for msg in messages if msg["role"] == "user"]
+                images = [
+                    (parts, part)
+                    for parts in user_contents if isinstance(parts, list)
+                    for part in parts if part["type"] == "image_url"
+                ]
+                assert len(images) == 1, [
+                    [part["type"] for part in entry] if isinstance(entry, list) else type(entry).__name__
+                    for entry in user_contents
+                ]
+                parts, image = images[0]
+                assert any(part["type"] == "text" and QUESTION in part["text"].splitlines() for part in parts)
+                payload = image["image_url"]["url"]
+                prefix = "data:image/jpeg;base64,"
+                assert payload.startswith(prefix)
+                with Image.open(BytesIO(base64.b64decode(payload[len(prefix):], validate=True))) as clean:
+                    clean.load()
+                    assert clean.format == "JPEG" and clean.size == (16, 12)
+                    assert not clean.getexif()
+            else:
+                assert prompt.splitlines()[-1] == QUESTION
 
             # Revocation changes the Telegram route, not the saved conversation.
             # The native chat bearer deliberately lacks browser owner authority.
@@ -435,5 +497,8 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
             replies, _, calls = state.snapshot()
             assert replies[replies_prefix:] == [ANSWER, PAUSED, CONFIRMATION]
             assert calls == [prompt]
+            if with_photo:
+                assert state.file_lookups == [PHOTO_KEY]
+                assert state.downloads == ["/fixture-file/" + PHOTO_PATH]
             assert browser.get(f"/api/v1/sessions/{sid}").json()["history"] == persisted["history"]
             assert json.loads(cli("turns", "list", "--session", sid, "--json")) == saved
