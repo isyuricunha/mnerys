@@ -87,7 +87,28 @@ operation is supported, not exposing every Web or CLI control in Telegram.
 If a Telegram reply is missing, open the exact conversation in Web or CLI
 and check the saved turn before sending another prompt. A committed reply
 may already exist even when Telegram delivery is unconfirmed. A new Telegram
-message is new input; it does not resume or replay the earlier turn.
+message is new input; it does not resume or replay the earlier turn. A saved
+turn link identifies one record; it is not a sign-in credential or approval.
+The Web view requires the owner's signed-in browser session. A Telegram
+pairing does not authorize forwarding that URL or the underlying turn and
+session identifiers into the chat.
+
+## Scheduled notifications
+
+Scheduled reminders and workflow results are separate from replies to Telegram
+messages. In signed-in Web, see **Settings → System → Notification logs** for saved
+entries, including the body when one was recorded. For the same owner's
+saved history in the terminal, use `mnerys workflows notifications` or press
+**F7** in the TUI. The terminal surfaces show receipt metadata, not body
+text, and reading history does not consume the live browser queue. A stored
+result records what happened in Mnerys; it does not prove delivery to any
+external channel.
+
+The Telegram connector does not deliver scheduled notifications. Pairing
+authorizes replies for one conversation, not account-wide pushes or export
+of reminder text, task names, or links. Scheduled delivery would need
+separate owner opt-in for the exact destination and tests for revocation,
+restart, and unconfirmed sends before being considered supported.
 
 ## Text and image attachments
 

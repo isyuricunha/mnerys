@@ -964,6 +964,12 @@ writer fence before enabling this connector.
 The native `/status` command reports the exact paired link as active or
 paused by archiving without exposing conversation metadata or starting a
 turn. Synthetic Bot API fixtures cover both states and at-most-once replies.
+Exact-turn lookup is available through signed-in Web and authenticated CLI,
+not Telegram. A turn saved in Mnerys does not prove that Telegram received
+its reply. Scheduled notification history is owner-scoped in Web/CLI/TUI;
+delivery of it to Telegram is not implemented. Conversation pairing is
+not permission to export account-wide notifications or private turn links.
+See [scheduled notification behavior and limits](architecture/TELEGRAM_CLIENT.md#scheduled-notifications).
 
 - Use the **same** Agent Core, session contracts, personas, models,
   permissions and tool results as Web/CLI/TUI. Telegram bot onboarding
