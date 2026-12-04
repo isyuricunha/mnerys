@@ -939,7 +939,12 @@ local model turn, then recovers the caption and reply after restart.
 Web retains the attachment reference; CLI history returns visible
 text, not attachment metadata. The installed TUI and Telegram status
 recover the same reply and delivery state. An unsupported PDF is
-refused without downloading it or starting a turn.
+refused without downloading it or starting a turn. A third fixture holds
+the simulated model response while the installed CLI cancels the exact
+active Telegram-origin turn. After restarting Gateway, Web and CLI show
+the same cancellation; the original-message Telegram status confirms it
+without a model replay or an unsolicited reply. This does not add a
+Telegram cancellation command or prove the absence of external effects.
 In the same fixture, an ordinary CLI chat token cannot revoke the link. After the
 signed-in Web owner revokes it, the poller consumes a status request and a
 new message without replying, calling the model, or changing saved history.
@@ -1274,7 +1279,10 @@ conversation restored during that request stays out of the reopened list.
 
 The keyboard TUI can list the exact conversation's recent saved turns
 and open a selected turn through the same read-only Gateway projection
-as Web and CLI. A packaged TUI witness reads a reply created by the
+as Web and CLI. If the saved-turn list is empty or unavailable, pressing
+R explicitly rechecks the same conversation without closing the panel
+or losing the draft. The check is read-only and coalesces repeated
+keypresses while it is in flight. A packaged TUI witness reads a reply created by the
 signed-in Web fixture on the same loopback Gateway and matches the
 installed CLI's ID and saved text. An explicit, bounded TUI watch also
 follows that projection to a saved final reply. Stopping, closing,
