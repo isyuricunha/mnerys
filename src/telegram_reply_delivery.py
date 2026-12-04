@@ -18,16 +18,13 @@ from src.gateway_turn_records import SqlTurnRecords
 from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryRejected, TelegramDeliveryUnknown, TelegramRateLimited
 from src.telegram_gateway import current_private_delivery_route, telegram_durable_turn_key
 from src.telegram_ingress import TelegramBindingLookup
-from src.telegram_reply_target import SqlTelegramReplyTargets
+from src.telegram_reply_target import TELEGRAM_REPLY_IN_FLIGHT_SECONDS, SqlTelegramReplyTargets
 
 
 @dataclass(frozen=True)
 class TelegramReplyResult:
     status: str
     confirmed_parts: int = 0
-
-
-_IN_FLIGHT_WINDOW = 60
 
 
 class SqlTelegramReplyDelivery:
@@ -44,7 +41,7 @@ class SqlTelegramReplyDelivery:
             if row.status == "sending":
                 # A restarted worker preserves uncertainty. An attempt old
                 # enough to have lost its process is never sent again.
-                return "unknown" if now - row.reserved_at >= _IN_FLIGHT_WINDOW else "in_flight"
+                return "unknown" if now - row.reserved_at >= TELEGRAM_REPLY_IN_FLIGHT_SECONDS else "in_flight"
             if row.status == "rate_limited":
                 return "retry_due" if row.retry_at is not None and row.retry_at <= now else "rate_limited"
             return row.status

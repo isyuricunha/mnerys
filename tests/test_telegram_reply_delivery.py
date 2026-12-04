@@ -217,7 +217,8 @@ async def test_background_pass_resumes_only_ready_unsettled_replies(transport):
 
     # A second dispatcher will not mark an actively reserved send terminal.
     assert await pass_at(NOW + 20) == TelegramReplyBatch(0, 0)
-    assert targets.ready_turn_ids(bot_id=BOT) == [ready_id]
+    assert targets.ready_turn_ids(bot_id=BOT, now=NOW + 20) == []
+    assert targets.ready_turn_ids(bot_id=BOT, now=NOW + 60) == [ready_id]
     # After process loss, mark the old send unknown; never duplicate it.
     assert await pass_at(NOW + 61) == TelegramReplyBatch(1, 0)
     assert targets.ready_turn_ids(bot_id=BOT) == []
@@ -346,3 +347,45 @@ async def test_lost_middle_part_keeps_confirmed_prefix_and_never_sends_tail(tran
         assert (uncertain.status, uncertain.sent_message_id) == ("unknown", None)
         assert db.get(TelegramReplyDelivery, (BOT, turn, 2)) is None
         assert db.get(TelegramReplyTarget, turn).delivery_status == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_in_flight_reservations_do_not_fill_the_ready_batch_after_restart(transport):
+    from src.telegram_reply_worker import TelegramReplyBatch, run_telegram_reply_batch
+
+    factory, records = transport
+    _first, bindings = _update()
+    receipts = SqlTelegramReplyDelivery(factory)
+    reserved = []
+    for update_id in range(1, 9):
+        envelope, _ = _update(update_id=update_id)
+        turn_id = _record(records, envelope, "Transport outcome not recorded")
+        reserved.append(turn_id)
+        assert receipts.reserve((BOT, turn_id, 0), envelope.binding.link_id, CHAT, now=NOW) is None
+
+    ready, _ = _update(update_id=9)
+    ready_turn = _record(records, ready, "Unrelated committed reply")
+    # Use chronological selection, independent of the generated ID ordering.
+    with factory.begin() as db:
+        db.get(TelegramReplyTarget, ready_turn).message_date = NOW
+    attempts = []
+
+    def post(path, body):
+        assert path.endswith("/sendMessage")
+        attempts.append(json.loads(body)["text"])
+        return _response(len(attempts))
+
+    async def run(now):
+        return await run_telegram_reply_batch(
+            api=TelegramBotApi(f"{BOT}:synthetic", transport=post),
+            bindings=bindings, records=records, targets=SqlTelegramReplyTargets(factory),
+            receipts=SqlTelegramReplyDelivery(factory), clock=lambda: now,
+        )
+
+    assert await run(NOW + 59) == TelegramReplyBatch(1, 1)
+    assert await run(NOW + 60) == TelegramReplyBatch(8, 0)
+    assert await run(NOW + 61) == TelegramReplyBatch(0, 0)
+    assert attempts == ["Unrelated committed reply"]
+    with factory() as db:
+        assert db.get(TelegramReplyTarget, ready_turn).delivery_status == "sent"
+        assert all(db.get(TelegramReplyTarget, id_).delivery_status == "unknown" for id_ in reserved)

@@ -5,6 +5,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import time
 
+from sqlalchemy import and_, or_
+
 from core.database import GatewayTurn, TelegramReplyDelivery, TelegramReplyTarget
 from src.telegram_ingress import TELEGRAM_CHAT_KINDS, TelegramInbound, require_telegram_inbound
 
@@ -37,6 +39,9 @@ def project_telegram_reply_target(update: TelegramInbound, turn_id: str):
     return project
 
 
+TELEGRAM_REPLY_IN_FLIGHT_SECONDS = 60
+
+
 _FINISHED = {"sent", "not_deliverable", "unknown", "rejected"}
 
 
@@ -55,7 +60,7 @@ class SqlTelegramReplyTargets:
 
 
     def ready_turn_ids(self, *, bot_id: int, limit: int = 8, now: int | None = None) -> list[str]:
-        """Select final targets that are not waiting for provider backoff."""
+        """Select final targets outside provider backoff and the send reservation window."""
         return self._turn_ids(
             bot_id, ("completed", "failed", "cancelled", "interrupted"), limit,
             now=int(time.time()) if now is None else now,
@@ -76,13 +81,21 @@ class SqlTelegramReplyTargets:
                 GatewayTurn.status.in_(states),
             )
             if now is not None:
-                backoff = db.query(TelegramReplyDelivery.part).filter(
+                # Waiting receipts must not occupy slots in the bounded
+                # batch. Expired reservations stay eligible for settlement
+                # as unknown, never as a second send attempt.
+                waiting = db.query(TelegramReplyDelivery.part).filter(
                     TelegramReplyDelivery.bot_id == TelegramReplyTarget.bot_id,
                     TelegramReplyDelivery.turn_id == TelegramReplyTarget.turn_id,
-                    TelegramReplyDelivery.status == "rate_limited",
-                    TelegramReplyDelivery.retry_at > now,
+                    or_(
+                        and_(TelegramReplyDelivery.status == "rate_limited", TelegramReplyDelivery.retry_at > now),
+                        and_(
+                            TelegramReplyDelivery.status == "sending",
+                            TelegramReplyDelivery.reserved_at > now - TELEGRAM_REPLY_IN_FLIGHT_SECONDS,
+                        ),
+                    ),
                 ).exists()
-                rows = rows.filter(~backoff)
+                rows = rows.filter(~waiting)
             return [row.turn_id for row in rows.order_by(
                 TelegramReplyTarget.message_date, TelegramReplyTarget.turn_id,
             ).limit(limit)]
