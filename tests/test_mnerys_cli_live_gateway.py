@@ -1053,3 +1053,101 @@ def test_live_cli_approval_show_recovers_durable_superseded_review(live_env):
         saved = json.loads(_cli(live_env, "approvals", "list", "--session", "session-1", "--json").stdout)
         same, = [row for row in saved["approvals"] if row["turn_id"] == turn]
         assert same == {**approval, "status": "superseded"}
+
+
+def test_concurrent_installed_connects_preserve_both_named_profiles(live_env, tmp_path):
+    """Hold the first writer before commit while a second CLI process starts."""
+    import json
+
+    isolated = {**os.environ, **_profile_env(tmp_path)}
+    for name in ("MNERYS_ENDPOINT", "MNERYS_PROFILE", "MNERYS_TOKEN"):
+        isolated.pop(name, None)
+    isolated.pop("PYTHONPATH", None)
+    python = Path(live_env["bin_dir"]) / ("python.exe" if os.name == "nt" else "python")
+    worker = r"""
+import os
+from pathlib import Path
+import sys
+import time
+from mnerys_cli import config
+from mnerys_cli.cli import main
+
+control, profile, endpoint = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+replace = config.os.replace
+save = config.save_profile
+
+def hold_metadata(source, target):
+    if Path(target).name == config.PROFILES_FILE:
+        (control / 'first-ready').touch()
+        deadline = time.monotonic() + 20
+        while not (control / 'release').exists():
+            if time.monotonic() >= deadline:
+                raise RuntimeError('test never released the first writer')
+            time.sleep(0.025)
+    return replace(source, target)
+
+if profile == 'first':
+    config.os.replace = hold_metadata
+else:
+    from mnerys_cli import commands
+    def announce(*args, **kwargs):
+        (control / 'second-ready').touch()
+        return save(*args, **kwargs)
+    commands.save_profile = announce
+
+raise SystemExit(main(['connect', '--profile', profile, '--endpoint', endpoint, '--token-stdin', '--verify']))
+"""
+
+    def start(profile):
+        return subprocess.Popen(
+            [str(python), "-c", worker, str(tmp_path), profile, live_env["endpoint"]],
+            cwd=tmp_path, env=isolated, text=True, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+
+    def feed_fixture_token(process):
+        process.stdin.write("test-token\n")
+        process.stdin.close()
+        process.stdin = None
+
+    def wait_signal(name, process):
+        deadline = time.monotonic() + 10
+        while not (tmp_path / name).exists():
+            assert process.poll() is None, process.communicate()
+            assert time.monotonic() < deadline, f"never reached {name}"
+            time.sleep(0.025)
+
+    first = start("first")
+    second = None
+    try:
+        feed_fixture_token(first)
+        wait_signal("first-ready", first)
+        second = start("second")
+        feed_fixture_token(second)
+        wait_signal("second-ready", second)
+        # Without writer serialization, the second process finishes here,
+        # then the first replaces profiles.json with its earlier snapshot.
+        try:
+            second.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+        (tmp_path / "release").touch()
+        for child in (first, second):
+            stdout, stderr = child.communicate(timeout=15)
+            assert child.returncode == 0, (stdout, stderr)
+            assert "no inference run" in stdout
+            assert "test-token" not in stdout + stderr
+    finally:
+        (tmp_path / "release").touch()
+        for child in (first, second):
+            if child is not None and child.poll() is None:
+                child.kill()
+                child.communicate(timeout=5)
+
+    for profile in ("first", "second"):
+        models = subprocess.run(
+            [live_env["entry"], "models", "list", "--profile", profile, "--json"],
+            cwd=tmp_path, env=isolated, text=True, capture_output=True, timeout=15,
+        )
+        assert models.returncode == 0, models.stderr
+        assert "m1" in {model["id"] for model in json.loads(models.stdout)}

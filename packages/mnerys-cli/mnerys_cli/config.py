@@ -6,6 +6,7 @@ permissions. Tokens are never echoed, logged or written into shell
 history by the CLI itself.
 """
 
+from contextlib import contextmanager
 import json
 import os
 import re
@@ -18,6 +19,7 @@ from mnerys_cli.errors import ConfigError
 
 CONFIG_DIR_NAME = "mnerys"
 PROFILES_FILE = "profiles.json"
+PROFILES_LOCK = "profiles.lock"
 CREDENTIALS_DIR = "credentials"
 _MANAGED_CREDENTIALS = "v2"
 _CREDENTIAL_ID = re.compile(r"[0-9a-f]{32}")
@@ -155,6 +157,42 @@ def _credential_name(profile: str) -> str:
     return profile.replace("/", "_").replace("\\", "_") + ".token"
 
 
+@contextmanager
+def _profile_write_lock(root: Path):
+    """Serialize cooperating CLI writers using a stable, private lock file."""
+    # Never unlink the lock file: another writer may already have it open.
+    try:
+        fd = os.open(root / PROFILES_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        raise ConfigError("Could not open the Mnerys profile writer lock") from None
+
+    try:
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                # Lock byte zero, including when the lock file is empty.
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError:
+            raise ConfigError("Could not lock the Mnerys profiles for writing") from None
+
+        try:
+            yield
+        finally:
+            if sys.platform == "win32":
+                try:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass  # Closing the handle also releases its byte lock.
+    finally:
+        os.close(fd)
+
+
 def save_profile(
     name: str,
     endpoint: str,
@@ -169,6 +207,18 @@ def save_profile(
         _mkdir_private(creds)
     except OSError:
         raise ConfigError("Could not open the Mnerys profile directory") from None
+    with _profile_write_lock(profiles_file.parent):
+        _save_profile_locked(name, endpoint, token, root, profiles_file, creds)
+
+
+def _save_profile_locked(
+    name: str,
+    endpoint: str,
+    token: str | None,
+    root: Path | None,
+    profiles_file: Path,
+    creds: Path,
+) -> None:
     profiles = load_profiles(root)
     entries = profiles["profiles"]
     if not isinstance(entries, dict):

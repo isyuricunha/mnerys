@@ -34,3 +34,13 @@ token supplied on standard input. This overrides any inherited `MNERYS_TOKEN`;
 empty input sends no token. Without an explicit token option, `connect` can
 use `MNERYS_TOKEN`. If Gateway verification fails, the saved profile is
 unchanged.
+
+Current client versions serialize profile writes in the same local
+configuration directory, so overlapping `connect` commands for different
+names preserve both profiles; the last committed profile becomes active.
+Do not delete `profiles.lock` while any client is running. Older client
+versions that do not take this lock should not write the same directory
+at the same time. If a command opened the old profile just before a
+reconnect retired its token, the command can fail locally rather than
+retry with a different connection. Run the command again to load the
+current profile.

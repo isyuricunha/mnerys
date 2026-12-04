@@ -231,6 +231,41 @@ def test_profile_write_failure_preserves_old_binding_and_cleans_candidate(tmp_pa
     assert set((config.config_dir() / "credentials" / "v2").iterdir()) == files
 
 
+def test_profile_lock_open_failure_preserves_old_binding(tmp_path, monkeypatch):
+    from mnerys_cli import config
+
+    save_profile("work", "https://original.invalid", "old-fixture", root=tmp_path)
+    original = load_profiles(tmp_path)
+    files = set((tmp_path / "credentials" / "v2").iterdir())
+    open_file = config.os.open
+
+    def fail_lock_open(path, *args, **kwargs):
+        if str(path) == str(tmp_path / config.PROFILES_LOCK):
+            raise PermissionError("internal fixture path")
+        return open_file(path, *args, **kwargs)
+
+    monkeypatch.setattr(config.os, "open", fail_lock_open)
+    with pytest.raises(ConfigError, match="Could not open the Mnerys profile writer lock"):
+        save_profile("work", "https://replacement.invalid", "new-fixture", root=tmp_path)
+    assert load_profiles(tmp_path) == original
+    assert set((tmp_path / "credentials" / "v2").iterdir()) == files
+
+
+def test_reader_using_retired_profile_snapshot_does_not_mix_bindings(tmp_path, monkeypatch):
+    from mnerys_cli import config
+
+    monkeypatch.setattr(config, "config_dir", lambda: tmp_path)
+    monkeypatch.delenv("MNERYS_ENDPOINT", raising=False)
+    monkeypatch.delenv("MNERYS_TOKEN", raising=False)
+    save_profile("work", "https://old.invalid", "old-fixture")
+    old_snapshot = load_profiles()
+    save_profile("work", "https://new.invalid", "new-fixture")
+
+    with pytest.raises(ConfigError, match="saved profile credential is missing"):
+        config.resolve_endpoint(old_snapshot, "work")
+    assert config.resolve_endpoint(load_profiles(), "work") == ("https://new.invalid", "new-fixture")
+
+
 def test_legacy_profile_reconnects_without_reusing_legacy_token(tmp_path, monkeypatch):
     from mnerys_cli import config
 
