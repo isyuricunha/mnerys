@@ -1060,7 +1060,10 @@ internal IDs, watch activity, or repeat work. A temporary database error
 now gives a sanitized unavailable result, distinct from a missing turn,
 only if the private link is still current. Disposable SQLite and
 PostgreSQL 17 regressions verify recovery on a new explicit command
-without resending or replaying the original turn. Legacy Telegram messages
+without resending or replaying the original turn. An authenticated
+unlink atomically invalidates pending confirmations scoped to that
+owner and linked chat. In an isolated native restart, a new pairing was
+required and the old confirmation was refused. Legacy Telegram messages
 without an origin ID cannot be looked up by this command. A completed turn alone
 does not prove Telegram received the reply. For that exact linked turn,
 the command distinguishes a Bot API acknowledgment for all saved reply
@@ -1146,7 +1149,13 @@ without changing a review mark, and preserves the conversation draft.
 An imported preferences section merges against the current account state
 under the store lock instead of undoing unrelated edits from another client.
 It does not import onboarding or another account's records. Invalid
-preference records are refused without replacing them.
+preference records are refused without replacing them. Portable private
+backup records restore into the current account, not the source owner.
+Cross-account skills are restored as reviewable drafts. Reopening local
+stores verifies owner isolation and deduplication. The Web backup
+chooser presents categories and their scope before sending any file
+data; cancel has no server effect. An uncertain import is not
+automatically retried. This is not an atomic multi-store restore.
 A saved Default Chat endpoint is not silently replaced if it becomes
 unavailable. The Web settings preserve the saved model/endpoint pair
 and show that it is absent from the catalog; the Gateway does not send
@@ -1437,6 +1446,10 @@ after a newer filter and ignores overlapping pagination reads.
 The terminal tool-name inventory (F10) uses the same authenticated read
 as the installed CLI. It distinguishes no advertised tools from an
 unconfirmed result and does not fetch schemas or authorize execution.
+Both terminal clients reject duplicate or ambiguous advertised
+identities without showing partial results. Textual keyboard Help is
+scrollable in narrow terminals and does not change the current draft
+or request Gateway data.
 The local Textual pilot preserved keyboard focus and draft on close;
 the built wheel includes the inventory module.
 The keyboard TUI can list the exact conversation's recent saved turns
@@ -1644,13 +1657,15 @@ signed provenance, or boot either image with Compose.
 - Preserve AGPL-3.0 obligations and third-party notices. Keep the mascot artwork under its separate license.
 - Run reliability, security and installation checks before promoting a public release. Native preview probes bypass ambient proxies and redirects, and ask for cache revalidation; loopback tests verify the selected service and commit, not a private rollout.
 
-The hosted PR-metadata workflow currently cannot start on public
-repositories under GitHub's default restriction on
-`pull_request_target`. The existing validator passes its local tests,
-which does not verify hosted event delivery. Keep title and description
-validation separate from any authorized automation that writes labels
-or comments; do not rely on a broad exception to the
+The hosted PR-metadata workflow was blocked by the public repository
+default restriction on `pull_request_target`. The local candidate
+validates title and description on `pull_request` with read-only
+permissions, no checkout and no repository secrets. Labels and
+comments are now maintainer-managed, including conflict triage.
+Before publishing, verify any protection rule that references the
+retired conflict check; do not enable a broad exception to the
 [event policy](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target).
+Local lint and validator tests do not verify hosted event delivery.
 
 **Done when:** a clean machine can install each documented profile, connect to the correct backend, recover from a failed update, and use published releases without any private maintainer configuration.
 
