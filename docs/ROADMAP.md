@@ -807,6 +807,12 @@ disable, re-enable and remove a configuration. Changing the catalog does
 not reconnect the live transport. Disabled tools stay visible in the admin
 inventory but remain excluded from offered schemas. Prior projections stay
 detached and stale tool bindings cannot execute against the changed catalog.
+Turn prompt prose now emits MCP headings only for connections with an
+admitted tool. The catalog groups identical display names by connection
+identity; a selected tool does not inherit an unrelated connection's
+heading. Inert metadata tests cover catalog removal and re-addition
+without rewriting the previously returned prompt text. This does not
+grant tool execution or verify provider cache behavior.
 A separate native-app test signs in through Web authentication, keeps an
 installed CLI attached to the same conversation, and updates a loopback
 MCP catalog on the existing connection. The admin routes expose no tools
@@ -1050,7 +1056,11 @@ Synthetic Bot API fixtures cover both states and at-most-once replies.
 Signed-in Web and authenticated CLI can reopen an exact saved turn. In an
 active private Telegram link, replying to the sender's original recent
 message with `/turnstatus` reads only its saved state; it does not expose
-internal IDs, watch activity, or repeat work. Legacy Telegram messages
+internal IDs, watch activity, or repeat work. A temporary database error
+now gives a sanitized unavailable result, distinct from a missing turn,
+only if the private link is still current. Disposable SQLite and
+PostgreSQL 17 regressions verify recovery on a new explicit command
+without resending or replaying the original turn. Legacy Telegram messages
 without an origin ID cannot be looked up by this command. A completed turn alone
 does not prove Telegram received the reply. For that exact linked turn,
 the command distinguishes a Bot API acknowledgment for all saved reply
@@ -1141,7 +1151,12 @@ A saved Default Chat endpoint is not silently replaced if it becomes
 unavailable. The Web settings preserve the saved model/endpoint pair
 and show that it is absent from the catalog; the Gateway does not send
 that model to a different endpoint. Older settings without an explicit
-endpoint retain their existing owner-scoped fallback. The full
+endpoint retain their existing owner-scoped fallback. Concurrent
+CLI processes save named profiles without erasing the other successful
+write. An installed Linux CLI test
+preserved both authenticated profiles; a reader racing credential
+retirement fails closed and can be rerun against the current profile.
+Windows uses its native byte lock but was not tested at runtime. The full
 configuration and real provider acceptance gates remain open.
 
 - Introduce incremental Web/CLI onboarding for user/agent identity,
@@ -1408,12 +1423,22 @@ are not covered.
 In the Web workspace picker, typing a path does not allow saving it
 until it has been browsed and confirmed; older browse responses cannot
 overwrite newer input. The installed CLI verified the persisted folder in
-local desktop and phone-viewport Chromium tests. The primary Library
-Archive also discards delayed results from a previous modal opening; a
+local desktop and phone-viewport Chromium tests. Shortcut changes in Web
+settings wait for a matching save receipt.
+An uncertain write rereads the saved bindings rather than retrying.
+If the read also fails, further shortcut edits are disabled until
+reload. Native Chromium verified desktop and emulated phone behavior.
+The primary Library Archive also discards delayed results from a previous
+modal opening; a
 conversation restored during that request stays out of the reopened list.
 The standalone fallback Archive also rejects an older search response
 after a newer filter and ignores overlapping pagination reads.
 
+The terminal tool-name inventory (F10) uses the same authenticated read
+as the installed CLI. It distinguishes no advertised tools from an
+unconfirmed result and does not fetch schemas or authorize execution.
+The local Textual pilot preserved keyboard focus and draft on close;
+the built wheel includes the inventory module.
 The keyboard TUI can list the exact conversation's recent saved turns
 and open a selected turn through the same read-only Gateway projection
 as Web and CLI. If the saved-turn list is empty or unavailable, pressing
@@ -1618,6 +1643,14 @@ signed provenance, or boot either image with Compose.
 - Use Conventional Commits and GitHub Actions + semantic-release starting from `0.1.0`, when release criteria are met. Maintain version-family container tags such as `v0`, `v1` and `v2` in addition to immutable version tags.
 - Preserve AGPL-3.0 obligations and third-party notices. Keep the mascot artwork under its separate license.
 - Run reliability, security and installation checks before promoting a public release. Native preview probes bypass ambient proxies and redirects, and ask for cache revalidation; loopback tests verify the selected service and commit, not a private rollout.
+
+The hosted PR-metadata workflow currently cannot start on public
+repositories under GitHub's default restriction on
+`pull_request_target`. The existing validator passes its local tests,
+which does not verify hosted event delivery. Keep title and description
+validation separate from any authorized automation that writes labels
+or comments; do not rely on a broad exception to the
+[event policy](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target).
 
 **Done when:** a clean machine can install each documented profile, connect to the correct backend, recover from a failed update, and use published releases without any private maintainer configuration.
 
