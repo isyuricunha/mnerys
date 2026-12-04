@@ -162,7 +162,16 @@ If a recognized text document is definitively rejected, such as for
 invalid UTF-8, the still-linked private chat gets a short format hint
 instead of a model reply. A temporary download failure leaves the update
 pending. Mnerys attempts the hint at most once per update. If you receive
-it, correct the file before sending it again. Other file types may be ignored.
+it, correct the file before sending it again.
+
+During long polling, an unsupported or oversized document with valid file
+references also gets a short format hint in an active, linked private chat.
+The connector does not download the file, forward its caption, or start
+a turn. It records the update before attempting the hint and does not
+retry an uncertain send. Albums, groups, topics, and documents with
+malformed file references do not get this hint. Archived, stale, and
+unlinked routes are excluded. This does not add any supported formats
+or change webhook behavior.
 
 Send one PNG or JPEG **as a file** using Telegram's
 [Document](https://core.telegram.org/bots/api#document) update, or send
