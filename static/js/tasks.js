@@ -3404,17 +3404,39 @@ export function isTasksOpen() { return _open; }
 
 // ---- Task run notifications polling ----
 
+const NOTIFICATION_POLL_INTERVAL_MS = 30000;
+const NOTIFICATION_POLL_TIMEOUT_MS = 20000;
+let _notifStartup = null;
 let _notifInterval = null;
+let _notifRequest = null;
+
+function _cancelNotificationRequest() {
+  const pending = _notifRequest;
+  if (!pending) return;
+  _notifRequest = null;
+  clearTimeout(pending.deadline);
+  pending.controller.abort();
+}
 
 async function _pollTaskNotifications() {
+  if (_notifInterval === null || _notifRequest) return;
+  const controller = new AbortController();
+  const pending = { controller, deadline: null };
+  _notifRequest = pending;
+  pending.deadline = setTimeout(() => {
+    if (_notifRequest === pending) _cancelNotificationRequest();
+  }, NOTIFICATION_POLL_TIMEOUT_MS);
   try {
     const supportsPrivateNotice = typeof uiModule?.showPrivateToast === 'function';
     const query = supportsPrivateNotice ? '?in_app_receipts=1' : '';
     const res = await fetch(`${API_BASE}/api/tasks/notifications${query}`, {
-      credentials: 'same-origin', cache: 'no-store',
+      credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
     });
-    if (!res.ok) return;
+    if (!res.ok || _notifRequest !== pending) return;
     const data = await res.json();
+    // A delayed response/body from an old polling lifecycle cannot notify
+    // the browser after stop or overwrite the current polling request.
+    if (_notifRequest !== pending) return;
     const notes = data.notifications || [];
     for (const n of notes) {
       const ok = n.status === 'success';
@@ -3462,22 +3484,29 @@ async function _pollTaskNotifications() {
         }
       }
     }
-  } catch (e) {
-    // Silently ignore — server may be unreachable
+  } catch (_) {
+    // Poll failures are not delivery receipts; the next ordinary tick still runs.
+  } finally {
+    clearTimeout(pending.deadline);
+    if (_notifRequest === pending) _notifRequest = null;
   }
 }
 
 function startNotificationPolling() {
-  if (_notifInterval) return;
-  setTimeout(_pollTaskNotifications, 1500);
-  _notifInterval = setInterval(_pollTaskNotifications, 30000);
+  if (_notifInterval !== null) return;
+  _notifInterval = setInterval(_pollTaskNotifications, NOTIFICATION_POLL_INTERVAL_MS);
+  _notifStartup = setTimeout(() => {
+    _notifStartup = null;
+    void _pollTaskNotifications();
+  }, 1500);
 }
 
 function stopNotificationPolling() {
-  if (_notifInterval) {
-    clearInterval(_notifInterval);
-    _notifInterval = null;
-  }
+  clearTimeout(_notifStartup);
+  clearInterval(_notifInterval);
+  _notifStartup = null;
+  _notifInterval = null;
+  _cancelNotificationRequest();
 }
 
 const tasksModule = { openTasks, closeTasks, isTasksOpen, startNotificationPolling, stopNotificationPolling };

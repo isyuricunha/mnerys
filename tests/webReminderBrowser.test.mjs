@@ -178,3 +178,74 @@ test('mobile Web form preserves the exact idempotency key after a lost response'
     await browser.close();
   }
 });
+
+test('notification polling cancels stopped or stalled reads without rendering stale receipts', async () => {
+  const browser = await chromium.launch({
+    headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
+  });
+  try {
+    const page = await browser.newPage();
+    await page.clock.install();
+    await page.goto(process.env.MNERYS_WEB_NOTICE_BROWSER_FIXTURE + '/reminders');
+    await page.evaluate(async () => {
+      const {default: tasks} = await import('/static/js/tasks.js');
+      const originalFetch = window.fetch.bind(window);
+      window.noticePoll = {tasks, reads: [], shown: []};
+      const toast = document.createElement('div');
+      toast.id = 'toast';
+      document.body.append(toast);
+      new MutationObserver(changes => {
+        for (const {addedNodes} of changes) {
+          for (const node of addedNodes) {
+            if (node.matches?.('.toast-message')) window.noticePoll.shown.push(node.textContent);
+          }
+        }
+      }).observe(toast, {childList: true});
+      window.fetch = (url, options) => {
+        if (!String(url).includes('/api/tasks/notifications')) return originalFetch(url, options);
+        return new Promise(resolve => window.noticePoll.reads.push({signal: options.signal, resolve}));
+      };
+      tasks.startNotificationPolling();
+      tasks.stopNotificationPolling();
+    });
+    await page.clock.runFor(1500);
+    const state = await page.evaluate(() => window.noticePoll.reads.length);
+    assert.equal(state, 0, 'stopping before the first tick must not drain the inbox');
+
+    await page.evaluate(() => window.noticePoll.tasks.startNotificationPolling());
+    await page.clock.runFor(1500);
+    assert.equal(await page.evaluate(() => window.noticePoll.reads.length), 1);
+
+    await page.evaluate(() => window.noticePoll.tasks.stopNotificationPolling());
+    assert.equal(await page.evaluate(() => window.noticePoll.reads[0].signal?.aborted), true);
+    await page.evaluate(() => {
+      const {reads, tasks} = window.noticePoll;
+      reads[0].resolve(Response.json({notifications: [{
+        status: 'success', delivery: 'in_app_only', task_name: 'Old', body: 'stale receipt',
+      }]}));
+      tasks.startNotificationPolling();
+    });
+    await page.clock.runFor(1500);
+    assert.deepEqual(await page.evaluate(() => window.noticePoll.shown), []);
+    assert.equal(await page.evaluate(() => window.noticePoll.reads.length), 2);
+
+    // A stalled read has a deadline before the next scheduled read. Its late
+    // response must not render or interfere with the newer generation.
+    await page.clock.runFor(28500);
+    assert.equal(await page.evaluate(() => window.noticePoll.reads[1].signal?.aborted), true);
+    assert.equal(await page.evaluate(() => window.noticePoll.reads.length), 3);
+    await page.evaluate(() => {
+      const {reads} = window.noticePoll;
+      for (const [index, task_name] of [[1, 'Expired'], [2, 'Current']]) {
+        reads[index].resolve(Response.json({notifications: [{
+          status: 'success', delivery: 'in_app_only', task_name, body: 'receipt',
+        }]}));
+      }
+    });
+    await page.waitForFunction(() => window.noticePoll.shown.length > 0);
+    assert.deepEqual(await page.evaluate(() => window.noticePoll.shown), ['Current: receipt']);
+    await page.evaluate(() => window.noticePoll.tasks.stopNotificationPolling());
+  } finally {
+    await browser.close();
+  }
+});
