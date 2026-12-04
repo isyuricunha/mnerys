@@ -1,10 +1,11 @@
 """Fresh-wheel remote-client acceptance with a healthy, wrong backend."""
 
+import subprocess
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
 
-from tests.test_mnerys_cli_live_gateway import _cli, live_env
+from tests.test_mnerys_cli_live_gateway import _cli, _profile_env, live_env
 
 
 @contextmanager
@@ -69,3 +70,44 @@ def test_installed_remote_client_rejects_wrong_healthy_backend_without_sending_s
     assert f"endpoint: {live_env['endpoint']}" in recovered.stdout
     assert "gateway auth: OK" in recovered.stdout
     assert "doctor: OK" in recovered.stdout
+
+
+def test_installed_connect_uses_stdin_instead_of_an_inherited_token(live_env):
+    profile = "explicit-credential"
+    _cli(live_env, "connect", "--profile", profile, "--verify")
+    saved_only = {"MNERYS_ENDPOINT": "", "MNERYS_TOKEN": ""}
+
+    # The replacement is not a Gateway. We should send only the explicitly
+    # requested credential, and the rejected verification must preserve the
+    # original profile (including when stdin explicitly requests anonymity).
+    with _generic_backend() as (replacement, seen):
+        for stdin, expected in (
+            ("replacement-fixture\n", "Bearer replacement-fixture"),
+            ("\n", None),
+        ):
+            result = subprocess.run(
+                [live_env["entry"], "connect", "--profile", profile, "--verify",
+                 "--endpoint", replacement, "--token-stdin"],
+                input=stdin, capture_output=True, text=True, timeout=20,
+                env={**_profile_env(live_env["root"]),
+                     "MNERYS_TOKEN": "inherited-fixture"},
+            )
+            assert result.returncode == 1
+            assert "profile unchanged" in result.stderr
+            assert seen[-1] == ("/api/v1/models", expected)
+            assert "inherited-fixture" not in result.stdout + result.stderr
+            assert "replacement-fixture" not in result.stdout + result.stderr
+        conflict = subprocess.run(
+            [live_env["entry"], "connect", "--profile", profile, "--verify",
+             "--endpoint", replacement, "--token-stdin", "--token", "explicit-fixture"],
+            input="unused-fixture\n", capture_output=True, text=True, timeout=20,
+            env=_profile_env(live_env["root"]),
+        )
+        assert conflict.returncode == 2
+        assert "not allowed" in conflict.stderr
+        assert "explicit-fixture" not in conflict.stdout + conflict.stderr
+        assert len(seen) == 2  # Conflicting sources are rejected before connecting.
+
+    recovered = _cli(live_env, "doctor", "--profile", profile, env=saved_only)
+    assert f"endpoint: {live_env['endpoint']}" in recovered.stdout
+    assert "gateway auth: OK" in recovered.stdout

@@ -65,10 +65,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     connect.add_argument("--profile", default="default", help="profile name")
     connect.add_argument("--endpoint", default=None, help="Gateway base URL")
-    connect.add_argument("--token", default=None, help=argparse.SUPPRESS)
-    connect.add_argument(
+    credential_source = connect.add_mutually_exclusive_group()
+    credential_source.add_argument("--token", default=None, help=argparse.SUPPRESS)
+    credential_source.add_argument(
         "--token-stdin", action="store_true",
-        help="read the API token from stdin (avoid shell history)",
+        help="read the API token from stdin instead of MNERYS_TOKEN (empty means no token)",
     )
 
     connect.add_argument(

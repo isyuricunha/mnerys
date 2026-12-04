@@ -28,3 +28,9 @@ Replace the wheel filename with a matching asset from the desired GitHub Release
 - `mnerys serve` — run a configured local server (local runtime required).
 
 Secrets are stored with restrictive permissions and never echoed.
+
+For noninteractive setup, use `mnerys connect --token-stdin --verify` with the
+token supplied on standard input. This overrides any inherited `MNERYS_TOKEN`;
+empty input sends no token. Without an explicit token option, `connect` can
+use `MNERYS_TOKEN`. If Gateway verification fails, the saved profile is
+unchanged.

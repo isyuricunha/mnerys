@@ -45,19 +45,18 @@ def cmd_connect(args: argparse.Namespace) -> int:
     if not endpoint:
         raise UsageError("connect requires --endpoint (or MNERYS_ENDPOINT)")
     endpoint = _normalized_gateway_base(endpoint)
-    token: str | None = os.environ.get("MNERYS_TOKEN")
-    if not token:
-        if args.token_stdin:
-            token = sys.stdin.readline().strip() or None
-        elif args.token:
-            token = args.token
-        elif sys.stdin.isatty():
+    if args.token_stdin:
+        # An explicit credential source wins even when it supplies no token.
+        token = sys.stdin.readline().strip() or None
+    elif args.token is not None:
+        token = args.token.strip() or None
+    else:
+        token = os.environ.get("MNERYS_TOKEN") or None
+        if not token and sys.stdin.isatty():
             try:
                 token = getpass.getpass("Gateway token (leave empty for none): ")
             except (EOFError, KeyboardInterrupt):
                 raise Cancelled("interrupted") from None
-        else:
-            token = None
     count = None
     if args.verify:
         with GatewayClient(endpoint, token, timeout=10) as client:
