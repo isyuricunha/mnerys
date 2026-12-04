@@ -106,6 +106,7 @@ def test_native_gateway_and_worker_share_the_stop_receipt_with_installed_cli(liv
             history = "/workflows/orchard/runs"
             pending = read_cli()
             assert pending["status"] == "running" and pending["stop_requested"] is True
+            assert "worker_outcome_unconfirmed" not in pending
             assert "Stop requested; waiting for the worker." in web.get(history).text
             if worker_outcome == "cooperative":
                 release.touch()
@@ -122,6 +123,7 @@ def test_native_gateway_and_worker_share_the_stop_receipt_with_installed_cli(liv
                     expired = read_cli()
                     assert expired["status"] == "running" and expired["worker_lease_expired"] is True
                     assert "stop_requested" not in expired
+                    assert "worker_outcome_unconfirmed" not in expired
                     message = "Worker lease expired; final outcome not confirmed."
                     assert message in cli("workflows", "runs", "orchard")
                     assert message in web.get(history).text
@@ -151,6 +153,7 @@ def test_native_gateway_and_worker_share_the_stop_receipt_with_installed_cli(liv
             assert ended["status"] == "aborted" and "stop_requested" not in ended
             assert "worker_lease_expired" not in ended
             if worker_outcome == "disappears":
+                assert ended.get("worker_outcome_unconfirmed") is True
                 schedule = json.loads(cli("workflows", "runs", "orchard", "--json"))["schedule_state"]
                 assert schedule == {"status": "paused", "next_run": None}
             final = web.get(history)
@@ -164,3 +167,32 @@ def test_native_gateway_and_worker_share_the_stop_receipt_with_installed_cli(liv
                 except subprocess.TimeoutExpired:
                     worker.kill()
                     worker.wait(timeout=5)
+
+    # A new Gateway process, new client session and new CLI profile all read
+    # the same durable run. The token retains its original read-only policy.
+    with _native_app(live_env["entry"], tmp_path / "reopened", data_dir=tmp_path / "native") as (
+        web, cli, endpoint,
+    ):
+        assert web.post("/api/auth/login", json=account).status_code == 200
+        cli("connect", "--endpoint", endpoint, "--token-stdin", "--verify", secret=token)
+        payload = json.loads(cli("workflows", "runs", "orchard", "--json"))
+        assert len(payload["runs"]) == 1
+        run = payload["runs"][0]
+        assert run["id"] == run_id and run["status"] == "aborted"
+        assert "stop_requested" not in run and "worker_lease_expired" not in run
+
+        web_page = web.get(history)
+        assert web_page.status_code == 200
+        web_message = "Worker stopped responding; final outcome not confirmed."
+        cli_message = "Worker outcome not confirmed; delivery may have occurred."
+        cli_view = cli("workflows", "runs", "orchard")
+        if worker_outcome == "disappears":
+            assert run.get("worker_outcome_unconfirmed") is True
+            assert payload["schedule_state"] == {"status": "paused", "next_run": None}
+            assert web_message in web_page.text and cli_message in cli_view
+            for view in (web_page.text, cli_view):
+                assert "Check before rerunning." in view
+                assert "Worker ownership expired while task was running" not in view
+        else:
+            assert "worker_outcome_unconfirmed" not in run
+            assert web_message not in web_page.text and cli_message not in cli_view
