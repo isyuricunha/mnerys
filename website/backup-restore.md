@@ -4,14 +4,15 @@ layout: default
 
 # Backup & Restore
 
-Odysseus keeps all of your state in the `data/` directory — the SQLite database
+Mnerys keeps its local application state in the `data/` directory: the SQLite database
 (`app.db`), the Fernet encryption key (`data/.app_key`), the vault, memory, RAG
 indexes, personal documents, and uploads. The `scripts/odysseus-backup` tool
 snapshots that directory into a single gzip tarball and restores it later.
 
-Snapshots are safe to take while the app is running: SQLite databases are copied
-through SQLite's own `.backup` API rather than a raw file copy, so an in-flight
-write can't corrupt the snapshot.
+SQLite's backup API copies each database in a consistent state even when
+that database has an active writer. It does not capture every ordinary file
+or separate store at the same instant. Stop all writers first if you need a
+coordinated snapshot.
 
 > **A snapshot contains your secrets.** The tarball includes the Fernet
 > encryption key (`data/.app_key`), the vault, sessions, and any stored
@@ -24,21 +25,23 @@ write can't corrupt the snapshot.
 Run the tool from the repository root:
 
 ```bash
-# Create a snapshot → backups/odysseus-backup-<YYYYMMDD-HHMMSS>.tar.gz
+# Create a snapshot and note the path in the JSON result
 ./scripts/odysseus-backup snapshot
 
-# List existing snapshots (most recent first)
+# List local archive candidates (most recent first)
 ./scripts/odysseus-backup list
 
-# Check a tarball's integrity without extracting it
-./scripts/odysseus-backup verify backups/odysseus-backup-20260101-120000.tar.gz
+# Replace this example with the path returned by snapshot
+archive='backups/REPLACE-WITH-THE-RETURNED-NAME.tar.gz'
+./scripts/odysseus-backup verify "$archive"
+./scripts/odysseus-backup restore "$archive" --check
 
-# Restore (destructive — see the warning below)
-./scripts/odysseus-backup restore backups/odysseus-backup-20260101-120000.tar.gz --yes --writer-stopped
+# Only after stopping every writer: restore into the configured directory
+./scripts/odysseus-backup restore "$archive" --yes --writer-stopped
 ```
 
-The script depends only on the Python standard library, so any `python3` on your
-`PATH` will run it — you don't need the app's virtualenv active.
+The backup script uses the Python standard library. Use Python 3.11 or newer;
+you don't need the app's virtual environment active.
 
 Every command prints a JSON result. Add `--pretty` for indented output.
 
@@ -47,15 +50,16 @@ Every command prints a JSON result. Add `--pretty` for indented output.
 ### `snapshot`
 
 Writes a private `tar.gz` of the configured application data directory
-to `backups/<timestamp>.tar.gz`. A failed snapshot leaves the previous
-archive untouched. SQLite databases are copied with SQLite's backup API
+to a new `backups/odysseus-backup-<timestamp>-<id>.tar.gz`. Two snapshots in
+the same second get separate restore points. A failure before publication
+leaves an existing archive untouched. SQLite databases are copied with SQLite's backup API
 and checked for integrity; active journal files are not included in those
 copies. Ordinary files and different stores are not captured at one instant.
 Stop all writers first if you need a coordinated snapshot across them.
 
 | Flag | Effect |
 | --- | --- |
-| `--out PATH` | Write to a specific path instead of the default `backups/` location. Must be **outside** `data/`. |
+| `--out PATH` | Use a specific path **outside** `data/`. An archive already at that path is replaced when the new archive is published. |
 | `--include-research` | Include `data/deep_research/` (skipped by default — research runs are large). |
 | `--include-attachments` | Include `data/mail-attachments/` (skipped by default — cached IMAP extractions, re-derivable). |
 
@@ -73,8 +77,9 @@ included.
 
 ### `list`
 
-Lists the tarballs in `backups/`, most recent first, with size and modification
-time.
+Lists visible, regular `.tar.gz` and `.tgz` files in `backups/` by
+modification time, newest first. Temporary files and links are excluded.
+The list does not verify archive contents.
 
 ### `verify PATH`
 
@@ -84,6 +89,12 @@ an isolated directory before relying on the backup.
 The native SQLite acceptance test restores into a separate directory, starts
 Mnerys there, and verifies that the same account and CLI can read saved
 onboarding state. It does not validate optional external stores.
+
+### `restore PATH --check`
+
+Stages the archive privately and checks its SQLite databases without
+replacing the configured data directory. This does not boot the application
+or verify external databases. Leave room for the staged copy.
 
 ### `restore PATH --yes --writer-stopped`
 

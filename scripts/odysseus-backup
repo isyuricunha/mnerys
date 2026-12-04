@@ -8,9 +8,9 @@ WhatsApp session, etc. Output is a gzip tarball — composable with cron
 app can keep writing each individual SQLite database during its native
 snapshot. Stop writers if you need one coordinated point across stores.
 
-    odysseus-backup snapshot                       # → backups/YYYY-MM-DD-HHMMSS.tar.gz
+    odysseus-backup snapshot                       # → backups/odysseus-backup-<time>-<id>.tar.gz
     odysseus-backup snapshot --out /mnt/nas/x.tgz
-    odysseus-backup list                           # entries in backups/
+    odysseus-backup list                           # local archive candidates in backups/
     odysseus-backup restore PATH --yes --writer-stopped  # replace current app data
     odysseus-backup verify PATH                    # tarball integrity check (no extract)
 
@@ -37,6 +37,7 @@ import time
 import zlib
 from datetime import datetime
 from pathlib import Path, PurePosixPath
+from uuid import uuid4
 
 from src.constants import DATA_DIR
 
@@ -141,9 +142,11 @@ def cmd_snapshot(args):
     data = _checked_data_path()
     if not data.is_dir():
         fail(f"no data dir at {data}")
-    out_path = Path(args.out) if args.out else (
-        _BACKUP_DIR / f"odysseus-backup-{datetime.now().strftime('%Y%m%d-%H%M%S')}.tar.gz"
-    )
+    if args.out:
+        out_path = Path(args.out)
+    else:
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        out_path = _BACKUP_DIR / f"odysseus-backup-{stamp}-{uuid4().hex}.tar.gz"
     _reject_output_inside_data(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
@@ -215,7 +218,7 @@ def cmd_snapshot(args):
 
 
 def cmd_list(args):
-    """List entries in `backups/`. Most recent first."""
+    """List local archive candidates by modification time, newest first."""
     if not _BACKUP_DIR.is_dir():
         emit([], args)
         return
@@ -231,11 +234,13 @@ def cmd_list(args):
 
 
 def _backup_entry(p):
+    if p.name.startswith(".") or not p.name.lower().endswith((".tar.gz", ".tgz")):
+        return None
     try:
-        if not p.is_file():
-            return None
-        st = p.stat()
+        st = p.stat(follow_symlinks=False)
     except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
         return None
     return {
         "path": str(p),
@@ -409,7 +414,7 @@ def _build_parser():
     sub = p.add_subparsers(dest="cmd", required=True)
 
     ps = sub.add_parser("snapshot", parents=[common])
-    ps.add_argument("--out", help="output path (default: backups/<timestamp>.tar.gz)")
+    ps.add_argument("--out", help="replace this path on success (default: a new archive under backups/)")
     ps.add_argument("--include-research", action="store_true",
                     help="include data/deep_research/ (skipped by default; large)")
     ps.add_argument("--include-attachments", action="store_true",

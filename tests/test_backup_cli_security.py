@@ -34,10 +34,8 @@ def test_backup_entry_skips_files_that_disappear():
     class Vanished:
         name = "gone.tar.gz"
 
-        def is_file(self):
-            return True
-
-        def stat(self):
+        def stat(self, *, follow_symlinks):
+            assert not follow_symlinks
             raise FileNotFoundError("gone")
 
         def __str__(self):

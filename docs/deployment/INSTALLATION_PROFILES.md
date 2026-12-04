@@ -156,9 +156,15 @@ Keep a validated backup before server upgrades. App-source rollback does not
 undo database writes or migrations; test restoration separately and do not
 delete the original until the new installation is verified.
 
-For native data-directory snapshots, `scripts/odysseus-backup verify PATH`
-checks the archive structure. Use `scripts/odysseus-backup restore PATH --check`
-to stage that archive privately beside the configured data directory and
+Native data-directory snapshots use a distinct archive name by default, so
+snapshots created in the same second retain separate restore points. An
+explicit `snapshot --out PATH` still replaces that path after successful
+staging. `scripts/odysseus-backup list` lists regular, visible `.tar.gz`
+and `.tgz` files in the default backup directory. Unfinished writes, links
+and unrelated files are not listed. A listing is not proof of integrity:
+`scripts/odysseus-backup verify PATH` checks the archive structure. Use
+`scripts/odysseus-backup restore PATH --check` to stage that archive
+privately beside the configured data directory and
 check any SQLite databases in the staged copy. It does not replace or
 stop the running application, migrate schemas, or prove that a restored
 application boots. Leave space for the staged archive. The backup and
