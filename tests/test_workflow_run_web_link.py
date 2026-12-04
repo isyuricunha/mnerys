@@ -232,3 +232,54 @@ def test_installed_cli_opens_exact_read_only_workflow_run_history(live_env, tmp_
                 assert states == {"orchard": "paused", "seedlings": "active", "recipes": "paused"}
         finally:
             engine.dispose()
+
+
+def test_installed_cli_workflow_link_preserves_recent_run_limit(live_env, tmp_path):
+    owner = {"username": "fixture-workflow-limit", "password": new_fixture_password()}
+    with _native_app(live_env["entry"], tmp_path) as (web, cli, endpoint):
+        assert web.post("/api/auth/setup", json=owner).status_code == 200
+        assert web.post("/api/auth/login", json=owner).status_code == 200
+        issued = web.post("/api/tokens", data={"name": "History fixture", "profile": "chat"})
+        assert issued.status_code == 200
+        token = issued.json()["token"]
+        cli("connect", "--endpoint", endpoint, "--token-stdin", "--verify", secret=token)
+
+        engine = create_engine(f"sqlite:///{tmp_path / 'native' / 'app.db'}")
+        factory = sessionmaker(bind=engine)
+        instant = datetime(2090, 12, 3, 21, 6)
+        try:
+            with factory.begin() as db:
+                db.add(ScheduledTask(
+                    id="orchard", owner=owner["username"], name="Orchard", schedule="once",
+                    created_at=instant, status="paused", prompt="Private fixture task text",
+                ))
+                db.flush()
+                for offset, run_id in enumerate(("older-receipt", "latest-receipt")):
+                    timestamp = instant + timedelta(seconds=offset)
+                    db.add(TaskRun(
+                        id=run_id, task_id="orchard", started_at=timestamp, finished_at=timestamp,
+                        status="success", result="Private fixture result",
+                    ))
+            recent = json.loads(cli("workflows", "runs", "orchard", "--limit", "1", "--json"))
+            assert recent["has_more"] is True
+            assert [row["id"] for row in recent["runs"]] == ["latest-receipt"]
+
+            url = json.loads(cli("workflows", "link", "orchard", "--limit", "1", "--json"))["url"]
+            assert url == endpoint + "/workflows/orchard/runs?limit=1"
+            assert token not in url
+            page = web.get(url)
+            assert page.status_code == 200
+            assert page.headers["Cache-Control"] == "private, no-store"
+            assert "latest-receipt" in page.text and "older-receipt" not in page.text
+            assert "mnerys workflows runs orchard --limit 1" in page.text
+            assert "Showing only the latest 1 saved runs." in page.text
+            assert "Private fixture result" not in page.text
+
+            full_url = cli("workflows", "link", "orchard").strip()
+            assert full_url == endpoint + "/workflows/orchard/runs"
+            assert "older-receipt" in web.get(full_url).text
+            with factory() as db:
+                assert db.query(TaskRun).count() == 2
+                assert db.get(ScheduledTask, "orchard").status == "paused"
+        finally:
+            engine.dispose()
