@@ -43,7 +43,10 @@ export function initOnboarding(apiBase) {
   const reload = byId('reload');
   const catalog = byId('model-catalog'), modelRefresh = byId('model-refresh');
   const modelStatus = byId('model-status'), modelList = byId('model-list');
-  let modelRequest = null;
+  const advertised = byId('advertised'), advertisedList = byId('advertised-list');
+  const advertisedStatus = byId('advertised-status');
+  const inventoryActions = { agents: byId('agents-read'), tools: byId('tools-read') };
+  let modelRequest = null, inventoryRequest = null;
   const confirmation = byId('restart-confirmation');
   const keep = byId('restart-keep'), confirm = byId('restart-confirm');
 
@@ -67,6 +70,10 @@ export function initOnboarding(apiBase) {
     confirmation.hidden = !confirming;
     catalog.hidden = !progress || confirming;
     modelRefresh.disabled = pending || confirming;
+    if (advertised) {
+      advertised.hidden = !progress || confirming;
+      for (const button of Object.values(inventoryActions)) button.disabled = pending || confirming;
+    }
     reload.hidden = pending ? loading : true;
     list.replaceChildren();
     reviewFields.hidden = true;
@@ -169,6 +176,79 @@ export function initOnboarding(apiBase) {
     }
   });
 
+  function resetAdvertised(collapse = false) {
+    if (!advertised) return;
+    inventoryRequest?.abort();
+    inventoryRequest = null;
+    advertisedStatus.textContent = '';
+    advertisedList.replaceChildren();
+    advertisedList.hidden = true;
+    if (collapse) advertised.open = false;
+  }
+
+  function inventoryRows(payload, kind) {
+    const label = value => typeof value === 'string' && value.trim()
+      && [...value].every(char => char === ' ' || !/[\p{C}\p{Z}]/u.test(char));
+    const rows = payload?.[kind];
+    if (!Array.isArray(rows)) throw new Error('Invalid advertised inventory');
+    return rows.map(row => {
+      if (kind === 'tools' && label(row)) return [row];
+      if (kind === 'agents' && row && label(row.id)) {
+        const modes = Object.hasOwn(row, 'modes') ? row.modes : [];
+        if (Array.isArray(modes) && modes.every(label)) return [row.id, ...modes];
+      }
+      throw new Error('Invalid advertised entry');
+    });
+  }
+
+  async function showAdvertised(kind) {
+    if (!dialog.open || !advertised?.open || !progress || loading || restartRevision !== null) return;
+    const id = generation;
+    resetAdvertised();
+    const controller = new AbortController();
+    inventoryRequest = controller;
+    advertisedStatus.textContent = `Loading advertised ${kind}…`;
+    try {
+      const response = await fetch(apiBase + '/api/v1/' + kind, {
+        credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
+      });
+      if (response.status !== 200) throw new Error('Inventory unavailable');
+      const body = await response.json();
+      if (!current(id) || inventoryRequest !== controller) return;
+      const rows = inventoryRows(body, kind);
+      const fragment = document.createDocumentFragment();
+      for (const [name, ...modes] of rows) {
+        const item = document.createElement('li');
+        const code = document.createElement('code');
+        code.textContent = name;
+        item.append(code);
+        modes.forEach((mode, index) => {
+          const shown = document.createElement('code');
+          shown.textContent = mode;
+          item.append(index === 0 ? ' · Modes: ' : ', ', shown);
+        });
+        fragment.append(item);
+      }
+      advertisedList.replaceChildren(fragment);
+      advertisedList.hidden = rows.length === 0;
+      advertisedStatus.textContent = rows.length ? `Advertised ${kind} · ${rows.length}`
+        : `No ${kind} were advertised by the Gateway.`;
+    } catch {
+      if (current(id) && inventoryRequest === controller) advertisedStatus.textContent = `Could not load advertised ${kind}.`;
+    } finally {
+      if (inventoryRequest === controller) inventoryRequest = null;
+    }
+  }
+
+  if (advertised) {
+    for (const [kind, button] of Object.entries(inventoryActions)) {
+      button.addEventListener('click', () => void showAdvertised(kind));
+    }
+    advertised.addEventListener('toggle', () => {
+      if (!advertised.open) resetAdvertised();
+    });
+  }
+
   function announce(note = '') {
     status.textContent = note + STATUSES[progress.status] +
       ' · ' + progress.reviewed.length + ' of ' + progress.steps.length + ' reviewed';
@@ -178,6 +258,7 @@ export function initOnboarding(apiBase) {
     const id = generation;
     progress = restartRevision = null;
     resetModels();
+    resetAdvertised(true);
     loading = true;
     status.textContent = 'Loading your checklist…';
     render();
@@ -259,6 +340,7 @@ export function initOnboarding(apiBase) {
   restart.addEventListener('click', () => {
     if (!dialog.open || !progress?.reviewed.length || loading || restartRevision !== null) return;
     restartRevision = progress.revision;
+    resetAdvertised(true);
     render();
     keep.focus();
   });
@@ -287,6 +369,7 @@ export function initOnboarding(apiBase) {
     ++generation;
     progress = restartRevision = null;
     resetModels();
+    resetAdvertised(true);
     loading = false;
     focusTarget?.focus();
     focusTarget = null;

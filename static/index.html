@@ -1370,6 +1370,16 @@
         <p id="onboarding-model-status" role="status"></p>
         <ul id="onboarding-model-list" aria-label="Registered models" hidden></ul>
       </section>
+      <details id="onboarding-advertised" hidden>
+        <summary>Agent modes and tool inventory</summary>
+        <p>Same advertised inventory as <code>mnerys agents list</code> and <code>mnerys tools list</code>. This does not include private profiles or grant tool access.</p>
+        <div class="agent-profiles-actions">
+          <button id="onboarding-agents-read" type="button">List advertised agent modes</button>
+          <button id="onboarding-tools-read" type="button">List advertised tool names</button>
+        </div>
+        <p id="onboarding-advertised-status" role="status"></p>
+        <ul id="onboarding-advertised-list" aria-label="Advertised inventory" hidden></ul>
+      </details>
       <div id="onboarding-review-fields" hidden>
         <label for="onboarding-step-choice">Step to review</label>
         <select id="onboarding-step-choice" aria-describedby="onboarding-next-step"></select>

@@ -17,7 +17,7 @@ _BROWSER = r"""
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 
-const { base, owner, other, expected } = JSON.parse(process.env.MNERYS_ONBOARDING_CATALOG_FIXTURE);
+const { base, owner, other, expected, expectedAgents, expectedTools } = JSON.parse(process.env.MNERYS_ONBOARDING_CATALOG_FIXTURE);
 const browser = await chromium.launch({
   headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
 });
@@ -55,7 +55,56 @@ try {
           [...item.querySelectorAll('code')].map(code => code.textContent))), expected);
         const box = await rows.boundingBox();
         assert.ok(box.width > 0 && box.x >= -1 && box.x + box.width <= width + 1);
+        const inventory = dialog.locator('#onboarding-advertised');
+        await inventory.locator('summary').click();
+        const agents = inventory.getByRole('button', { name: 'List advertised agent modes' });
+        const tools = inventory.getByRole('button', { name: 'List advertised tool names' });
+        const advertised = inventory.getByRole('list', { name: 'Advertised inventory' });
+        const shown = () => advertised.getByRole('listitem').evaluateAll(items => items.map(item =>
+          [...item.querySelectorAll('code')].map(code => code.textContent)));
+        await agents.focus();
+        await page.keyboard.press('Enter');
+        await inventory.getByText(`Advertised agents · ${expectedAgents.length}`, { exact: true }).waitFor();
+        assert.deepEqual(await shown(), expectedAgents);
+        await tools.click();
+        await inventory.getByText(`Advertised tools · ${expectedTools.length}`, { exact: true }).waitFor();
+        assert.deepEqual(await shown(), expectedTools);
+        assert.ok(await inventory.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
         if (width >= 768) {
+          let releaseOlder, settleOlder;
+          const holdOlder = new Promise(resolve => { releaseOlder = resolve; });
+          const olderDone = new Promise(resolve => { settleOlder = resolve; });
+          await page.route('**/api/v1/agents', async route => {
+            await holdOlder;
+            try {
+              await route.fulfill({ json: { agents: [{ id: 'older-inventory' }] } });
+            } catch (_) {
+              // A successful AbortController cancellation may close the route.
+            } finally {
+              settleOlder();
+            }
+          }, { times: 1 });
+          const olderStarted = page.waitForRequest('**/api/v1/agents');
+          try {
+            await agents.click();
+            await olderStarted;
+            await tools.click();
+            await inventory.getByText(`Advertised tools · ${expectedTools.length}`, { exact: true }).waitFor();
+            releaseOlder();
+            await olderDone;
+            await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+            assert.deepEqual(await shown(), expectedTools);
+          } finally {
+            releaseOlder();
+          }
+          await page.route('**/api/v1/agents', route => route.fulfill({ json: {} }), { times: 1 });
+          await agents.click();
+          await inventory.getByText('Could not load advertised agents.', { exact: true }).waitFor();
+          assert.equal(await advertised.count(), 0);
+          await page.route('**/api/v1/agents', route => route.fulfill({ json: { agents: [] } }), { times: 1 });
+          await agents.click();
+          await inventory.getByText('No agents were advertised by the Gateway.', { exact: true }).waitFor();
+          assert.equal(await advertised.count(), 0);
           await page.route('**/api/v1/models', route => route.fulfill({ json: { models: [] }, status: 503 }), { times: 1 });
           await refresh.click();
           await catalog.getByText('Could not load configured models.', { exact: true }).waitFor();
@@ -66,6 +115,7 @@ try {
           await launch();
           await refresh.waitFor();
           assert.equal(await rows.count(), 0);
+          assert.equal(await inventory.evaluate(node => node.open), false);
         }
       } else {
         await catalog.getByText('No configured models are visible to this account.', { exact: true }).waitFor();
@@ -118,6 +168,8 @@ def test_onboarding_browser_and_installed_cli_discover_only_configured_routes(li
                 })
                 assert registered.status_code == 200
                 models = json.loads(cli("models", "list", "--json"))
+                agents = json.loads(cli("agents", "list", "--json"))
+                tools = json.loads(cli("tools", "list", "--json"))
                 assert {row["id"] for row in models} == {"fixture-orchard", "fixture-garden"}
                 assert web.get("/api/v1/models").headers["Cache-Control"] == "private, no-store"
                 assert seen == []
@@ -127,6 +179,8 @@ def test_onboarding_browser_and_installed_cli_discover_only_configured_routes(li
                         **os.environ, "MNERYS_ONBOARDING_CATALOG_FIXTURE": json.dumps({
                             "base": endpoint, "owner": owner, "other": other,
                             "expected": [[row["id"], row["endpoint_id"]] for row in models],
+                            "expectedAgents": [[row["id"], *row.get("modes", ())] for row in agents],
+                            "expectedTools": [[name] for name in tools],
                         }),
                     },
                 )
