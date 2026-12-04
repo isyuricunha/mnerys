@@ -505,3 +505,70 @@ async def test_deferred_callback_cannot_replace_newer_schedule(store, monkeypatc
             assert run is not None and run.status == "aborted" and run.finished_at == now
             assert "no retry" in run.result
             assert worker._task_defer_counts == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop_second", (False, True))
+async def test_overlapping_manual_runs_keep_model_provenance(store, monkeypatch, stop_second):
+    """Each leased receipt retains the model resolved for its own run."""
+    with store.begin() as db:
+        for key, owner in (("selected", "alice"), ("different", "bob")):
+            task = db.get(database.ScheduledTask, key)
+            task.owner = owner
+            task.task_type = "llm"
+            task.action = None
+            task.prompt = "Offline fixture"
+            task.notifications_enabled = False
+
+    entered = {key: asyncio.Event() for key in ("selected", "different")}
+    release = {key: asyncio.Event() for key in entered}
+    delivered = {}
+
+    async def inert_agent(_endpoint, model, task, _session, **_options):
+        entered[task.id].set()
+        await release[task.id].wait()
+        return f"fixture answer from {model}"
+
+    async def no_provider(*_args, **_kwargs):
+        pytest.fail("No live provider or direct fallback allowed")
+
+    async def capture(task, _result, _db, *, model):
+        delivered[task.id] = model
+
+    worker = TaskScheduler(None)
+    monkeypatch.setattr(worker, "_resolve_defaults", lambda _db, owner: ("http://127.0.0.1:9", f"fixture-{owner}"))
+    monkeypatch.setattr(worker, "_run_agent_loop", inert_agent)
+    monkeypatch.setattr(worker, "_deliver_task_result", capture)
+    monkeypatch.setattr(worker, "_log_to_assistant", lambda *_args: None)
+    monkeypatch.setattr("src.task_endpoint.task_llm_call_async", no_provider)
+    monkeypatch.setattr("src.tool_index.get_tool_index", lambda: None)
+    monkeypatch.setattr("src.settings.get_setting", lambda _key, default=None: default)
+    first = asyncio.create_task(worker._execute_task("selected", bypass_model_slot=True))
+    second = None
+    try:
+        await asyncio.wait_for(entered["selected"].wait(), timeout=5)
+        second = asyncio.create_task(worker._execute_task("different", bypass_model_slot=True))
+        await asyncio.wait_for(entered["different"].wait(), timeout=5)
+        if stop_second:
+            with store() as db:
+                run_id = db.query(database.TaskRun).filter_by(task_id="different").one().id
+            assert await worker.stop_task_run("different", run_id)
+        release["selected"].set()
+        await asyncio.wait_for(first, timeout=5)
+    finally:
+        for gate in release.values():
+            gate.set()
+        await asyncio.wait_for(asyncio.gather(*[t for t in (first, second) if t is not None]), timeout=5)
+
+    with store() as db:
+        first_run = db.query(database.TaskRun).filter_by(task_id="selected").one()
+        second_run = db.query(database.TaskRun).filter_by(task_id="different").one()
+        assert first_run.status == "success"
+        assert first_run.result == "fixture answer from fixture-alice"
+        assert first_run.model == delivered["selected"] == "fixture-alice"
+        if stop_second:
+            assert second_run.status == "aborted" and second_run.model is None
+            assert "different" not in delivered
+        else:
+            assert second_run.status == "success"
+            assert second_run.model == delivered["different"] == "fixture-bob"

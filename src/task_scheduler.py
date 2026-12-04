@@ -8,6 +8,7 @@ import re
 import threading
 import time
 import uuid
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, Tuple
 
@@ -20,6 +21,10 @@ from src.task_action_policy import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Keep the resolved model local to a run, including when manual runs
+# or housekeeping actions overlap on the same scheduler.
+_run_model: ContextVar[str | None] = ContextVar("scheduled_run_model", default=None)
 
 
 def _is_sft_fixture_owner(owner: str | None) -> bool:
@@ -1321,10 +1326,6 @@ class TaskScheduler:
 
             from src.builtin_actions import TaskDeferred, TaskNoop
 
-            # Cleared each run so an action task (no model) doesn't inherit a
-            # previous llm/research run's model. The executors set it once the
-            # model is resolved.
-            self._last_run_model = None
             foreground_cancel = {"hit": False}
             foreground_monitor = None
             if gate_foreground:
@@ -1346,6 +1347,7 @@ class TaskScheduler:
                             return
 
                 foreground_monitor = asyncio.create_task(_cancel_if_foreground_active())
+            model_context = _run_model.set(None)
             try:
                 if not still_owned():
                     db.rollback()
@@ -1365,7 +1367,7 @@ class TaskScheduler:
                     return
                 if stop_is_requested():
                     raise asyncio.CancelledError()
-                completed_model = getattr(self, "_last_run_model", None)
+                completed_model = _run_model.get()
                 if success:
                     await self._deliver_task_result(task, result, db, model=completed_model)
             except TaskDeferred as defer:
@@ -1427,6 +1429,7 @@ class TaskScheduler:
                 db.commit()
                 return
             finally:
+                _run_model.reset(model_context)
                 if foreground_monitor and not foreground_monitor.done():
                     foreground_monitor.cancel()
                     try:
@@ -1654,7 +1657,7 @@ class TaskScheduler:
             with bind_request_authority(authority):
                 result, success = await action_fn(**kwargs)
             if getattr(task, "model", None):
-                self._last_run_model = task.model
+                _run_model.set(task.model)
             return result, success
         except TaskNoop:
             # Bubble up so _execute_task_locked can drop the run row silently.
@@ -1924,9 +1927,9 @@ class TaskScheduler:
             raise RuntimeError("No model/endpoint configured")
         endpoint_url = _normalize_chat_endpoint(endpoint_url)
         # Record the resolved model so _execute_task_locked can persist it on
-        # the run (tasks rarely pin a model, so this is the only record of
-        # which model actually produced the output).
-        self._last_run_model = model
+        # run receipt. This is the selected route's model, not a provider
+        # attestation of the model that ultimately answered.
+        _run_model.set(model)
 
         # Ensure a session exists for output
         session_id = task.session_id
@@ -2472,7 +2475,7 @@ class TaskScheduler:
         if not endpoint_url or not model:
             raise RuntimeError("No model/endpoint configured for research")
         # Record the resolved model for the run record (see _execute_task_locked).
-        self._last_run_model = model
+        _run_model.set(model)
 
         # Authorize the selected URL before normalization can collapse service paths.
         try:
