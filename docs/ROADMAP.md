@@ -1326,7 +1326,14 @@ environments on Linux AMD64. With a disposable native Gateway and a
 synthetic local provider, the installed CLI connected, listed models, and
 sent one turn. The installed TUI opened the exact saved reply without
 starting another turn. This tests the published wheel, not signed
-provenance, a clean OS, ARM64, or the unpublished licensing fix.
+provenance, a clean OS, ARM64, or the unpublished licensing fix. The
+published v0.19.0 source archive also rebuilt offline twice outside Git
+on Linux AMD64 with CPython 3.13.5. Both wheel hashes matched the
+published wheel exactly. A fresh Python 3.13.5 environment installed the
+rebuilt base client without Textual or Uvicorn and reported v0.19.0.
+This checks an additional Python runtime and the historical source
+archive, not every supported version or the newer package metadata.
+
 Separately, on 2026-12-04 the public GHCR tags `v0` and `v0.19.0` returned
 the same OCI index. The published Linux AMD64 and ARM64 manifests and
 configuration blobs matched the advertised digests, sizes and platform
