@@ -36,7 +36,7 @@ class SavedTurnsScreen(ModalScreen[None]):
 
     BINDINGS = [
         Binding("escape", "close", "Close", priority=True, show=False),
-        Binding("r", "recheck_turn", "Recheck displayed turn", priority=True, show=False),
+        Binding("r", "recheck_turn", "Recheck saved turns", priority=True, show=False),
         Binding("w", "watch", "Watch or stop", priority=True, show=False),
         Binding("p", "preview", "Watch with live preview", priority=True, show=False),
     ]
@@ -64,6 +64,7 @@ class SavedTurnsScreen(ModalScreen[None]):
         self._generation = 0
         self._leaving = False
         self._reading = False
+        self._listing = False
         self._displayed_turn: str | None = None
         self._watching: tuple[str, bool] | None = None
 
@@ -77,31 +78,39 @@ class SavedTurnsScreen(ModalScreen[None]):
                 yield Static("", markup=False, id="saved-turn-preview")
 
     def on_mount(self) -> None:
+        self._request_list()
+
+    def _request_list(self) -> None:
+        if self._leaving or self._listing:
+            return
+        self._listing = True
+        self.query_one("#saved-turn-notice", Label).update("Loading this conversation's saved turns…")
         self.run_worker(self._load_list, group="saved-turn-list")
 
     async def _load_list(self) -> None:
         try:
             page = await self.client.session_turns(self.session_id, limit=20)
+            if self._leaving:
+                return
+            rows = page["turns"]
+            notice = self.query_one("#saved-turn-notice", Label)
+            if not rows:
+                notice.update("No saved turns for this conversation. R rechecks · Esc closes")
+                return
+            turns = self.query_one(ListView)
+            await turns.extend(_SavedTurn(turn) for turn in rows)
+            if self._leaving:
+                return
+            turns.index = 0
+            turns.focus()
+            notice.update("↑ ↓ select · Enter reads · R rechecks displayed · W watch/stop · P preview · Tab scroll · Esc close")
         except MnerysCliError:
             if not self._leaving:
                 self.query_one("#saved-turn-notice", Label).update(
-                    "The Gateway did not confirm this conversation's saved turns.",
+                    "The Gateway did not confirm this conversation's saved turns. R rechecks · Esc closes",
                 )
-            return
-        if self._leaving:
-            return
-        rows = page["turns"]
-        notice = self.query_one("#saved-turn-notice", Label)
-        if not rows:
-            notice.update("No saved turns for this conversation. Esc closes.")
-            return
-        turns = self.query_one(ListView)
-        await turns.extend(_SavedTurn(turn) for turn in rows)
-        if self._leaving:
-            return
-        turns.index = 0
-        turns.focus()
-        notice.update("↑ ↓ select · Enter reads · R rechecks displayed · W watch/stop · P preview · Tab scroll · Esc close")
+        finally:
+            self._listing = False
 
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         if not self._leaving and isinstance(event.item, _SavedTurn):
@@ -109,8 +118,12 @@ class SavedTurnsScreen(ModalScreen[None]):
 
     def action_recheck_turn(self) -> None:
         # List highlighting can move independently of the detail pane.
-        if not self._leaving and not self._reading and self._displayed_turn is not None:
+        if self._leaving or self._reading:
+            return
+        if self._displayed_turn is not None:
             self._start_read(self._displayed_turn, watch=False)
+        elif not len(self.query_one(ListView).children):
+            self._request_list()
 
     def action_preview(self) -> None:
         if self._leaving:

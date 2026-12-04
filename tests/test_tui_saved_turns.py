@@ -345,3 +345,54 @@ async def test_recheck_updates_exact_displayed_review_without_writing(tmp_path, 
         ("GET", "/api/v1/turns/review-turn/saved-view"),
     ] * 3
     assert all(method == "GET" for method, _path in reads)
+
+
+@pytest.mark.parametrize("initially_unavailable", [True, False])
+async def test_recheck_recovers_same_saved_turn_list_without_reopening(
+    tmp_path, monkeypatch, initially_unavailable,
+):
+    gateway = build_v1_app(monkeypatch, tmp_path, seed_session_id="web-1")
+    records = gateway.state.gateway_turn_records
+    calls = []
+    list_path = "/api/v1/sessions/web-1/turns"
+    asgi = httpx.ASGITransport(app=gateway)
+    unavailable = initially_unavailable
+
+    async def dispatch(request):
+        calls.append((request.method, request.url.path))
+        if unavailable and request.url.path == list_path:
+            return httpx.Response(503)
+        return await asgi.handle_async_request(request)
+
+    async with AsyncGatewayClient("http://gateway.test", "tok",
+                                  transport=httpx.MockTransport(dispatch)) as tui:
+        app = _Harness(tui, "web-1")
+        async with app.run_test(size=(95, 28)) as pilot:
+            await _screen_contains(pilot, "web reply")
+            original = app.screen
+            original.query_one(ChatInput).load_text("unsent draft")
+            await pilot.press("f6")
+            await _screen_contains(
+                pilot, "The Gateway did not confirm this conversation's saved turns"
+                if initially_unavailable else "No saved turns for this conversation",
+            )
+            screen = app.screen
+            assert calls.count(("GET", list_path)) == 1
+            unavailable = False
+            records.open_turn(owner=OWNER, session_id="web-1", incarnation_id="epoch-a", turn_id="exact-turn")
+            records.finalize_turn(turn_id="exact-turn", owner=OWNER, status="completed")
+            await pilot.press("r")
+            await _screen_contains(pilot, "exact-turn · completed")
+            assert app.screen is screen
+            assert screen.query_one("#saved-turn-list").has_focus
+            await pilot.press("enter")
+            await _screen_contains(pilot, "exact-turn · completed · read-only")
+            await pilot.press("escape")
+            assert app.screen is original
+            assert original.query_one(ChatInput).has_focus
+            assert original.query_one(ChatInput).text == "unsent draft"
+    assert calls.count(("GET", list_path)) == 2
+    assert [(method, path) for method, path in calls if path.endswith("/saved-view")] == [
+        ("GET", "/api/v1/turns/exact-turn/saved-view"),
+    ]
+    assert all(method == "GET" for method, _path in calls)
