@@ -107,22 +107,32 @@ async def test_exact_telegram_callback_uses_shared_durable_notes_continuation(mo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("decision_index", [0, 1])
-async def test_browser_transfer_and_real_poll_callback_keep_tool_data_in_mnerys(monkeypatch, decision_index):
+async def test_browser_transfer_and_real_poll_callback_keep_tool_data_in_mnerys(monkeypatch, tmp_path, decision_index):
     import asyncio
     import json
     from importlib import import_module
+    from secrets import token_urlsafe
 
     from fastapi import FastAPI
     import httpx
 
+    from core.auth import AuthManager
     from core.database import TelegramPollCursor
+    from routes.auth_routes import SESSION_COOKIE, setup_auth_routes
     from routes import gateway_api
     from src import agent_runs
     from src.telegram_bot_api import TelegramBotApi
     from src.telegram_poll import run_telegram_poll_cycle
     from src.telegram_runtime import TelegramRuntime
 
-    browser, session, _ports, _web_writes, _partials, store, gateway, endpoints = route_fixture(monkeypatch)
+    # Exercise the same cookie middleware and password exchange as the native app.
+    # The prompt/Notes operation and Bot API remain local fixtures.
+    native = import_module("app")
+    auth = AuthManager(str(tmp_path / "auth.json"))
+    account = {"username": "alice", "password": token_urlsafe(24)}
+    monkeypatch.setattr(native, "auth_manager", auth)
+    monkeypatch.setattr(native, "LOCALHOST_BYPASS", False)
+    _browser, session, _ports, _web_writes, _partials, store, gateway, endpoints = route_fixture(monkeypatch)
     session.incarnation_id = "notes-poll-epoch"
     fence = chat_routes.server_notes_decision_fence()
     journal = chat_routes.server_notes_event_journal()
@@ -137,6 +147,8 @@ async def test_browser_transfer_and_real_poll_callback_keep_tool_data_in_mnerys(
                                    session_id=session.id, incarnation_id=session.incarnation_id,
                                    linked_at=int(time.time()) - 10, link_id=LINK))
     app = FastAPI()
+    app.add_middleware(native.AuthMiddleware)
+    app.include_router(setup_auth_routes(auth))
     app.include_router(gateway_api.router)
     services = app.state
     services.gateway_turn_records = object()
@@ -145,8 +157,7 @@ async def test_browser_transfer_and_real_poll_callback_keep_tool_data_in_mnerys(
     services.session_manager = SimpleNamespace(get_session=lambda _: session)
     services.chat_handler = SimpleNamespace(upload_handler=None)
     services.chat_processor = SimpleNamespace()
-    services.auth_manager = SimpleNamespace(users={"alice": {}}, get_privileges=lambda _: {})
-    monkeypatch.setattr(gateway_api, "principal_for_chat_request", lambda _req: browser.principal)
+    services.auth_manager = auth
     monkeypatch.setattr("routes.gateway_notes_adapter.server_notes_decision_fence", lambda: fence)
     monkeypatch.setattr("routes.gateway_notes_adapter.server_notes_event_journal", lambda: journal)
     monkeypatch.setattr("routes.chat_routes._clear_orphaned_session_endpoint", lambda *a, **k: False)
@@ -191,8 +202,16 @@ async def test_browser_transfer_and_real_poll_callback_keep_tool_data_in_mnerys(
         assert published == []  # No automatic sharing when the Notes review appears.
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://mnerys.test") as client:
             req = {"session_id": session.id, "approval_id": original.approval_id, "chat_id": CHAT, "link_id": LINK}
-            assert (await client.post("/api/v1/telegram/notes-review", json=req)).status_code == 403
-            accepted = await client.post("/api/v1/telegram/notes-review", json=req, headers={"Origin": "http://mnerys.test"})
+            review_url = "/api/v1/telegram/notes-review"
+            origin = {"Origin": "http://mnerys.test"}
+            assert (await client.post(review_url, json=req, headers=origin)).status_code == 401
+            assert (await client.post("/api/auth/setup", json=account)).status_code == 200
+            login = await client.post("/api/auth/login", json=account)
+            assert login.status_code == 200 and login.json() == {"ok": True, "username": "alice"}
+            assert client.cookies.get(SESSION_COOKIE)
+            assert (await client.post(review_url, json=req)).status_code == 403
+            assert not published
+            accepted = await client.post(review_url, json=req, headers=origin)
             assert accepted.status_code == 201 and accepted.json() == {"sent": True}
             assert accepted.headers["cache-control"] == "no-store"
         assert original.content not in repr(published) and original.approval_id not in repr(published)
