@@ -67,6 +67,8 @@ class _Transcript:
         self.lock = Lock()
         self.updates = []
         self.replies = []
+        self.chat_actions = []
+        self.release_model = Event()
         self.offsets = []
         self.prompts = []
         self.errors = []
@@ -105,6 +107,10 @@ class _Transcript:
             self.updates.append({"update_id": update_id, "message": message})
         return message
 
+    def typing_actions(self):
+        with self.lock:
+            return self.chat_actions[:]
+
     def snapshot(self):
         with self.lock:
             assert not self.errors, self.errors
@@ -112,9 +118,10 @@ class _Transcript:
 
 
 @contextmanager
-def _loopback_services(*, hold_model=False, delivery_error=None, answer=ANSWER, unacknowledged=ANSWER):
+def _loopback_services(
+    *, hold_model=False, pause_response=False, delivery_error=None, answer=ANSWER, unacknowledged=ANSWER,
+):
     state = _Transcript()
-    release_model = Event()
     from tests.test_gateway_cli_image_uploads import picture
 
     photo_bytes = picture("JPEG", metadata=True)
@@ -156,8 +163,13 @@ def _loopback_services(*, hold_model=False, delivery_error=None, answer=ANSWER, 
                     if data.get("model") not in {"native-text-fixture", VISION_MODEL}:
                         state.errors.append("unexpected model")
                     state.model_messages.append(data["messages"])
+                if pause_response and not state.release_model.wait(timeout=30):
+                    with state.lock:
+                        state.errors.append("test never released the held response")
+                    self.send_error(503)
+                    return
                 if hold_model:
-                    release_model.wait(timeout=30)
+                    state.release_model.wait(timeout=30)
                     # Cancellation may close the provider connection while the
                     # fixture is blocked; no provider response is needed.
                     self.close_connection = True
@@ -208,6 +220,7 @@ def _loopback_services(*, hold_model=False, delivery_error=None, answer=ANSWER, 
                             return
                         result = {"message_id": len(state.replies), "chat": {"id": CHAT_ID}}
                     else:
+                        state.chat_actions.append(data)
                         result = True
                 else:
                     state.errors.append(method)
@@ -221,7 +234,7 @@ def _loopback_services(*, hold_model=False, delivery_error=None, answer=ANSWER, 
         try:
             yield service.server_port, state
         finally:
-            release_model.set()
+            state.release_model.set()
             service.shutdown()
             thread.join(timeout=5)
             assert not thread.is_alive()
@@ -268,12 +281,10 @@ asyncio.run(main())
 """
 
 
-@pytest.mark.parametrize("scenario", (
-    "text", "document", "cancelled", "photo", "unknown", "rejected", "relinked", "multipart",
-))
-def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env, tmp_path, scenario):
+def _exercise_native_telegram(live_env, tmp_path, scenario):
     with_document = scenario == "document"
     cancel = scenario == "cancelled"
+    typing = scenario == "typing"
     with_photo = scenario == "photo"
     relinked = scenario == "relinked"
     multipart = scenario == "multipart"
@@ -283,7 +294,7 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
     if multipart:
         assert all(len(part.encode("utf-16-le")) // 2 == 4096 for part in expected_attempts)
     model = VISION_MODEL if with_photo else "native-text-fixture"
-    wheel_python = None if cancel or delivery_error or relinked else install_tui_wheel(live_env, tmp_path)
+    wheel_python = None if cancel or typing or delivery_error or relinked else install_tui_wheel(live_env, tmp_path)
     data = tmp_path / "native-data"
     port = _free_port()
     endpoint = f"http://127.0.0.1:{port}"
@@ -349,7 +360,7 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
     account = {"username": "telegram-owner-fixture", "password": new_fixture_password()}
     with (
         _loopback_services(
-            hold_model=cancel, delivery_error=delivery_error, answer=answer,
+            hold_model=cancel, pause_response=typing, delivery_error=delivery_error, answer=answer,
             unacknowledged=MULTIPART_MIDDLE if multipart else ANSWER,
         ) as (service_port, state),
         httpx.Client(base_url=endpoint, headers=headers, trust_env=False, timeout=8) as browser,
@@ -402,6 +413,40 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
                 replies_prefix += 1
             document = (FILE_KEY, "input.txt", "text/plain") if with_document else None
             original = state.input(33, QUESTION, document=document, photo=with_photo)
+
+            if typing:
+                _until(lambda: len(state.snapshot()[2]) == 1, "running loopback model")
+                _until(state.typing_actions, "native Telegram typing indicator")
+                turn, = json.loads(cli("turns", "list", "--session", sid, "--json"))["turns"]
+                tid = turn["turn_id"]
+                assert turn["status"] == "running"
+                assert state.snapshot()[0][replies_prefix:] == []
+                # The Bot API sees only the expected typing action and chat
+                # route, not prompt text, model output, tool state or IDs.
+                assert all(action == {"chat_id": CHAT_ID, "action": "typing"}
+                           for action in state.typing_actions())
+                state.release_model.set()
+                _until(lambda: state.snapshot()[0][replies_prefix:] == [ANSWER], "one final Telegram reply")
+                _until(lambda: reply_receipt(tid) == [("sent", replies_prefix + 1)], "final delivery receipt")
+                _until(lambda: 34 in state.snapshot()[1], "committed original cursor")
+                status = json.loads(cli("turns", "status", tid, "--json"))
+                assert (status["turn_id"], status["session_id"], status["status"]) == (tid, sid, "completed")
+                web = browser.get(f"/turns/{tid}")
+                assert web.status_code == 200 and ANSWER in web.text
+                link, = browser.get("/api/v1/telegram/links", params={"session_id": sid}).json()["links"]
+                assert link["active"]  # Do not use archival to suppress typing.
+                actions = state.typing_actions()
+                offset_count = len(state.snapshot()[1])
+                # Wait through more than one four-second progress interval
+                # while the native connector keeps polling on its own.
+                _until(lambda: state.snapshot()[1][offset_count:].count(34) >= 7,
+                       "normal polling after completion", seconds=18)
+                assert state.typing_actions() == actions
+                replies, _, prompts = state.snapshot()
+                assert replies[replies_prefix:] == [ANSWER]
+                prompt, = prompts
+                assert prompt.splitlines()[-1] == QUESTION
+                return
             if cancel:
                 _until(lambda: len(state.snapshot()[2]) == 1, "running loopback model")
                 turn, = json.loads(cli("turns", "list", "--session", sid, "--json"))["turns"]
@@ -639,3 +684,14 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
                 assert state.downloads == ["/fixture-file/" + PHOTO_PATH]
             assert browser.get(f"/api/v1/sessions/{sid}").json()["history"] == persisted["history"]
             assert json.loads(cli("turns", "list", "--session", sid, "--json")) == saved
+
+
+@pytest.mark.parametrize("scenario", (
+    "text", "document", "cancelled", "photo", "unknown", "rejected", "relinked", "multipart",
+))
+def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env, tmp_path, scenario):
+    _exercise_native_telegram(live_env, tmp_path, scenario)
+
+
+def test_native_telegram_typing_is_ephemeral_and_stops_after_the_final_reply(live_env, tmp_path):
+    _exercise_native_telegram(live_env, tmp_path, "typing")
