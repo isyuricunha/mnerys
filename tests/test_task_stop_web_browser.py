@@ -32,12 +32,15 @@ try {
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   const writes = [];
-  await page.route('**/api/tasks/orchard/stop**', route => {
+  let releasePending;
+  const holdPending = new Promise(resolve => { releasePending = resolve; });
+  await page.route('**/api/tasks/orchard/stop**', async route => {
     const request = route.request();
     const url = new URL(request.url());
     assert.equal(request.method(), 'POST');
     assert.equal(url.searchParams.get('run_id'), runId);
     writes.push(url.pathname);
+    if (writes.length === 2) await holdPending;
     return route.fulfill({ status: writes.length === 2 ? 202 : 200, json: {
       ok: true, task_id: 'orchard',
       run_id: writes.length === 1 ? 'unrelated-receipt' : runId,
@@ -76,8 +79,20 @@ try {
   await page.getByText('The server did not confirm stopping this run', { exact: true }).waitFor();
   assert.equal(await page.getByText('Task run stopped', { exact: true }).count(), 0);
   await stop.click();
+  const taskList = tasks.locator('.tasks-tab[data-tab="tasks"]');
+  await taskList.click();
+  try {
+    await tasks.locator('.task-card[data-id="orchard"]').waitFor({ state: 'visible' });
+  } finally {
+    releasePending();
+  }
   await page.getByText('Stop requested; waiting for the worker.', { exact: true }).waitFor();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.equal(await page.getByText('Task run stopped', { exact: true }).count(), 0);
+  assert.equal(await taskList.getAttribute('aria-selected'), 'true');
+  assert.equal(await tasks.locator('.task-card[data-id="orchard"]').isVisible(), true,
+    'the late stop receipt must not replace the selected Tasks tab with Activity');
+  await activity.click();
   await stop.click();
   await page.getByText('Task run stopped', { exact: true }).waitFor();
   assert.equal(writes.length, 3);

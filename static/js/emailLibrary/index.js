@@ -8,8 +8,8 @@
 
 import spinnerModule from '../spinner.js';
 import { styledConfirm, showToast, emptyStateIcon } from '../ui.js?v=20260916largetoolscroll1';
-import { folderDisplayName, sortedFolders } from '../emailInbox.js?v=20260914aireply4';
-import settingsModule from '../settings.js?v=20261203provideractivity1';
+import { folderDisplayName, sortedFolders } from '../emailInbox.js?v=20261204stopview1';
+import settingsModule from '../settings.js?v=20261204stopview1';
 import * as Modals from '../modalManager.js';
 import { makeWindowDraggable } from '../windowDrag.js';
 import {
@@ -181,7 +181,7 @@ export function _showEmailReaderLoadError(reader, message, onRetry) {
 export function _openCalendarEventFromEmail(uid) {
   const target = String(uid || '').trim();
   if (!target) return;
-  import('../calendar.js?v=20260914emailsource11').then(mod => {
+  import('../calendar.js?v=20261204stopview1').then(mod => {
     const open = mod.openCalendarTo || (mod.default && mod.default.openCalendarTo);
     if (open) open(target);
   }).catch(() => {});
@@ -279,7 +279,7 @@ export function _loadedEmailsHaveVisibleTags() {
 
 export async function _openTasksForEmailTags() {
   try {
-    const mod = await import('../tasks.js?v=20261203workerstop1');
+    const mod = await import('../tasks.js?v=20261204stopview1');
     const openTasks = mod.openTasks || mod.default?.openTasks;
     if (typeof openTasks === 'function') {
       openTasks(null, { filter: 'Email', focusAction: 'check_email_urgency' });

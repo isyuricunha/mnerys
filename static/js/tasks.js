@@ -2561,7 +2561,9 @@ function _wireActivityRows(list) {
         } else {
           uiModule.showToast('Stop requested; waiting for the worker.', { persist: false });
         }
-        _renderActivityView();
+        // A stop receipt remains valid after navigation, but its refresh
+        // belongs to the Activity view that supplied the selected run.
+        if (_open && _activeTab === 'activity' && row.isConnected) _renderActivityView();
       } catch (err) {
         uiModule.showError(err.message || 'Failed to stop task');
       } finally {
