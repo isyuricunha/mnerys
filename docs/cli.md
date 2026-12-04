@@ -455,7 +455,9 @@ The normal run output labels both start and finish times, matching the saved
 Web history. A currently queued run shows when it entered the queue, not
 when it began execution. In JSON, a current Gateway reports `queued_at`
 and leaves `started_at` null for a queued run. A pending stop is shown
-while the worker still owns the run.
+while the worker still owns the run. When the Gateway confirms an expired
+worker lease on a queued or running receipt, Web and CLI show that the
+final outcome is not confirmed. This does not mark the run as stopped.
 A pending request is not confirmation that the run stopped. A stop targets
 one run, not the overall schedule. General workflow
 stop is available to a signed-in Web owner only; the paired CLI's workflow
