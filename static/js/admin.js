@@ -13,6 +13,7 @@ import {
   renderUsageCardHtml as renderChatgptUsageCardHtml,
 } from './chatgptSubscriptionUsage.js';
 import { getSettings, getTools, invalidateSettings, invalidateTools } from './appConfig.js';
+import { registerEscapeLayer } from './escMenuStack.js';
 
 let initialized = false;
 let modalEl = null;
@@ -3700,37 +3701,106 @@ function initBackup() {
   });
 
   const fileInput = el('adm-importFile');
-  el('adm-importDataBtn').addEventListener('click', () => { fileInput.value = ''; fileInput.click(); });
+  const btn = el('adm-importDataBtn');
+  const msg = el('adm-backupMsg');
+  const review = el('adm-importReview');
+  const categories = el('adm-importReviewCategories');
+  // The native dialog moves focus; do not let the surrounding Settings or
+  // chat also react to its key presses.
+  review.addEventListener('keydown', event => event.stopPropagation());
+  const sections = [
+    ['memories', 'Memories', Array.isArray],
+    ['skills', 'Skills', Array.isArray],
+    ['presets', 'Shared presets', isRecord],
+    ['settings', 'Server settings', isRecord],
+    ['features', 'Server feature flags', isRecord],
+    ['preferences', 'Account preferences', isRecord],
+  ];
+  function isRecord(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+  }
+
+  btn.addEventListener('click', () => { fileInput.value = ''; fileInput.click(); });
   fileInput.addEventListener('change', async () => {
     const file = fileInput.files[0];
-    if (!file) return;
-    const msg = el('adm-backupMsg');
-    const btn = el('adm-importDataBtn');
-    btn.disabled = true; btn.textContent = 'Importing...'; msg.textContent = '';
+    if (!file || btn.disabled) return;
+    fileInput.value = '';
+    btn.disabled = true;
+    btn.textContent = 'Reading backup…';
+    msg.textContent = '';
+    msg.className = '';
+    let sent = false;
     try {
-      const text = (await file.text()).replace(/^\uFEFF/, '').trim();
+      const contents = (await file.text()).replace(/^\uFEFF/, '').trim();
       let data;
       try {
-        data = JSON.parse(text);
-      } catch (e) {
-        throw new Error('Invalid backup file: ' + e.message);
+        data = JSON.parse(contents);
+      } catch {
+        msg.textContent = 'Invalid backup file. Choose a JSON backup.';
+        msg.className = 'admin-error';
+        return;
       }
+      const applicable = isRecord(data) ? sections.filter(([key, , validate]) =>
+        Object.hasOwn(data, key) && validate(data[key])) : [];
+      if (!applicable.length) {
+        msg.textContent = 'No recognized data found in the file.';
+        msg.className = 'admin-error';
+        return;
+      }
+
+      for (const [, label] of applicable) {
+        const item = document.createElement('li');
+        item.textContent = label;
+        categories.append(item);
+      }
+      btn.textContent = 'Reviewing backup…';
+      review.returnValue = 'cancel';
+      review.showModal();
+      const unregister = registerEscapeLayer(() => review.close('cancel'), () => review.open);
+      let confirmed;
+      try {
+        confirmed = await new Promise(resolve => {
+          review.addEventListener('close', () => resolve(review.returnValue === 'import'), {once: true});
+        });
+      } finally {
+        unregister();
+      }
+      if (!confirmed) {
+        msg.textContent = 'Import canceled. No data sent.';
+        return;
+      }
+
+      const body = Object.fromEntries(applicable.map(([key]) => [key, data[key]]));
+      btn.textContent = 'Importing…';
+      sent = true;
       const res = await fetch('/api/import', {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data),
+        body: JSON.stringify(body),
       });
       const result = await res.json().catch(() => null);
-      if (!result) {
-        throw new Error(`Import failed: server returned ${res.status}`);
+      const receipts = result?.imported;
+      const expected = new Set(applicable.map(([key]) => key));
+      if (!res.ok || result?.ok !== true || !Array.isArray(receipts) ||
+          receipts.length !== expected.size || !receipts.every(receipt => {
+            if (typeof receipt !== 'string') return false;
+            return expected.delete(receipt.replace(/^\d+ (memories|skills)$/, '$1'));
+          })) {
+        throw new Error('Import receipt missing');
       }
-      if (res.ok && result.ok) {
-        msg.textContent = result.message || 'Import successful.'; msg.className = 'admin-success';
-      } else {
-        msg.textContent = result.message || result.detail || 'Import failed'; msg.className = 'admin-error';
-      }
-    } catch (e) { msg.textContent = 'Import failed: ' + e.message; msg.className = 'admin-error'; }
-    btn.disabled = false; btn.textContent = 'Import Data';
+      msg.textContent = 'Import confirmed.';
+      msg.className = 'admin-success';
+    } catch {
+      msg.textContent = sent
+        ? 'Import not confirmed. Some data may have changed; check existing data before retrying.'
+        : 'Could not read or review the backup. No data sent.';
+      msg.className = 'admin-error';
+    } finally {
+      categories.replaceChildren();
+      btn.disabled = false;
+      btn.textContent = 'Import Data';
+      btn.focus();
+    }
   });
 }
 

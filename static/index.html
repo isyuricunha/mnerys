@@ -260,7 +260,7 @@
   <link rel="stylesheet" href="/static/css/03-agent-chat.css?v=20261203workspacereview1">
   <link rel="stylesheet" href="/static/css/04-memory.css?v=20261203workspacereview1">
   <link rel="stylesheet" href="/static/css/05-documents.css?v=20261203workspacereview1">
-  <link rel="stylesheet" href="/static/css/06-admin-settings.css?v=20261203workspacereview1">
+  <link rel="stylesheet" href="/static/css/06-admin-settings.css?v=20261204backupreview1">
   <link rel="stylesheet" href="/static/css/07-documents.css?v=20261203workspacereview1">
   <link rel="stylesheet" href="/static/css/08-skills.css?v=20261203workspacereview1">
   <link rel="stylesheet" href="/static/css/09-gallery.css?v=20261203workspacereview1">
@@ -279,7 +279,7 @@
   <link rel="stylesheet" href="/static/css/documents-gallery-editor.css?v=20261203workspacereview1">
   <link rel="stylesheet" href="/static/css/email-calendar-notes-tasks.css?v=20261203workspacereview1">
   <link rel="stylesheet" href="/static/css/cookbook-research-memory-settings.css?v=20261203workspacereview1">
-  <link rel="modulepreload" href="/static/app.js?v=20261203workspacereview1">
+  <link rel="modulepreload" href="/static/app.js?v=20261204backupreview1">
 <link rel="modulepreload" href="/static/js/chat.js?v=20261204memorybank1">
   <link rel="modulepreload" href="/static/js/ui.js?v=20260916largetoolscroll1">
   <link rel="modulepreload" href="/static/js/sessions.js">
@@ -2730,13 +2730,22 @@
           </div>
           <div class="admin-card">
             <h2><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.6"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>Data Backup</h2>
-            <div class="admin-toggle-sub" style="margin-bottom:8px">Export or import your user data (memories, presets, settings, skills, preferences) as a JSON file.</div>
+            <div class="admin-toggle-sub" style="margin-bottom:8px">Export backup data as JSON or review a backup before importing it.</div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button class="admin-btn-add" id="adm-exportDataBtn">Export Data</button>
               <button class="admin-btn-add" id="adm-importDataBtn">Import Data</button>
               <input type="file" id="adm-importFile" accept=".json" style="display:none;">
             </div>
-            <div id="adm-backupMsg" style="margin-top:6px;"></div>
+            <div id="adm-backupMsg" role="status" style="margin-top:6px;"></div>
+            <dialog id="adm-importReview" aria-labelledby="adm-importReviewTitle" aria-describedby="adm-importReviewHelp">
+              <h2 id="adm-importReviewTitle">Review backup import</h2>
+              <p id="adm-importReviewHelp">Nothing has been sent. Only import a backup you trust. Importing merges these categories and can replace existing values.</p>
+              <ul id="adm-importReviewCategories"></ul>
+              <form method="dialog">
+                <button class="admin-btn-add" value="cancel" autofocus>Cancel</button>
+                <button class="admin-btn-add" value="import">Import reviewed data</button>
+              </form>
+            </dialog>
           </div>
           <div class="admin-card admin-danger-card">
             <h2 style="color:#e55;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:5px;opacity:0.75"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>Danger Zone</h2>
@@ -2868,7 +2877,7 @@
 <script type="module" src="/static/js/censor.js"></script>
 <script type="module" src="/static/js/settings.js?v=20261204shortcutconfirm1"></script>
 <script type="module" src="/static/js/assistant.js?v=20260912firefoxjscleanup1"></script>
-<script type="module" src="/static/app.js?v=20261203workspacereview1"></script>  <!-- app.js must be LAST -->
+<script type="module" src="/static/app.js?v=20261204backupreview1"></script>  <!-- app.js must be LAST -->
   <script type="module" src="/static/js/init.js?v=20260829chatstyle12"></script>
 <script type="module" src="/static/js/a11y.js"></script>
 <script nonce="{{CSP_NONCE}}">if('serviceWorker' in navigator){navigator.serviceWorker.register('/static/sw.js?v=20261203workspacereview1').catch(()=>{});}</script>

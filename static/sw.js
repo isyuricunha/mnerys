@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'mnerys-v50-shortcut-confirmation';
+const CACHE_NAME = 'mnerys-v51-backup-import-review';
 const OWNED_CACHE = /^mnerys-v[0-9]+-[a-z0-9-]+$/;
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
@@ -47,7 +47,7 @@ const PRECACHE = [
   '/static/css/03-agent-chat.css?v=20261203workspacereview1',
   '/static/css/04-memory.css?v=20261203workspacereview1',
   '/static/css/05-documents.css?v=20261203workspacereview1',
-  '/static/css/06-admin-settings.css?v=20261203workspacereview1',
+  '/static/css/06-admin-settings.css?v=20261204backupreview1',
   '/static/css/07-documents.css?v=20261203workspacereview1',
   '/static/css/08-skills.css?v=20261203workspacereview1',
   '/static/css/09-gallery.css?v=20261203workspacereview1',
@@ -62,7 +62,7 @@ const PRECACHE = [
   '/static/css/documents-gallery-editor.css?v=20261203workspacereview1',
   '/static/css/email-calendar-notes-tasks.css?v=20261203workspacereview1',
   '/static/css/cookbook-research-memory-settings.css?v=20261203workspacereview1',
-  '/static/app.js?v=20261203workspacereview1',
+  '/static/app.js?v=20261204backupreview1',
   '/static/js/storage.js',
   '/static/js/appConfig.js',
   '/static/js/ui.js?v=20260916largetoolscroll1',
@@ -105,7 +105,7 @@ const PRECACHE = [
   '/static/js/censor.js',
   '/static/js/settings.js?v=20261204storeddefault1',
   '/static/js/settings/providerHealth.js',
-  '/static/js/admin.js?v=20261204prefnotice1',
+  '/static/js/admin.js?v=20261204backupreview1',
   '/static/js/chatgptSubscriptionUsage.js',
   '/static/js/init.js?v=20260829chatstyle12',
   '/static/js/slashCommands.js?v=20261204prefnotice1',
