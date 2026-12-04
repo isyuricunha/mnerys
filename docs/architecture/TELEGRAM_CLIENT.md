@@ -71,6 +71,24 @@ The connector's private text round-trip, restart and shared Gateway
 history were verified against disposable SQLite and PostgreSQL 17 with a
 synthetic Bot API transport. A live bot remains a separate acceptance step.
 
+## Client parity and recovery
+
+Parity means using the same persisted conversation and turn where the
+operation is supported, not exposing every Web or CLI control in Telegram.
+
+| Capability | Telegram | Web and CLI | Local evidence and limits |
+| --- | --- | --- | --- |
+| Select a conversation and continue it | The confirmed private link selects one saved conversation. Send a new message to continue it; there is no Telegram conversation picker. | Choose the same conversation in Web or use its exact session ID in the CLI. | `test_telegram_runtime_roundtrip.py` exercises the shared Gateway transcript and restart with a synthetic Bot API and model. It does not certify delivery by a live bot. |
+| Reopen or watch a saved turn | `/status` reports link state, not turn state. Typing indicates activity; it is not a text stream. Telegram receives committed final text, not a replay of turn events. `/resume` is not implemented. | Reopen the exact saved turn in Web or use CLI `turns status`, `turns watch`, or `turns replay`. These read existing state without restarting inference. | The [CLI recovery guide](../cli.md#reopen-a-turn) describes the read-only controls. `test_telegram_reply_delivery.py` checks committed delivery and restart without duplicate sends; delivery recovery is not a command to restart a turn. |
+| Stop a running turn | `/cancel` is not implemented. Unlinking, archiving, or closing Telegram is not cancellation of an already-running turn. | Use the original active Web composer’s stop control if available, or CLI `turns cancel TURN_ID --session SESSION_ID` for the exact active Gateway turn. Stopping a saved-turn watch only stops watching. | `test_live_cancellation_requests_the_exact_turn` checks the CLI request against a local Gateway fixture, not cancellation across Telegram and a live worker. Cancellation does not undo earlier effects. |
+| Archive or restore | Archive pauses the paired route; restoring it allows fresh input, not replay of inputs or pending replies already set aside. | Archive or restore the same saved conversation in Web or CLI. | `test_telegram_archived_session.py` covers the link and delivery boundary with disposable storage and a synthetic transport. |
+| Review a pending action | Only an explicitly transferred, opted-in native Notes review can be decided. The resulting action output is not sent back to Telegram. | Start the transfer in signed-in Web. Use the original saved turn to inspect its record; a CLI chat credential does not grant decision authority. | `test_telegram_notes_continuation.py` exercises the original durable decision path with a synthetic Bot API. It does not establish parity for other approval types or live Telegram. |
+
+If a Telegram reply is missing, open the exact conversation in Web or CLI
+and check the saved turn before sending another prompt. A committed reply
+may already exist even when Telegram delivery is unconfirmed. A new Telegram
+message is new input; it does not resume or replay the earlier turn.
+
 ## Text and image attachments
 
 A linked private chat can send a UTF-8 `.txt` or `.md` document of up to
