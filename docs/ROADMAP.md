@@ -1004,7 +1004,9 @@ writer fence before enabling this connector.
 
 The native `/status` command reports the exact paired link as active or
 paused by archiving without exposing conversation metadata or starting a
-turn. Synthetic Bot API fixtures cover both states and at-most-once replies.
+turn. `/help` in the same verified private chat describes the existing
+status controls, or tells the owner to restore an archived conversation.
+Synthetic Bot API fixtures cover both states and at-most-once replies.
 Signed-in Web and authenticated CLI can reopen an exact saved turn. In an
 active private Telegram link, replying to the sender's original recent
 message with `/turnstatus` reads only its saved state; it does not expose
@@ -1018,7 +1020,11 @@ acknowledgment does not prove a person received or read the reply.
 In native restart tests, a simulated lost Bot API acknowledgement stays
 unconfirmed, while an explicit rejection stays failed. Telegram reports
 each exact delivery state after restart, and Web and CLI still show the
-completed answer. Neither case resends the reply or reruns the model. Scheduled notification history
+completed answer. Neither case resends the reply or reruns the model.
+For a multipart reply, the native test loses acknowledgement of a
+middle part after the first was accepted. The first receipt stays
+confirmed; Telegram neither repeats it nor attempts the tail after
+restart. Web and CLI keep the full saved answer. Scheduled notification history
 is owner-scoped in Web/CLI/TUI; Telegram push delivery is not implemented. Conversation pairing is
 not permission to export account-wide notifications or private turn links.
 See [scheduled notification behavior and limits](architecture/TELEGRAM_CLIENT.md#scheduled-notifications).
@@ -1285,7 +1291,10 @@ in the TUI archive picker, selecting the stale result keeps the current
 draft and focus. Opening the restored conversation requires a new
 selection from the active list. A stale CLI history offset reports the
 latest available offset without automatically fetching or changing the
-requested page.
+requested page. A CLI conversation edit with a reviewed revision only
+reports success after the Gateway confirms the next revision and the
+requested settings it can compare exactly. An unconfirmed edit is not
+retried.
 Installed `chat --json` emits one JSON result only after confirming
 the saved final text and completion event. Failure or cancellation
 does not print a partial or successful JSON result.
@@ -1294,6 +1303,11 @@ opening. If it disappeared, the original composer keeps its draft
 and focus; a concurrently restored hit stays read-only.
 For model edits, the highlighted conversation must also be the
 open active conversation. The keyboard picker shows its exact ID.
+After an unconfirmed change, `R` reads the latest routes and revision
+for that conversation without another write. The user must explicitly
+select a route again. At phone width, keyboard opening of the Web
+picker focuses search and Escape returns to the trigger; a touch tap
+does not request keyboard focus.
 In Web agent settings, if a selected profile can no longer be read,
 the picker and unsaved draft stay on the previously loaded profile;
 signed-in Chromium covers desktop and phone viewports. The Web Default
@@ -1462,6 +1476,13 @@ configured provider. Browser first-admin setup, token creation and
 a fresh sign-in after restart shared the same saved checklist with
 the installed CLI. This check used Linux AMD64 and local SQLite; it
 does not establish provider, vector-store, clean-OS or ARM readiness.
+A separate fresh CPython 3.12 installation exposed an HTTP 500 with
+FastAPI 0.165.1 and OpenTelemetry API 1.46.0 even though dependency
+metadata passed. The requirements now exclude that incompatible API
+range until FastAPI supports the stabilized logger signature. The
+default HTTP middleware regression and a native startup with
+OpenTelemetry 1.45.3 passed, including login and saved checklist after
+restart. This does not claim a provider connection or container boot.
 A
 separate offline rehearsal used the documented per-user source install
 on CPython 3.11.18 for both base CLI and the optional Textual extra.

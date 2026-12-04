@@ -82,7 +82,10 @@ active or paused by archiving. The response contains no conversation title,
 model, or history. An unlinked or retired account receives no status reply.
 It is an optional reply after the update is acknowledged locally: if delivery
 cannot be confirmed, send a fresh `/status` rather than expecting a retry.
-It does not start a turn. `/cancel` and `/resume` are not implemented.
+It does not start a turn. Send `/help` in the same verified private
+chat for a short command guide, or restore instructions if archived.
+If its delivery is uncertain, send a new `/help`; it is not automatically
+retried. `/cancel` and `/resume` are not implemented in Telegram.
 
 To check one turn, use Telegram's **Reply** action on your own original
 message in the currently linked private chat and send `/turnstatus` within
