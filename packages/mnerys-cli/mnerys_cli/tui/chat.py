@@ -11,8 +11,8 @@ import uuid
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.message import Message
-from textual.screen import Screen
-from textual.widgets import Select, TextArea
+from textual.screen import ModalScreen, Screen
+from textual.widgets import Label, Select, TextArea
 
 from mnerys_cli.errors import MnerysCliError
 from mnerys_cli.tui.events import TurnTracker
@@ -58,6 +58,145 @@ class ChatInput(TextArea):
         self.insert("\n")
 
 
+_HISTORY_PAGE_SIZE = 200
+
+
+def _history_page(detail: object, session_id: str) -> tuple[int, int, int] | None:
+    """Validate the bounded Gateway page and exact conversation receipt."""
+    if not isinstance(detail, dict):
+        return None
+    session = detail.get("session")
+    if not isinstance(session, dict) or session.get("id") != session_id:
+        return None
+    offset, limit, total = (detail.get(key) for key in ("offset", "limit", "total"))
+    if not all(type(value) is int for value in (offset, limit, total)):
+        return None
+    if not 0 <= offset <= total or not 1 <= limit <= 500:
+        return None
+    history = detail.get("history")
+    if not isinstance(history, list) or len(history) > min(limit, total - offset):
+        return None
+    if not all(isinstance(entry, dict) for entry in history):
+        return None
+    if detail.get("has_more_before") is not (offset > 0):
+        return None
+    if detail.get("has_more_after") is not (offset + limit < total):
+        return None
+    return offset, limit, total
+
+
+def _history_widget(entry: dict) -> UserMessage | AssistantMessage | None:
+    content = entry.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return None
+    if entry.get("role") == "user":
+        return UserMessage(content)
+    if entry.get("role") == "assistant":
+        return AssistantMessage()
+    return None
+
+
+class SavedHistoryScreen(ModalScreen[None]):
+    """Read-only pages never replace live history or the unsent composer."""
+
+    BINDINGS = [
+        Binding("escape", "close", "Close", priority=True),
+        Binding("left", "previous", "Older", priority=True),
+        Binding("right", "next", "Newer", priority=True),
+    ]
+    DEFAULT_CSS = """
+    SavedHistoryScreen { align: center middle; }
+    SavedHistoryScreen #history-panel {
+        width: 90%;
+        height: 90%;
+        padding: 0 1;
+        border: round $primary;
+        background: $surface;
+    }
+    SavedHistoryScreen #history-page { height: 1fr; }
+    SavedHistoryScreen Label { height: auto; width: 1fr; }
+    """
+
+    def __init__(self, client, session_id: str, offset: int):
+        super().__init__()
+        self.client = client
+        self.session_id = session_id
+        self._initial_offset = offset
+        self._page: tuple[int, int, int] | None = None
+        self._busy = False
+        self._history_dismissed = False
+
+    def compose(self):
+        with Vertical(id="history-panel"):
+            yield Label("Saved conversation history · Read only", markup=False)
+            yield Label("Loading saved history…", id="history-status", markup=False)
+            yield VerticalScroll(id="history-page", can_focus=True)
+            yield Label("← Older · → Newer · ↑↓ Scroll · Esc Close", markup=False)
+
+    def on_mount(self) -> None:
+        self.query_one("#history-page", VerticalScroll).focus()
+        self._request_page(self._initial_offset)
+
+    def action_close(self) -> None:
+        self._history_dismissed = True
+        self.dismiss(None)
+
+    def action_previous(self) -> None:
+        if self._page is not None:
+            offset, limit, _ = self._page
+            if offset:
+                self._request_page(max(0, offset - limit))
+
+    def action_next(self) -> None:
+        if self._page is not None:
+            offset, limit, total = self._page
+            if offset + limit < total:
+                self._request_page(offset + limit)
+
+    def _request_page(self, offset: int) -> None:
+        if not self._busy and not self._history_dismissed:
+            self._busy = True
+            self.query_one("#history-status", Label).update("Loading saved history…")
+            self.run_worker(self._load_page(offset), group="saved-history")
+
+    async def _load_page(self, offset: int) -> None:
+        try:
+            try:
+                detail = await self.client.session_detail(
+                    self.session_id, limit=_HISTORY_PAGE_SIZE, offset=offset,
+                )
+            except MnerysCliError:
+                detail = None
+            if self._history_dismissed or not self.is_mounted:
+                return
+            notice = self.query_one("#history-status", Label)
+            page = _history_page(detail, self.session_id)
+            if page is None or page[0] != offset or page[1] != _HISTORY_PAGE_SIZE:
+                notice.update("Could not confirm this page. Close and reopen to refresh.")
+                return
+            panel = self.query_one("#history-page", VerticalScroll)
+            await panel.remove_children()
+            if self._history_dismissed:
+                return
+            for entry in detail["history"]:
+                widget = _history_widget(entry)
+                if widget is not None:
+                    await panel.mount(widget)
+                    if isinstance(widget, AssistantMessage):
+                        widget.set_text(entry["content"])
+            if self._history_dismissed:
+                return
+            self._page = page
+            start, limit, total = page
+            panel.scroll_home(animate=False, force=True)
+            status = f"History records {start + 1}–{min(start + limit, total)} of {total}." if total else "No saved history."
+            if total and not detail["history"]:
+                status += " No visible messages on this page."
+            notice.update(status)
+        finally:
+            self._busy = False
+
+
 class ChatScreen(Screen[None]):
     """One Gateway session's conversation."""
 
@@ -68,6 +207,7 @@ class ChatScreen(Screen[None]):
         Binding("ctrl+s", "open_sessions", "Sessions", priority=True, show=False),
         Binding("f6", "open_saved_turns", "Saved turns", priority=True, show=False),
         Binding("f7", "open_notification_history", "Notification history", priority=True, show=False),
+        Binding("f9", "open_saved_history", "Saved history", priority=True),
         Binding("a", "approve", "Approve", priority=True, show=False),
         Binding("d", "deny", "Deny", priority=True, show=False),
     ]
@@ -83,6 +223,7 @@ class ChatScreen(Screen[None]):
         self.session_name = session_name
         self._search_preview = search_preview
         self._initial_history = initial_history
+        self._history_offset = 0
         self._session_archived = False
         self.session_model: str | None = None
         self.session_endpoint_id: str | None = None
@@ -259,11 +400,30 @@ class ChatScreen(Screen[None]):
             )
             return
         meta = detail.get("session") if isinstance(detail, dict) else None
-        if not isinstance(meta, dict) or (self._search_preview and meta.get("id") != self.session_id):
+        if not isinstance(meta, dict) or meta.get("id") != self.session_id:
             await self.conversation.mount(
                 SystemNotice("Could not confirm the selected conversation.", tone="error"),
             )
             return
+        page = _history_page(detail, self.session_id)
+        if page and detail["has_more_after"]:
+            offset = max(0, page[2] - _HISTORY_PAGE_SIZE)
+            try:
+                latest = await self.client.session_detail(
+                    self.session_id, limit=_HISTORY_PAGE_SIZE, offset=offset,
+                )
+            except MnerysCliError:
+                latest = None
+            receipt = _history_page(latest, self.session_id)
+            if receipt and receipt[:2] == (offset, _HISTORY_PAGE_SIZE) and not latest["has_more_after"]:
+                detail, page, meta = latest, receipt, latest["session"]
+            else:
+                await self.conversation.mount(SystemNotice(
+                    "Latest saved history could not be confirmed. Press F9 to browse.", tone="pending",
+                ))
+        self._history_offset = ((page[2] - 1) // _HISTORY_PAGE_SIZE) * _HISTORY_PAGE_SIZE if page and page[0] else 0
+        if page and page[0]:
+            await self.conversation.mount(SystemNotice("Showing recent history. Press F9 for older pages."))
         if type(meta.get("archived")) is bool:
             self._session_archived = meta["archived"]
             self.query_one(ChatInput).disabled = self._session_archived or self._search_preview
@@ -275,6 +435,12 @@ class ChatScreen(Screen[None]):
         for entry in detail.get("history", []):
             await self._mount_history_entry(entry)
         self.conversation.scroll_end(animate=False, force=True)
+
+    def action_open_saved_history(self) -> None:
+        self.app.push_screen(
+            SavedHistoryScreen(self.client, self.session_id, self._history_offset),
+            callback=lambda _: self._focus_composer(),
+        )
 
     def action_open_saved_turns(self) -> None:
         self.app.push_screen(
@@ -381,16 +547,11 @@ class ChatScreen(Screen[None]):
         await self.app.push_screen(new_chat)
 
     async def _mount_history_entry(self, entry: dict) -> None:
-        role = str(entry.get("role", ""))
-        content = entry.get("content", "")
-        if not isinstance(content, str) or not content.strip():
-            return
-        if role == "user":
-            await self.conversation.mount(UserMessage(content))
-        elif role == "assistant":
-            block = AssistantMessage()
-            await self.conversation.mount(block)
-            block.set_text(content)
+        widget = _history_widget(entry)
+        if widget is not None:
+            await self.conversation.mount(widget)
+            if isinstance(widget, AssistantMessage):
+                widget.set_text(entry["content"])
 
     async def on_chat_input_submitted(self, event: ChatInput.Submitted) -> None:
         await self.send_user_message(event.text)
