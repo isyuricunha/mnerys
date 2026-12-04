@@ -926,8 +926,12 @@ session incarnation no longer matches. This was tested against a
 disposable SQLite database, including a concurrent claim and restart.
 Private text dispatch uses the same persisted Gateway composer as CLI.
 A Telegram update reserves one durable turn; retries return its state
-without rerunning it or interrupting an active local turn. Saved text was
-continued over the CLI API in an isolated SQLite fixture. No callback
+without rerunning it or interrupting an active local turn. A native Gateway
+test restarts the process and opens the same Telegram-origin turn in a
+signed-in Web page and installed CLI and TUI. An exact original-message
+`/turnstatus` confirms the saved delivery after restart, without invoking
+the model or resending the answer. The test uses disposable SQLite and
+loopback Bot API and model fixtures, not live services. No callback
 authority or private profile documents are granted. The native Bot API
 adapter sends only committed final text, and stores durable message
 receipts per part. A lost acknowledgement stays unknown instead of
@@ -1221,7 +1225,9 @@ creating or switching conversations waits until the turn finishes or is
 cancelled. In the Web workspace picker, typing a path does not allow saving it
 until it has been browsed and confirmed; older browse responses cannot
 overwrite newer input. The installed CLI verified the persisted folder in
-local desktop and phone-viewport Chromium tests.
+local desktop and phone-viewport Chromium tests. The primary Library
+Archive also discards delayed results from a previous modal opening; a
+conversation restored during that request stays out of the reopened list.
 
 The keyboard TUI can list the exact conversation's recent saved turns
 and open a selected turn through the same read-only Gateway projection
