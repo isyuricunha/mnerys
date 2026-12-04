@@ -153,13 +153,13 @@ async def test_poll_does_not_remove_an_existing_webhook_or_advance_offset(sqlite
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("command_entity", (False, True))
-async def test_unimplemented_bot_command_is_acknowledged_without_starting_a_turn(sqlite, monkeypatch, command_entity):
+@pytest.mark.parametrize(("text", "command_entity"), (("/cancel", False), ("/cancel", True), ("/help", False)))
+async def test_unimplemented_bot_command_is_acknowledged_without_starting_a_turn(sqlite, monkeypatch, text, command_entity):
     enrollment = SqlTelegramEnrollment(sqlite, BOT, clock=lambda: BASE_TIME)
     _enroll(enrollment)
-    command = _message(10, text="/cancel")
+    command = _message(10, text=text)
     if command_entity:
-        command["message"]["entities"] = [{"type": "bot_command", "offset": 0, "length": 7}]
+        command["message"]["entities"] = [{"type": "bot_command", "offset": 0, "length": len(text)}]
     api = TelegramBotApi(f"{BOT}:synthetic", transport=lambda *_: _result(
         {"ok": True, "result": [command, _message(11, text="Ordinary text")]},
     ))
@@ -183,8 +183,9 @@ async def test_unimplemented_bot_command_is_acknowledged_without_starting_a_turn
 @pytest.mark.asyncio
 @pytest.mark.parametrize("archived", (False, True))
 @pytest.mark.parametrize("suffix", ("", " \n"), ids=("exact", "trailing-whitespace"))
-async def test_private_status_reports_only_current_link_without_starting_a_turn(
-    isolated_legacy_session_database, monkeypatch, archived, suffix,
+@pytest.mark.parametrize("command", ("/status", "/help"))
+async def test_private_command_reports_only_current_link_without_starting_a_turn(
+    isolated_legacy_session_database, monkeypatch, archived, suffix, command,
 ):
     session, _manager, engine, *_ = isolated_legacy_session_database
     factory = sessionmaker(bind=engine)
@@ -197,8 +198,8 @@ async def test_private_status_reports_only_current_link_without_starting_a_turn(
             db.get(Session, session.id).archived = True
 
     def status(update_id, **kwargs):
-        item = _message(update_id, text="/status" + suffix, **kwargs)
-        item["message"]["entities"] = [{"type": "bot_command", "offset": 0, "length": 7}]
+        item = _message(update_id, text=command + suffix, **kwargs)
+        item["message"]["entities"] = [{"type": "bot_command", "offset": 0, "length": len(command)}]
         return item
 
     foreign = status(10, actor=ACTOR + 1)
@@ -207,7 +208,7 @@ async def test_private_status_reports_only_current_link_without_starting_a_turn(
     old = status(12)
     old["message"]["date"] = BASE_TIME
     with_argument = status(13)
-    with_argument["message"]["text"] = "/status detail"
+    with_argument["message"]["text"] = command + " detail"
     items = [foreign, topic, old, with_argument, status(14)]
     posted = []
     cursor = SqlTelegramPollCursor(factory, BOT)
@@ -242,11 +243,15 @@ async def test_private_status_reports_only_current_link_without_starting_a_turn(
     assert posted == []
     assert await cycle() == TelegramPollCycle(1, 0, 0, paused=False)
     assert await cycle() == TelegramPollCycle(0, 0, 0, paused=False)
-    assert posted == ([
-        "Telegram link paused: restore the conversation in Mnerys to continue."
-    ] if archived else [
-        "This Telegram chat is linked to an active Mnerys conversation."
-    ])
+    expected = "This Telegram chat is linked to an active Mnerys conversation."
+    if archived:
+        expected = "Telegram link paused: restore the conversation in Mnerys to continue."
+    elif command == "/help":
+        expected = (
+            "Use /status to check this link. Reply to your original message with /turnstatus "
+            "to check that turn and its reply delivery. To cancel a turn, use Mnerys outside Telegram."
+        )
+    assert posted == [expected]
     with factory() as db:
         assert db.get(Session, session.id).archived is archived
     services.auth_manager.users.clear()

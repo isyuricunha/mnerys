@@ -34,11 +34,11 @@ class TelegramPollCycle:
     paused: bool
 
 
-def _reply_to_link_status(
+def _reply_to_link_command(
     services: Any, update: TelegramInbound, *, api: TelegramBotApi, enrollment: SqlTelegramEnrollment, now: int,
 ) -> None:
     require_telegram_inbound(update)
-    if (update.kind != "link_status" or update.bot_id != api.bot_id
+    if (update.kind not in ("link_status", "link_help") or update.bot_id != api.bot_id
             or update.sender_id != update.chat_id or update.thread_id is not None):
         return
     try:
@@ -55,7 +55,11 @@ def _reply_to_link_status(
     if state == "archived":
         message = "Telegram link paused: restore the conversation in Mnerys to continue."
     elif state == "active":
-        message = "This Telegram chat is linked to an active Mnerys conversation."
+        message = (
+            "Use /status to check this link. Reply to your original message with /turnstatus "
+            "to check that turn and its reply delivery. To cancel a turn, use Mnerys outside Telegram."
+            if update.kind == "link_help" else "This Telegram chat is linked to an active Mnerys conversation."
+        )
     else:
         return
     try:
@@ -152,13 +156,13 @@ async def run_telegram_poll_cycle(
                     accept_polled_update, item, bindings=enrollment,
                     private_status_binding=enrollment.private_status_binding, notify_unsupported_document=True,
                 )
-                if update is not None and update.kind == "link_status":
+                if update is not None and update.kind in ("link_status", "link_help"):
                     # Record the command before sending any optional reply. A crash or lost
                     # acknowledgement must not repeat a message after restart.
                     position = await asyncio.to_thread(cursor.advance, position, item, now=int(clock()))
                     handled += 1
                     await asyncio.to_thread(
-                        _reply_to_link_status, services, update, api=api, enrollment=enrollment, now=int(clock()),
+                        _reply_to_link_command, services, update, api=api, enrollment=enrollment, now=int(clock()),
                     )
                     continue
                 if update is not None and update.kind == "turn_status" and turn_statuses is not None:
