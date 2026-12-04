@@ -22,6 +22,7 @@ from mnerys_cli.tui.notifications import NotificationHistoryScreen
 from mnerys_cli.tui.onboarding import OnboardingStatusScreen
 from mnerys_cli.tui.saved_turns import SavedTurnsScreen
 from mnerys_cli.tui.workflows import WorkflowListScreen
+from mnerys_cli.tui.working_directory import WorkingDirectoryScreen
 from mnerys_cli.tui.widgets import (
     AssistantMessage,
     SystemNotice,
@@ -237,6 +238,7 @@ class ChatScreen(Screen[None]):
         Binding("ctrl+f", "open_search", "Search saved messages", priority=True, show=False),
         Binding("ctrl+s", "open_sessions", "Sessions", priority=True, show=False),
         Binding("f2", "open_onboarding", "Setup checklist", priority=True, show=False),
+        Binding("f3", "open_working_directory", "Saved working directory", priority=True, show=False),
         Binding("f4", "open_workflows", "Saved workflows", priority=True, show=False),
         Binding("f6", "open_saved_turns", "Saved turns", priority=True, show=False),
         Binding("f7", "open_notification_history", "Notification history", priority=True, show=False),
@@ -477,6 +479,9 @@ class ChatScreen(Screen[None]):
 
     def action_open_onboarding(self) -> None:
         self.app.push_screen(OnboardingStatusScreen(self.client))
+
+    def action_open_working_directory(self) -> None:
+        self.app.push_screen(WorkingDirectoryScreen(self.client, self.session_id))
 
     def action_open_workflows(self) -> None:
         self.app.push_screen(
