@@ -139,3 +139,32 @@ async def test_workflow_run_reader_rejects_unconfirmed_receipts(response):
     async with AsyncGatewayClient("http://gateway.test", "tok", transport=httpx.MockTransport(dispatch)) as client:
         with pytest.raises(MnerysCliError):
             await client.workflow_runs("selected", limit=2)
+
+
+async def test_workflow_run_tui_distinguishes_recovered_outcome_from_normal_abort():
+    from textual.app import App
+
+    from mnerys_cli.tui.workflows import WorkflowRunsScreen
+
+    class ReadOnlyClient:
+        async def workflow_runs(self, workflow_id, *, limit):
+            assert workflow_id == "selected"
+            assert limit > 0
+            common = {"started_at": "2026-12-04T10:00:00Z", "finished_at": None}
+            return {"has_more": False, "runs": [
+                {**common, "id": "recovered", "status": "aborted",
+                 "worker_outcome_unconfirmed": True, "error": "private worker details"},
+                {**common, "id": "ordinary", "status": "aborted"},
+                {**common, "id": "active", "status": "running", "worker_lease_expired": True},
+            ]}
+
+    app = App()
+    async with app.run_test(size=(96, 24)) as pilot:
+        app.push_screen(WorkflowRunsScreen(ReadOnlyClient(), "selected"))
+        await _screen_contains(pilot, "Showing 3 saved runs.")
+        rows = str(app.screen.query_one("#workflow-runs-rows", Label).render()).splitlines()
+        assert "Worker stopped responding; final outcome not confirmed. Check before rerunning." in rows[0]
+        assert "private worker details" not in rows[0]
+        assert rows[1] == "ordinary · aborted · Started: 2026-12-04T10:00:00Z"
+        assert "Worker lease expired; outcome unconfirmed." in rows[2]
+        assert "Check before rerunning." not in rows[2]

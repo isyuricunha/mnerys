@@ -235,6 +235,8 @@ class WorkflowRunsScreen(ModalScreen[None]):
                 fields.append("Stop requested; waiting for the worker.")
             if row.get("worker_lease_expired"):
                 fields.append("Worker lease expired; outcome unconfirmed.")
+            if status == "aborted" and row.get("worker_outcome_unconfirmed") is True:
+                fields.append("Worker stopped responding; final outcome not confirmed. Check before rerunning.")
             lines.append(" · ".join(fields))
         self.query_one("#workflow-runs-rows", Label).update("\n".join(lines))
         self.query_one("#workflow-runs-body", VerticalScroll).scroll_home(animate=False)
