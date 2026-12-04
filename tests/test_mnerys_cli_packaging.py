@@ -448,7 +448,7 @@ async def main():
             for _ in range(40):
                 await pilot.pause(0.05)
                 texts = " | ".join(str(s.render()) for s in app.query(Static))
-                if "connected as default profile" in texts:
+                if "connected · connection: unnamed" in texts:
                     print("TUI-OK")
                     return
         raise AssertionError(f"never connected: {texts}")

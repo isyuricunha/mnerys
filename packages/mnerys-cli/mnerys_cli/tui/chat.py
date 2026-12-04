@@ -12,6 +12,7 @@ from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.message import Message
 from textual.screen import ModalScreen, Screen
+from textual.content import Content
 from textual.widgets import Label, Select, TextArea
 
 from mnerys_cli.errors import MnerysCliError
@@ -27,7 +28,9 @@ from mnerys_cli.tui.widgets import (
     AssistantMessage,
     SystemNotice,
     UserMessage,
+    connection_profile_label,
     safe_markup,
+    strip_control,
     tracker_status_line,
     tool_line,
 )
@@ -372,9 +375,9 @@ class ChatScreen(Screen[None]):
             self._render_reasoning_preference()
 
     def _update_header(self) -> None:
-        name = safe_markup(self.session_name or self.session_id)
-        model = safe_markup(self.session_model or "default")
-        route = f" · route {safe_markup(self.session_endpoint_id)}" if self.session_endpoint_id else ""
+        name = strip_control(self.session_name or self.session_id)
+        model = strip_control(self.session_model or "default")
+        route = f" · route {strip_control(self.session_endpoint_id)}" if self.session_endpoint_id else ""
         limits = self.model_limits or {}
         def fmt(field, source):
             value = limits.get(field)
@@ -394,10 +397,13 @@ class ChatScreen(Screen[None]):
         if self._search_preview and not archived:
             archived = " · read-only preview"
         keys = "escape close preview" if self._search_preview else "ctrl+s sessions · ctrl+f search · ctrl+r reasoning"
-        self.header.update(
-            f"[b]{name}[/]  [class='help-line']model {model}{route} · "
-            f"{size}{archived} · {keys}[/]"
-        )
+        connection = connection_profile_label(getattr(self.app, "profile", None))
+        self.header.update(Content.from_markup(
+            "[b]$name[/]  [class='help-line']model $model$route · connection: $connection · "
+            "$size$archived · $keys[/]",
+            name=name, model=model, route=route, connection=connection,
+            size=size, archived=archived, keys=keys,
+        ))
 
     def _limit_route(self) -> tuple[str | None, str | None, int | None]:
         return self.session_model, self.session_endpoint_id, self.session_revision

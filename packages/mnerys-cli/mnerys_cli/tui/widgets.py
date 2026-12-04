@@ -32,6 +32,15 @@ def safe_markup(value: object) -> str:
     return escape(strip_control(value))
 
 
+def connection_profile_label(profile: object) -> str:
+    """Display the local profile selection, never an inferred account or persona."""
+    if profile is None:
+        return "unnamed"
+    if isinstance(profile, str) and profile.isprintable():
+        return f"named profile {profile}"
+    return "profile name unavailable"
+
+
 class UserMessage(Static):
     """One user message, rendered literally."""
 

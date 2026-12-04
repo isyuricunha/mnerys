@@ -8,6 +8,7 @@ Gateway returns and owns no session, policy or approval state.
 import sys
 
 from textual.app import App, ComposeResult
+from textual.content import Content
 from textual.binding import Binding
 from textual.containers import Vertical
 from textual.screen import ModalScreen
@@ -229,7 +230,7 @@ class MnerysTui(App[None]):
             self._refreshing = False
 
     async def _refresh_connection(self) -> None:
-        from mnerys_cli.tui.widgets import safe_markup
+        from mnerys_cli.tui.widgets import connection_profile_label, safe_markup
         status = self.query_one("#connection-status", Static)
         detail = self.query_one("#dashboard-detail", Static)
         code, _body = await self.client.health()
@@ -245,7 +246,7 @@ class MnerysTui(App[None]):
             status.update(f"Gateway rejected the connection: {safe_markup(exc)}")
             return
         status.add_class("ok")
-        status.update(f"connected as {safe_markup(self.profile or 'default')} profile")
+        status.update(Content(f"connected · connection: {connection_profile_label(self.profile)}"))
         detail.update(
             f"[b]Endpoint[/b] {safe_markup(self.endpoint)}\n"
             f"[b]Version[/b] {safe_markup(self._version())}\n"
