@@ -60,8 +60,16 @@ def load_profiles(root: Path | None = None) -> dict:
         raise ConfigError("The mnerys configuration file is not readable JSON") from exc
     if not isinstance(data, dict):
         raise ConfigError("The mnerys configuration file is malformed")
-    data.setdefault("active", None)
-    data.setdefault("profiles", {})
+    active = data.setdefault("active", None)
+    profiles = data.setdefault("profiles", {})
+    if ((active is not None and not isinstance(active, str))
+            or not isinstance(profiles, dict)
+            or any(
+                not isinstance(entry, dict)
+                or (entry.get("endpoint") is not None and not isinstance(entry["endpoint"], str))
+                for entry in profiles.values()
+            )):
+        raise ConfigError("The mnerys configuration file is malformed")
     return data
 
 
