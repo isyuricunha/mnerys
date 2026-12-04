@@ -752,7 +752,20 @@ class GatewayClient:
                 raise ValueError("Invalid workflow schedule filter")
             params["status"] = status_filter
         response = self._request("GET", path, params=params)
-        return self._require_workflow_view(response, key, limit, workflow_id, status_filter)
+        result = self._require_workflow_view(response, key, limit, workflow_id, status_filter)
+        rows = result[key]
+        if len(rows) > limit:
+            raise MnerysCliError("Gateway returned an invalid workflow view")
+        # A persisted row has one printable, distinct identity. Do not
+        # silently deduplicate an ambiguous page or return a partial result.
+        seen: set[str] = set()
+        for row in rows:
+            identifier = row["id"]
+            if (not isinstance(identifier, str) or not identifier or not identifier.isprintable()
+                    or identifier != identifier.strip() or identifier in seen):
+                raise MnerysCliError("Gateway returned an invalid workflow view")
+            seen.add(identifier)
+        return result
 
     @staticmethod
     def _require_workflow_view(

@@ -503,7 +503,10 @@ mnerys workflows notifications --json
 Filter the workflow list by `active` or `paused`, like the Web Tasks status
 chips. The Gateway applies the filter before taking the page, so the CLI
 does not overlook a match that falls outside the unfiltered result or
-assume an older server honored the filter.
+assume an older server honored the filter. Passive workflow lists, run
+history and notification receipts refuse pages larger than the requested
+limit or rows without distinct, printable IDs. An invalid page produces
+an error rather than partial terminal or JSON output.
 
 The normal run output labels both start and finish times, matching the saved
 Web history. A currently queued run shows when it entered the queue, not

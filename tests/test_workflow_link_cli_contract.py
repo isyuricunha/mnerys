@@ -222,3 +222,37 @@ def test_workflow_cli_refuses_invalid_recovered_worker_state(status, flag):
     })
     with pytest.raises(MnerysCliError, match="invalid workflow view"):
         GatewayClient._require_workflow_view(response, "runs", 10, "garden")
+
+
+@pytest.mark.parametrize("view,key,tail", (
+    ("list", "workflows", []),
+    ("runs", "runs", ["garden"]),
+    ("notifications", "notifications", []),
+))
+@pytest.mark.parametrize("rows,limit", (
+    ([{"id": "first"}, {"id": "second"}], 1),
+    ([{"id": "same"}, {"id": "same"}], 2),
+    ([{}], 1),
+    ([{"id": ""}], 1),
+    ([{"id": " "}], 1),
+    ([{"id": "run\nnotice"}], 1),
+))
+def test_cli_passive_workflow_rejects_ambiguous_page(monkeypatch, tmp_path, capsys, view, key, tail, rows, limit):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("MNERYS_TOKEN", "fixture-workflow-token")
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200, json={key: rows, "has_more": False})
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token, **kwargs: GatewayClient(
+        endpoint, token, transport=httpx.MockTransport(respond), **kwargs,
+    ))
+    assert main(["workflows", view, *tail, "--limit", str(limit), "--json"]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "invalid workflow view" in output.err
+    assert len(requests) == 1 and requests[0].method == "GET"
+    assert dict(requests[0].url.params) == {"limit": str(limit)}
