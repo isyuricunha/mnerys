@@ -53,6 +53,20 @@ def _local_bot_api(path, body, *, timeout):
         connection.close()
 
 
+def _local_file_download(path, limit):
+    expected_prefix = "/file/bot"
+    if not path.startswith(expected_prefix) or not path.endswith("/documents/input.txt"):
+        raise ValueError("Unexpected fixture file route")
+    connection = HTTPConnection("127.0.0.1", _FIXTURE_PORT, timeout=3)
+    try:
+        connection.request("GET", "/fixture-file/documents/input.txt")
+        response = connection.getresponse()
+        return response.status, response.read(limit + 1)
+    finally:
+        connection.close()
+
+
 telegram_bot_api._send_https = _local_bot_api
+telegram_bot_api._download_https = _local_file_download
 
 from app import app  # noqa: E402,F401
