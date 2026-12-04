@@ -18,18 +18,23 @@
   let generation = 0;
   let active = false;
   let terminal = false;
+  let awaitingReview = panel.hasAttribute('data-awaiting-review');
   let deadline = 0;
   let cursor = 0;
   let previewChars = 0;
   let timer;
   let inflight;
 
+  function idleLabel() {
+    return terminal ? 'Finished watching' : awaitingReview ? 'Check review status' : 'Watch status';
+  }
+
   function stop(message) {
     active = false;
     generation++;
     clearTimeout(timer);
     inflight?.abort();
-    button.textContent = terminal ? 'Finished watching' : 'Watch status';
+    button.textContent = idleLabel();
     button.disabled = terminal;
     detail.textContent = message;
   }
@@ -37,7 +42,9 @@
   async function check(epoch) {
     if (!active || epoch !== generation) return;
     if (performance.now() >= deadline) {
-      stop('Stopped after two minutes. The turn may still be running.');
+      stop(awaitingReview
+        ? 'Could not confirm the review status. Check again or reload.'
+        : 'Stopped after two minutes. The turn may still be running.');
       return;
     }
     if (document.hidden) {
@@ -59,6 +66,7 @@
       const view = await result.json();
       if (
         view.turn_id !== panel.dataset.turnId || !labels.has(view.status)
+        || (awaitingReview && !['awaiting_approval', 'approval_decided'].includes(view.status))
         || (view.text !== null && (view.status !== 'completed' || typeof view.text !== 'string'))
         || !Number.isInteger(view.next_after_text) || view.next_after_text < cursor || view.next_after_text > 10000000
         || typeof view.preview !== 'string' || view.preview.length > 32768
@@ -86,6 +94,11 @@
         answer.hidden = false;
         empty.hidden = true;
       }
+      if (view.status === 'awaiting_approval') {
+        awaitingReview = true;
+        stop('Check again after the review is decided. This page cannot approve or deny it.');
+        return;
+      }
       if (view.status !== 'running') {
         terminal = true;
         stop('Saved status is up to date.');
@@ -97,7 +110,9 @@
         preview.hidden = true;
         partialText.textContent = '';
         empty.hidden = false;
-        stop('Could not confirm the status. Reload or watch again.');
+        stop(awaitingReview
+          ? 'Could not confirm the review status. Check again or reload.'
+          : 'Could not confirm the status. Reload or watch again.');
       }
     } finally {
       clearTimeout(requestTimeout);
@@ -105,10 +120,11 @@
     }
   }
 
+  button.textContent = idleLabel();
   button.hidden = false;
   button.addEventListener('click', () => {
     if (active) {
-      stop('Stopped watching. The turn was not cancelled.');
+      if (!awaitingReview) stop('Stopped watching. The turn was not cancelled.');
       return;
     }
     if (!terminal) {
@@ -118,9 +134,11 @@
       partialText.textContent = '';
       preview.hidden = true;
       empty.hidden = false;
-      deadline = performance.now() + 120000;
-      button.textContent = 'Stop watching';
-      detail.textContent = 'Watching this turn without running the model again. Live preview appears when available.';
+      deadline = performance.now() + (awaitingReview ? 5000 : 120000);
+      button.textContent = awaitingReview ? 'Checking review status…' : 'Stop watching';
+      detail.textContent = awaitingReview
+        ? 'Checking whether the review decision has been recorded.'
+        : 'Watching this turn without running the model again. Live preview appears when available.';
       void check(++generation);
     }
   });

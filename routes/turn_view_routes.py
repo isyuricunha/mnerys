@@ -59,7 +59,8 @@ def turn_view(request: Request, turn_id: str) -> HTMLResponse:
     watch_url = escape(with_asgi_root_path(request.scope, f"/api/v1/turns/{turn_id}/saved-view"), quote=True)
     recent = escape(with_asgi_root_path(request.scope, f"/turns/{turn_id}/conversation"), quote=True)
     approvals = escape(with_asgi_root_path(request.scope, f"/turns/{turn_id}/approvals"), quote=True)
-    can_watch = view["status"] == "running"
+    awaiting_review = view["status"] == "awaiting_approval"
+    can_watch = view["status"] == "running" or awaiting_review
     return HTMLResponse(
         f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -67,7 +68,7 @@ def turn_view(request: Request, turn_id: str) -> HTMLResponse:
 <meta name="robots" content="noindex,nofollow">
 <title>Saved turn · Mnerys</title>
 <link rel="stylesheet" href="{css}">
-</head><body><main data-turn-id="{turn_id}" data-status-url="{watch_url}">
+</head><body><main data-turn-id="{turn_id}" data-status-url="{watch_url}"{" data-awaiting-review" if awaiting_review else ""}>
 <a href="{home}">Back to Mnerys</a>
 <h1>Saved turn</h1>
 <p><strong id="saved-turn-status" aria-live="polite">{status}</strong> · <span>Read only</span></p>
