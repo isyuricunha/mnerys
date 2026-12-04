@@ -10,7 +10,7 @@ from sqlalchemy.orm import sessionmaker
 from core.database import Base, Session, TelegramEnrollment, TelegramPollCursor, TelegramSessionLink
 from src.gateway_admission import GatewayAdmission, Principal, SessionOwnership
 from src.gateway_text_launch import GatewaySessionBusy
-from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryRejected
+from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryRejected, TelegramRateLimited
 from src.telegram_enrollment import SqlTelegramEnrollment
 from src.telegram_ingress import TelegramPolledUpdate, read_polled_pairing_claim
 from src.telegram_poll import TelegramPollCycle, run_telegram_poll_cycle
@@ -251,3 +251,59 @@ async def test_private_status_reports_only_current_link_without_starting_a_turn(
     items.append(status(15))
     assert await cycle() == TelegramPollCycle(1, 0, 0, paused=False)
     assert len(posted) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command_kind", ("status", "pairing"))
+async def test_rate_limited_private_reply_keeps_next_update_pending(sqlite, monkeypatch, command_kind):
+    enrollment = SqlTelegramEnrollment(sqlite, BOT, clock=lambda: BASE_TIME)
+    _enroll(enrollment)
+    if command_kind == "status":
+        command = _message(10, text="/status")
+        command["message"]["entities"] = [{"type": "bot_command", "offset": 0, "length": 7}]
+    else:
+        proof = GatewayAdmission().admit(
+            Principal("alice", "browser"), "session", lambda _: SessionOwnership("alice"),
+        )
+        offer = enrollment.begin(proof)
+        command = _message(10, text="/start " + offer.start_code)
+    items = [command, _message(11)]
+    offsets, attempts, launches = [], [], []
+
+    def transport(path, body):
+        payload = json.loads(body)
+        if path.endswith("/getUpdates"):
+            offsets.append(payload.get("offset"))
+            return _result({"ok": True, "result": [
+                item for item in items if item["update_id"] >= payload.get("offset", 0)
+            ]})
+        assert path.endswith("/sendMessage") and payload["chat_id"] == ACTOR
+        attempts.append(True)
+        return _result({"ok": False, "error_code": 429, "parameters": {"retry_after": 42}}, status=429)
+
+    def start(_services, update, **_options):
+        launches.append(update.update_id)
+        return {"replayed": False}
+
+    monkeypatch.setattr("src.telegram_poll.start_linked_telegram_text", start)
+    clock = lambda: BASE_TIME + 1
+    api = TelegramBotApi(f"{BOT}:synthetic", transport=transport)
+    services = SimpleNamespace(
+        gateway_turn_records=object(), auth_manager=SimpleNamespace(users={"alice": object()}),
+    )
+
+    async def cycle():
+        return await run_telegram_poll_cycle(
+            services, api=api, cursor=SqlTelegramPollCursor(sqlite, BOT),
+            enrollment=enrollment, load_session=lambda _: None, clock=clock,
+        )
+
+    with pytest.raises(TelegramRateLimited) as rate_limit:
+        await cycle()
+    assert rate_limit.value.retry_after == 42
+    assert SqlTelegramPollCursor(sqlite, BOT).read().offset(clock()) == 11
+    assert not launches
+    assert await cycle() == TelegramPollCycle(1, 1, 0, paused=False)
+    assert offsets == [None, 11]
+    assert attempts == [True]  # No retry of the status receipt or one-use verification code.
+    assert launches == [11]

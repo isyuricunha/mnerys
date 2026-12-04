@@ -9,7 +9,7 @@ from typing import Any
 
 from src.gateway_admission import AdmissionDenied
 from src.gateway_text_launch import GatewaySessionBusy
-from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryError
+from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryError, TelegramRateLimited
 from src.telegram_enrollment import SqlTelegramEnrollment, TelegramEnrollmentDenied
 from src.telegram_gateway import (
     is_current_telegram_owner, require_current_private_binding, require_telegram_delivery_window,
@@ -57,6 +57,9 @@ def _reply_to_link_status(
         return
     try:
         api.send_text(update.chat_id, message)
+    except TelegramRateLimited:
+        # The cursor already covers this command; let the poller honor the cooldown.
+        raise
     except TelegramDeliveryError:
         # This passive receipt is an at-most-once attempt; the owner can ask again.
         pass
@@ -89,6 +92,11 @@ async def run_telegram_poll_cycle(
                     await asyncio.to_thread(
                         api.send_text, claim.sender_id, "Mnerys verification code: " + pending.verification_code,
                     )
+                except TelegramRateLimited:
+                    # The one-use claim is resolved. Preserve the rest of the
+                    # batch for the next poll, but never resend this code.
+                    await asyncio.to_thread(cursor.advance, position, item, now=int(clock()))
+                    raise
                 except TelegramDeliveryError:
                     # The one-use code was exchanged already. A lost reply
                     # must not resend it; the owner can start a new pairing.
