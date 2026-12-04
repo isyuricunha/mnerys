@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'mnerys-v40-profile-target';
+const CACHE_NAME = 'mnerys-v41-default-save';
 const OWNED_CACHE = /^mnerys-v[0-9]+-[a-z0-9-]+$/;
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
@@ -84,11 +84,11 @@ const PRECACHE = [
   '/static/js/spinner.js',
   '/static/js/tts-ai.js',
   '/static/js/document.js?v=20261204archiveload1',
-  '/static/js/gallery.js?v=20261204stopview1',
-  '/static/js/chatRenderer.js?v=20261204stopview1',
+  '/static/js/gallery.js?v=20261204defaultsave1',
+  '/static/js/chatRenderer.js?v=20261204defaultsave1',
   '/static/js/codeRunner.js?v=20260831richtexttools91',
-  '/static/js/chatStream.js?v=20261204stopview1',
-  '/static/js/chat.js?v=20261204profiletarget1',
+  '/static/js/chatStream.js?v=20261204defaultsave1',
+  '/static/js/chat.js?v=20261204defaultsave1',
   '/static/js/savedTurnLink.mjs',
   '/static/js/telegramLink.js?v=20261204telegramfocus1',
   '/static/js/onboarding.js?v=20261204onboardingreceipt1',
@@ -97,18 +97,18 @@ const PRECACHE = [
   '/static/js/agentProfiles.js?v=20261204profiletarget1',
   '/static/js/cookbook.js',
   '/static/js/search-chat.js',
-  '/static/js/compare/index.js?v=20261204stopview1',
-  '/static/js/compare/vote.js?v=20261204stopview1',
+  '/static/js/compare/index.js?v=20261204defaultsave1',
+  '/static/js/compare/vote.js?v=20261204defaultsave1',
   '/static/js/colorPicker.js?v=20260910eyedropper1',
   '/static/js/panels.js?v=20260909movepicklayer1',
   '/static/js/theme.js?v=20260911organsrain1',
   '/static/js/censor.js',
-  '/static/js/settings.js?v=20261204stopview1',
+  '/static/js/settings.js?v=20261204defaultsave1',
   '/static/js/settings/providerHealth.js',
-  '/static/js/admin.js?v=20261204stopview1',
+  '/static/js/admin.js?v=20261204defaultsave1',
   '/static/js/chatgptSubscriptionUsage.js',
   '/static/js/init.js?v=20260829chatstyle12',
-  '/static/js/slashCommands.js?v=20261204stopview1',
+  '/static/js/slashCommands.js?v=20261204defaultsave1',
   '/static/js/workspace.js?v=20261204workspaceinput1',
   '/static/js/research/jobs.js?v=20260910researcherrorpersist1',
   '/static/js/emailInbox.js?v=20261204stopview1',

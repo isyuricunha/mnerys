@@ -385,6 +385,8 @@ async function initDefaultChat() {
   let reasoningRead = null;
   let reasoningSaving = false;
   let reasoningEpoch = 0;
+  let defaultSaving = false;
+  let defaultNotice = null;
 
   // Unknown/ambiguous results must not be presented as "Auto" or as saved.
   function showReasoningPreference(effort, notice = '') {
@@ -491,24 +493,78 @@ async function initDefaultChat() {
     refreshModels(settings.default_model || '');
   } catch (e) { console.warn('Failed to load default chat settings', e); }
 
-  epSel.addEventListener('change', function() { refreshModels(''); saveDefault(); });
+  epSel.addEventListener('change', function() {
+    if (defaultSaving) return;
+    refreshModels('');
+    saveDefault();
+  });
   modelSel.addEventListener('change', saveDefault);
 
+  function showDefaultPair(endpoint, model) {
+    _fillEndpointSelect(epSel, _endpoints, endpoint, false);
+    // The catalog may no longer contain the stored selection. Do not
+    // present the first available option as a confirmed stored value.
+    epSel.value = endpoint;
+    refreshModels(model);
+    modelSel.value = model;
+    _syncEndpointLogo(epSel);
+    _syncModelLogo(modelSel);
+    return epSel.value === endpoint && modelSel.value === model;
+  }
+
   async function saveDefault() {
+    if (defaultSaving) return;
+    const selected = {
+      default_endpoint_id: epSel.value,
+      default_model: modelSel.value,
+    };
+    const disabled = [epSel.disabled, modelSel.disabled];
+    const focused = document.activeElement;
+    defaultSaving = epSel.disabled = modelSel.disabled = true;
+    clearTimeout(defaultNotice);
+    msg.textContent = 'Saving…';
+    msg.style.color = 'var(--fg)';
     try {
-      var response = await _postSettings({
-        default_endpoint_id: epSel.value,
-        default_model: modelSel.value
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      msg.textContent = 'Saved'; msg.style.color = 'var(--fg)';
-      setTimeout(function() { msg.textContent = ''; }, 2000);
-    } catch (e) { msg.textContent = e.status === 403 ? 'Admin access is required to change these settings.' : 'Failed to save'; msg.style.color = 'var(--red)'; }
+      const response = await _postSettings(selected);
+      const saved = await response.json();
+      if (saved?.default_endpoint_id !== selected.default_endpoint_id
+          || saved?.default_model !== selected.default_model) throw new Error('Default chat save not confirmed');
+      if (showDefaultPair(saved.default_endpoint_id, saved.default_model)) {
+        msg.textContent = 'Saved';
+        defaultNotice = setTimeout(() => { msg.textContent = ''; }, 2000);
+      } else {
+        msg.textContent = 'Saved, but the default is not in the current catalog.';
+      }
+    } catch (error) {
+      msg.style.color = 'var(--red)';
+      msg.textContent = error.status === 403 ? 'Admin access is required to change these settings.'
+        : 'Save not confirmed. Checking the stored default…';
+      try {
+        const response = await fetch('/api/auth/settings', {credentials: 'same-origin', cache: 'no-store'});
+        if (!response.ok) throw new Error('Stored settings unavailable');
+        const stored = await response.json();
+        const {default_endpoint_id: endpoint, default_model: model} = stored;
+        if (typeof endpoint !== 'string' || typeof model !== 'string') throw new Error('Invalid stored default');
+        const visible = showDefaultPair(endpoint, model);
+        if (error.status !== 403) {
+          msg.textContent = visible
+            ? 'Save not confirmed. Showing the stored default.'
+            : 'Save not confirmed. The stored default is not in the current catalog.';
+        }
+      } catch {
+        showDefaultPair('', '');
+        if (error.status !== 403) msg.textContent = 'Save not confirmed. Stored default unavailable.';
+      }
+    } finally {
+      defaultSaving = false;
+      [epSel.disabled, modelSel.disabled] = disabled;
+      if ((focused === epSel || focused === modelSel) && document.activeElement === document.body) focused.focus();
+    }
   }
 
   _registerAiEndpointRefresh(function(endpoints) {
     _endpoints = endpoints;
-    refreshEndpointOptions(epSel.value, modelSel.value);
+    if (!defaultSaving) refreshEndpointOptions(epSel.value, modelSel.value);
   });
 }
 
