@@ -9,7 +9,9 @@ import httpx
 import pytest
 from sqlalchemy.orm import sessionmaker
 
-from core.database import GatewayApproval, GatewayTurn, GatewayTurnEvent, Session, TelegramReplyTarget
+from core.database import (
+    GatewayApproval, GatewayTurn, GatewayTurnEvent, Session, TelegramReplyTarget, TelegramSessionLink,
+)
 from routes import chat_helpers, gateway_api
 from src.chat_handler import ChatHandler
 from src.upload_handler import UploadHandler
@@ -231,6 +233,7 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
             assert downloads == []
         with factory() as db:
             assert db.query(TelegramReplyTarget).one().delivery_status == "sent"
+            original_link_id = db.get(TelegramSessionLink, (BOT, ACTOR, ACTOR, 0)).link_id
 
         # Archive through the shared, authenticated Gateway rather than a
         # database mutation. The exact private link must observe that change.
@@ -274,6 +277,41 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
         assert persisted()[1] == 2
         with factory() as db:
             assert db.query(TelegramReplyTarget).count() == 1
+            assert db.get(TelegramSessionLink, (BOT, ACTOR, ACTOR, 0)).link_id == original_link_id
+
+        # Exercise actual post-restore text dispatch on the same pairing.
+        # The paused update was already acknowledged and must remain absent.
+        followup = "New question after restoring"
+        sent_before = len(send_messages)
+        incoming(offset, followup)
+        await until(lambda: len(send_messages) == sent_before + 1)
+        await until(lambda: ("getUpdates", offset + 1) in seen_requests)
+
+        def both_replies_committed():
+            with factory() as db:
+                return db.query(TelegramReplyTarget).filter_by(delivery_status="sent").count() == 2
+
+        await until(both_replies_committed)
+        assert send_messages[-1] == "Synthetic delivery confirmed."
+        assert len(prompts) == 2
+        assert prompts[-1][-1]["content"] == followup
+        assert len(downloads) == int(attach_document)
+        rows, count = persisted()
+        assert count == 4
+        assert [row[1] for row in rows] == [
+            "Question from the fixture", "Synthetic delivery confirmed.",
+            followup, "Synthetic delivery confirmed.",
+        ]
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://mnerys.test") as browser:
+            history = await browser.get(f"/api/v1/sessions/{model_session.id}", headers=web)
+            assert history.status_code == 200
+            transcript = history.json()
+            assert transcript["session"]["id"] == model_session.id
+            assert transcript["session"]["archived"] is False
+            assert transcript["total"] == 4
+            assert [(message["role"], message["content"]) for message in transcript["history"][-2:]] == [
+                ("user", followup), ("assistant", "Synthetic delivery confirmed."),
+            ]
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
