@@ -16,7 +16,7 @@ from core.database import TelegramReplyDelivery
 from src.gateway_admission import AdmissionDenied
 from src.gateway_turn_records import SqlTurnRecords
 from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryRejected, TelegramDeliveryUnknown, TelegramRateLimited
-from src.telegram_gateway import current_private_delivery_route, telegram_durable_turn_key
+from src.telegram_gateway import current_private_delivery_route, require_telegram_delivery_window, telegram_durable_turn_key
 from src.telegram_ingress import TelegramBindingLookup
 from src.telegram_reply_target import TELEGRAM_REPLY_IN_FLIGHT_SECONDS, SqlTelegramReplyTargets
 
@@ -121,10 +121,13 @@ def deliver_completed_telegram_reply(
     if turn_id != expected_id:
         raise AdmissionDenied(409, "Invalid Telegram turn delivery target")
 
+    def current_time() -> int:
+        return max(now, int(clock())) if clock is not None else now + int(monotonic() - delivery_started)
+
     def check_route():
         return current_private_delivery_route(
             chat_id=target.chat_id, message_date=target.message_date, link_id=target.link_id,
-            bindings=bindings, now=now,
+            bindings=bindings, now=current_time(),
         )
 
     current = check_route()
@@ -150,7 +153,9 @@ def deliver_completed_telegram_reply(
     for part_number, part in enumerate(_telegram_parts(text)):
         check_route()
         receipt_key = (api.bot_id, turn_id, part_number)
-        previous = receipts.reserve(receipt_key, current.link_id, target.chat_id, now=now)
+        # A prior send or a database operation can consume the remaining
+        # delivery window. Recheck again after acquiring the reservation.
+        previous = receipts.reserve(receipt_key, current.link_id, target.chat_id, now=current_time())
         if previous == "sent":
             confirmed += 1
             continue
@@ -158,6 +163,9 @@ def deliver_completed_telegram_reply(
             return TelegramReplyResult(previous, confirmed)
         try:
             check_route()
+            # The route lookup can block on storage; use the clock again
+            # immediately before handing a new message to the transport.
+            require_telegram_delivery_window(target.message_date, current_time())
         except AdmissionDenied:
             receipts.settle(receipt_key, "rejected")
             raise

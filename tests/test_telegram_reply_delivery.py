@@ -389,3 +389,74 @@ async def test_in_flight_reservations_do_not_fill_the_ready_batch_after_restart(
     with factory() as db:
         assert db.get(TelegramReplyTarget, ready_turn).delivery_status == "sent"
         assert all(db.get(TelegramReplyTarget, id_).delivery_status == "unknown" for id_ in reserved)
+
+
+@pytest.mark.asyncio
+async def test_expired_window_between_parts_preserves_prefix_and_never_replays(transport):
+    from src.telegram_reply_worker import TelegramReplyBatch, run_telegram_reply_batch
+
+    factory, records = transport
+    envelope, bindings = _update()
+    prefix = "a" * 4096
+    turn = _record(records, envelope, prefix + "Unsent tail")
+    # The original input is exactly 24 hours old at the start of delivery.
+    clock = [NOW - 1 + 24 * 60 * 60]
+    attempts = []
+
+    def post(path, body):
+        assert path.endswith("/sendMessage")
+        attempts.append(json.loads(body)["text"])
+        # The first request was admitted in time, but its acknowledgement
+        # arrives after expiry. There is no authority for a new request.
+        clock[0] += 1
+        return _response(len(attempts))
+
+    async def run():
+        return await run_telegram_reply_batch(
+            api=TelegramBotApi(f"{BOT}:synthetic", transport=post),
+            bindings=bindings,
+            records=SqlTurnRecords(factory, GatewayTurn, GatewayTurnEvent, GatewayApproval),
+            targets=SqlTelegramReplyTargets(factory),
+            receipts=SqlTelegramReplyDelivery(factory),
+            clock=lambda: clock[0],
+        )
+
+    assert await run() == TelegramReplyBatch(1, 0)
+    assert await run() == TelegramReplyBatch(0, 0)
+    assert attempts == [prefix]
+    with factory() as db:
+        sent = db.get(TelegramReplyDelivery, (BOT, turn, 0))
+        assert (sent.status, sent.sent_message_id) == ("sent", 56)
+        assert db.get(TelegramReplyDelivery, (BOT, turn, 1)) is None
+        assert db.get(TelegramReplyTarget, turn).delivery_status == "not_deliverable"
+
+
+@pytest.mark.asyncio
+async def test_expired_window_during_final_route_lookup_rejects_reserved_send(transport):
+    from src.telegram_reply_worker import TelegramReplyBatch, run_telegram_reply_batch
+
+    factory, records = transport
+    envelope, bindings = _update()
+    turn = _record(records, envelope, "Unsent text")
+    clock = [NOW - 1 + 24 * 60 * 60]
+
+    class SlowFinalLookup(dict):
+        def get(self, key):
+            with factory() as db:
+                if db.get(TelegramReplyDelivery, (BOT, turn, 0)) is not None:
+                    clock[0] += 1
+            return super().get(key)
+
+    result = await run_telegram_reply_batch(
+        api=TelegramBotApi(f"{BOT}:synthetic", transport=lambda *_: pytest.fail("Window expired during route lookup")),
+        bindings=SlowFinalLookup(bindings),
+        records=records,
+        targets=SqlTelegramReplyTargets(factory),
+        receipts=SqlTelegramReplyDelivery(factory),
+        clock=lambda: clock[0],
+    )
+    assert result == TelegramReplyBatch(1, 0)
+    with factory() as db:
+        receipt = db.get(TelegramReplyDelivery, (BOT, turn, 0))
+        assert (receipt.status, receipt.sent_message_id) == ("rejected", None)
+        assert db.get(TelegramReplyTarget, turn).delivery_status == "not_deliverable"
