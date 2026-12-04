@@ -10,7 +10,7 @@ import sys
 from textual.app import App, ComposeResult
 from textual.content import Content
 from textual.binding import Binding
-from textual.containers import Vertical
+from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Footer, Header, Static
 
@@ -82,6 +82,22 @@ HelpScreen, ConversationLinkScreen {
     border: round $eclipse-border;
 }
 
+#help-panel {
+    width: 94%;
+    max-width: 72;
+    height: 90%;
+    max-height: 24;
+}
+
+#help-shortcuts {
+    height: 1fr;
+}
+
+#help-panel Label {
+    width: 1fr;
+    height: auto;
+}
+
 #help-panel .help-title {
     color: $eclipse-teal-bright;
     text-style: bold;
@@ -100,7 +116,7 @@ HelpScreen, ConversationLinkScreen {
 
 
 class HelpScreen(ModalScreen[None]):
-    """Keyboard shortcut discovery; closes with any key or click."""
+    """Keyboard shortcut discovery with native scrolling."""
 
     BINDINGS = [
         Binding("escape", "close", "Close"),
@@ -115,37 +131,34 @@ class HelpScreen(ModalScreen[None]):
             yield Label(
                 "Mnerys keyboard shortcuts", classes="help-title", markup=True,
             )
-            for keys, description in (
-                ("q / ctrl+q", "exit Mnerys (cancels an active turn first)"),
-                ("?", "show this help"),
-                ("r", "re-check the Gateway connection"),
-                ("ctrl+s", "open the session list"),
-                ("ctrl+f", "search saved messages"),
-                ("F2", "read setup checklist progress"),
-                ("F3", "read the saved working directory"),
-                ("F4", "list active or paused saved workflows"),
-                ("F6", "read saved turns for this conversation"),
-                ("F7", "read recent workflow notification receipts"),
-                ("F8", "show the Web URL and export command for the active conversation"),
-                ("F10", "read advertised tool names"),
-                ("ctrl+r", "refresh the saved account reasoning preference"),
-                ("enter", "send the composed message"),
-                ("alt+enter", "insert a newline in the composer"),
-                ("escape", "cancel the streaming turn / close a modal"),
-            ):
-                yield Label(
-                    f"[class='help-keys']{keys}[/]  [class='help-line']{description}[/]",
-                    classes="help-line", markup=True,
-                )
-            yield Label(
-                "[class='help-line']More surfaces arrive with each M4 "
-                "submilestone: sessions, tools and approvals.[/]",
-                classes="help-line", markup=True,
-            )
-            yield Label(
-                "[class='help-keys']escape[/]  [class='help-line']close this help[/]",
-                classes="help-line", markup=True,
-            )
+            with VerticalScroll(id="help-shortcuts", can_focus=True):
+                for keys, description in (
+                    ("q / ctrl+q", "exit Mnerys (cancels an active turn first)"),
+                    ("? / F1", "show this help (F1 works while composing)"),
+                    ("r", "re-check the Gateway connection"),
+                    ("ctrl+s", "open the session list"),
+                    ("ctrl+f", "search saved messages"),
+                    ("F2", "read setup checklist progress"),
+                    ("F3", "read the saved working directory"),
+                    ("F4", "list active or paused saved workflows"),
+                    ("F6", "read saved turns for this conversation"),
+                    ("F7", "read recent workflow notification receipts"),
+                    ("F8", "show the Web URL and export command for the active conversation"),
+                    ("F9", "read saved conversation history"),
+                    ("F10", "read advertised tool names"),
+                    ("ctrl+r", "refresh the saved account reasoning preference"),
+                    ("enter", "send the composed message"),
+                    ("alt+enter", "insert a newline in the composer"),
+                    ("escape", "cancel the streaming turn / close a modal"),
+                ):
+                    yield Label(
+                        f"[class='help-keys']{keys}[/]  [class='help-line']{description}[/]",
+                        classes="help-line", markup=True,
+                    )
+            yield Label("↑/↓ · Home/End · Esc close", markup=False)
+
+    def on_mount(self) -> None:
+        self.query_one("#help-shortcuts", VerticalScroll).focus()
 
     def action_close(self) -> None:
         self.app.pop_screen()
