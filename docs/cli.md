@@ -243,8 +243,9 @@ does not overwrite the other client's change.
 In `mnerys tui`, open **Sessions** with **Ctrl+S**. Press **V** to switch
 between active and archived conversations. Highlight a conversation and
 press **X** to archive or restore it. **Enter** opens its history; archived
-conversations are read-only until restored. Archiving does not cancel an
-already-running turn.
+conversations are read-only until restored. When titles repeat, the
+picker shows their exact IDs so you can distinguish them. Archiving does
+not cancel an already-running turn.
 
 Use **Ctrl+F** to search saved messages over the same Gateway as Web and
 CLI. Type a query and press **Enter**, then use **Down** and **Enter** to
