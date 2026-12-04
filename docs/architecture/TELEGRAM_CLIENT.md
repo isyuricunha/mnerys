@@ -21,6 +21,33 @@ general bot for groups or unauthenticated callers.
   them. It stops receiving if Telegram reports a conflicting runner. Do
   not activate this connector against an operational bot to test it.
 
+## Upgrading an existing database
+
+Fresh databases already have the schema for exact turn status. For a
+previously initialized SQLite or PostgreSQL database, verify the target,
+test a backup restore, and stop the Gateway and connector before applying
+the additive [turn-status migration](../../scripts/migrations/telegram_turn_status_v1.py).
+Set `DATABASE_URL` explicitly in the operator environment, without exposing
+it in logs. From the matching source checkout, check the schema before applying:
+
+```sh
+python scripts/migrations/telegram_turn_status_v1.py --check
+```
+
+If the check reports that the schema is missing, an authorized operator can
+apply it against the verified database:
+
+```sh
+MNERYS_TELEGRAM_TURN_STATUS_MIGRATION_APPROVED=1 \
+  python scripts/migrations/telegram_turn_status_v1.py --apply --verified-backup
+```
+
+Recheck before restarting. This adds one nullable Telegram message ID and
+its lookup index. It does not backfill old IDs or change conversation
+history. The connector stays off on a missing schema. An existing
+PostgreSQL database also needs the migration before the new Gateway can
+start, even if Telegram is disabled.
+
 ## Pairing and revocation
 
 In a saved Mnerys conversation, open **More tools → Link Telegram** and
@@ -56,6 +83,17 @@ model, or history. An unlinked or retired account receives no status reply.
 It is an optional reply after the update is acknowledged locally: if delivery
 cannot be confirmed, send a fresh `/status` rather than expecting a retry.
 It does not start a turn. `/cancel` and `/resume` are not implemented.
+
+To check one turn, use Telegram's **Reply** action on your own original
+message in the currently linked private chat and send `/turnstatus` within
+24 hours of that message. A plain `/status` still checks the link, not the
+turn. `/turnstatus` reports running, completed, failed, cancelled, or
+interrupted. Completion does not confirm that Telegram received the answer. An unsupported or missing
+record, including older messages without a stored origin, is not matched
+to another turn. Check the conversation in Mnerys for review states or
+anything the command cannot confirm. No turn IDs, private links, text, or tool events are sent, and
+checking does not run, approve, stop, or replay anything.
+
 Normal turns send only final assistant text back to Telegram. An active turn can show Telegram's
 ephemeral typing indicator without sending draft text. Private profile configuration,
 automatic tool approval and intermediate tool/approval outputs are not
@@ -79,7 +117,7 @@ operation is supported, not exposing every Web or CLI control in Telegram.
 | Capability | Telegram | Web and CLI | Local evidence and limits |
 | --- | --- | --- | --- |
 | Select a conversation and continue it | The confirmed private link selects one saved conversation. Send a new message to continue it; there is no Telegram conversation picker. | Choose the same conversation in Web or use its exact session ID in the CLI. | `test_telegram_runtime_roundtrip.py` exercises the shared Gateway transcript and restart with a synthetic Bot API and model. It does not certify delivery by a live bot. |
-| Reopen or watch a saved turn | `/status` reports link state, not turn state. Typing indicates activity; it is not a text stream. Telegram receives committed final text, not a replay of turn events. `/resume` is not implemented. | Reopen the exact saved turn in Web or use CLI `turns status`, `turns watch`, or `turns replay`. These read existing state without restarting inference. | The [CLI recovery guide](../cli.md#reopen-a-turn) describes the read-only controls. `test_telegram_reply_delivery.py` checks committed delivery and restart without duplicate sends; delivery recovery is not a command to restart a turn. |
+| Reopen or watch a saved turn | Reply to your original private message with `/turnstatus` for a bounded saved status. `/status` still reports link state. No transcript, continuous polling, event replay, or `/resume`. | Reopen the exact saved turn in Web or use CLI `turns status`, `turns watch`, or `turns replay`. These read existing state without restarting inference. | The [CLI recovery guide](../cli.md#reopen-a-turn) describes the read-only controls. `test_telegram_turn_status.py` covers exact-status lookup with synthetic Telegram updates. `test_telegram_reply_delivery.py` checks committed delivery and restart without duplicate sends; delivery recovery is not a command to restart a turn. |
 | Stop a running turn | `/cancel` is not implemented. Unlinking, archiving, or closing Telegram is not cancellation of an already-running turn. | Use the original active Web composer’s stop control if available, or CLI `turns cancel TURN_ID --session SESSION_ID` for the exact active Gateway turn. Stopping a saved-turn watch only stops watching. | `test_live_cancellation_requests_the_exact_turn` checks the CLI request against a local Gateway fixture, not cancellation across Telegram and a live worker. Cancellation does not undo earlier effects. |
 | Archive or restore | Archive pauses the paired route; restoring it allows fresh input, not replay of inputs or pending replies already set aside. | Archive or restore the same saved conversation in Web or CLI. | `test_telegram_archived_session.py` covers the link and delivery boundary with disposable storage and a synthetic transport. |
 | Review a pending action | Only an explicitly transferred, opted-in native Notes review can be decided. The resulting action output is not sent back to Telegram. | Start the transfer in signed-in Web. Use the original saved turn to inspect its record; a CLI chat credential does not grant decision authority. | `test_telegram_notes_continuation.py` exercises the original durable decision path with a synthetic Bot API. It does not establish parity for other approval types or live Telegram. |

@@ -107,7 +107,7 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
     lock = Lock()
     downloads, policies = [], []
 
-    def incoming(update_id, text, *, attachment=False, native_command=False):
+    def incoming(update_id, text, *, attachment=False, native_command=False, reply_to=None):
         import time
 
         media = {"text": text}
@@ -122,12 +122,16 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
             media = {"caption": text, "document": {"file_id": "file_A", "file_unique_id": "stable_A",
                                                     "file_name": f"fixture.{file_suffix}", "mime_type": mime,
                                                     "file_size": len(body)}}
+        message = {
+            "message_id": update_id, "date": int(time.time()) + 1,
+            **media,
+            "chat": {"id": ACTOR, "type": "private"}, "from": {"id": ACTOR, "is_bot": False},
+        }
+        if reply_to is not None:
+            message["reply_to_message"] = reply_to
         with lock:
-            wire_updates.append({"update_id": update_id, "message": {
-                "message_id": update_id, "date": int(time.time()) + 1,
-                **media,
-                "chat": {"id": ACTOR, "type": "private"}, "from": {"id": ACTOR, "is_bot": False},
-            }})
+            wire_updates.append({"update_id": update_id, "message": message})
+        return message
 
     def fake_api(path, raw):
         payload = json.loads(raw)
@@ -207,7 +211,7 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
                 assert downloads == prompts == [] and len(send_messages) == 1
                 image_input_enabled.append(True)
                 offset = 34
-            incoming(offset - 1, "Question from the fixture", attachment=attach_document)
+            original_input = incoming(offset - 1, "Question from the fixture", attachment=attach_document)
             await until(lambda: len(send_messages) == 2)
             await until(lambda: ("getUpdates", offset) in seen_requests)
             await until(delivered)
@@ -344,6 +348,18 @@ async def test_enabled_runtime_owner_pairs_sends_and_receives_then_restarts(
             assert [(message["role"], message["content"]) for message in transcript["history"][-2:]] == [
                 ("user", followup), ("assistant", "Synthetic delivery confirmed."),
             ]
+        if not attach_document:
+            # Exercise the real opt-in runtime's read-only status after reconnect,
+            # through the original message projection written before reconnect.
+            replies = len(send_messages)
+            incoming(offset + 1, "/turnstatus", native_command=True, reply_to=original_input)
+            await until(lambda: len(send_messages) == replies + 1)
+            await until(lambda: ("getUpdates", offset + 2) in seen_requests)
+            assert send_messages[-1] == "The turn for that message completed. This does not confirm Telegram delivery."
+            assert len(prompts) == 2
+            assert persisted() == (rows, count)
+            with factory() as db:
+                assert db.query(TelegramReplyTarget).count() == 2
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)

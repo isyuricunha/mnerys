@@ -964,10 +964,13 @@ writer fence before enabling this connector.
 The native `/status` command reports the exact paired link as active or
 paused by archiving without exposing conversation metadata or starting a
 turn. Synthetic Bot API fixtures cover both states and at-most-once replies.
-Exact-turn lookup is available through signed-in Web and authenticated CLI,
-not Telegram. A turn saved in Mnerys does not prove that Telegram received
-its reply. Scheduled notification history is owner-scoped in Web/CLI/TUI;
-delivery of it to Telegram is not implemented. Conversation pairing is
+Signed-in Web and authenticated CLI can reopen an exact saved turn. In an
+active private Telegram link, replying to the sender's original recent
+message with `/turnstatus` reads only its saved state; it does not expose
+internal IDs, watch activity, or repeat work. Legacy Telegram messages
+without an origin ID cannot be looked up by this command. A completed turn
+does not prove Telegram received the reply. Scheduled notification history
+is owner-scoped in Web/CLI/TUI; Telegram push delivery is not implemented. Conversation pairing is
 not permission to export account-wide notifications or private turn links.
 See [scheduled notification behavior and limits](architecture/TELEGRAM_CLIENT.md#scheduled-notifications).
 
