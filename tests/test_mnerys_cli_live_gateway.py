@@ -192,11 +192,48 @@ def test_live_cancellation_requests_the_exact_turn(live_env):
 
 
 def test_live_json_output_after_completion(live_env):
+    import json
+
     result = _cli(live_env, "chat", "hello", "--session", "session-1", "--json")
     assert result.returncode == 0, result.stderr
-    assert '"turn_id"' in result.stdout
-    assert '"status"' in result.stdout
+    receipt = json.loads(result.stdout)
+    assert receipt == {
+        "turn_id": receipt["turn_id"], "status": "completed", "text": "Olá, CLI!",
+    }
+    assert f"Turn: {receipt['turn_id']}" in result.stderr
 
+
+
+def test_live_structured_chat_cancellation_has_no_partial_stdout(live_env, tmp_path):
+    import re
+
+    notices = tmp_path / "notices.txt"
+    with notices.open("w", encoding="utf-8") as stderr:
+        process = subprocess.Popen(
+            [live_env["entry"], "chat", "wait-turn", "--session", "session-1", "--json"],
+            cwd=live_env["root"],
+            env={**_profile_env(live_env["root"]), "MNERYS_ENDPOINT": live_env["endpoint"],
+                 "MNERYS_TOKEN": "test-token"},
+            stdout=subprocess.PIPE, stderr=stderr, text=True,
+        )
+        try:
+            deadline = time.monotonic() + 10
+            match = None
+            while process.poll() is None and time.monotonic() < deadline:
+                match = re.search(r"Turn: ([a-z0-9_-]+)", notices.read_text(encoding="utf-8"))
+                if match:
+                    break
+                time.sleep(0.05)
+            assert match is not None
+            _cli(live_env, "turns", "cancel", match.group(1), "--session", "session-1")
+            stdout, _ = process.communicate(timeout=10)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.communicate()
+    assert process.returncode == 5
+    assert stdout == ""
+    assert "turn cancelled on the Gateway" in notices.read_text(encoding="utf-8")
 
 def test_local_serve_and_local_chat_share_the_gateway_contract(live_env, tmp_path):
     """mnerys serve boots the local runtime; local chat talks to it."""

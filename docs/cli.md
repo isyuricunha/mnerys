@@ -373,6 +373,20 @@ messages, tool traces, raw attachments and internal context. It is a
 text transcript, not a complete account backup. A conversation above the
 export limit is refused rather than silently truncated.
 
+## Structured chat output
+
+`mnerys chat "message" --session CONVERSATION_ID --json` writes one JSON
+object after receiving the final reply and completion event:
+
+```json
+{"turn_id": "TURN_ID", "status": "completed", "text": "Final reply"}
+```
+
+Progress and the turn ID go to standard error, not into the JSON.
+An unconfirmed, failed, or cancelled turn exits unsuccessfully without
+a partial JSON result. To inspect the saved state separately, use
+`turns status TURN_ID`. Without `--json`, chat still streams text.
+
 ## Reopen a turn
 
 The chat command prints its turn ID to stderr. After a disconnect, use

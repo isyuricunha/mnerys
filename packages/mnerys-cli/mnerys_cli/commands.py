@@ -741,7 +741,7 @@ def _read_text_attachments(paths, mode: str) -> list[tuple[str, bytes]]:
 
 def cmd_chat(args: argparse.Namespace) -> int:
     if not args.message:
-        raise UsageError("chat requires a message (quote it) or --json input")
+        raise UsageError("chat requires a message (quote it)")
     paths, image_path = getattr(args, "attach", []), getattr(args, "image", None)
     image = None
     if image_path is not None:
@@ -834,31 +834,40 @@ def _stream_turn(
 ) -> None:
     after = 0
     rendered_any = False
+    final_text: str | None = None
+    page_limit = 100
     for _round in range(1200):
-        items = client.turn_events(turn_id, after_seq=after)
+        if args.json:
+            # Validate the ordered event page before any structured output.
+            items = client.replay_turn_page(turn_id, after=after, limit=page_limit)["events"]
+        else:
+            items = client.turn_events(turn_id, after_seq=after)
         for item in items:
             sequence = int(item.get("sequence", 0))
             kind = item.get("kind", "")
             payload = item.get("payload") or {}
             if kind == "message.delta":
                 text = payload.get("text", "")
-                if text:
+                if text and not args.json:
                     print(text, end="", flush=True)
                     rendered_any = True
             elif kind == "message.final":
-                text = payload.get("text", "")
-                if text and not rendered_any:
+                text = payload.get("text")
+                if args.json:
+                    if not isinstance(text, str):
+                        raise MnerysCliError("Gateway did not confirm the final reply")
+                    final_text = text
+                elif text and not rendered_any:
                     print(text, end="", flush=True)
             elif kind == "turn.completed":
-                after = sequence
                 if args.json:
-                    summary = _summary(client, turn_id)
-                    json_summary = {"turn_id": turn_id, **summary}
-                    if rendered_any:
-                        print()
-                    print(json.dumps(json_summary, ensure_ascii=False, indent=2))
-                else:
-                    print() if rendered_any else None
+                    if final_text is None:
+                        raise MnerysCliError("Gateway did not confirm the final reply")
+                    print(json.dumps({
+                        "turn_id": turn_id, "status": "completed", "text": final_text,
+                    }, ensure_ascii=False, indent=2))
+                elif rendered_any:
+                    print()
                 return
             elif kind == "turn.awaiting_approval":
                 print(
@@ -867,6 +876,8 @@ def _stream_turn(
                     file=sys.stderr,
                 )
                 after = sequence
+            elif args.json and kind == "turn.cancelled":
+                raise Cancelled("turn cancelled on the Gateway")
             elif kind == "turn.failed":
                 print(
                     f"\n[turn failed: {payload.get('code') or 'unknown'}]",
@@ -874,19 +885,11 @@ def _stream_turn(
                 )
                 raise MnerysCliError("turn failed on the Gateway")
             after = max(after, sequence)
-        # The Gateway replays buffered events; a fresh turn that produced no
-        # frames yet is still running. Poll with a bounded sleep.
-        import time
-        time.sleep(0.4)
+        # A full page may have more confirmed events ready. Otherwise poll
+        # for newly recorded events with a bounded sleep.
+        if not args.json or len(items) < page_limit:
+            time.sleep(0.4)
     raise MnerysCliError("stream timed out waiting for a terminal event")
-
-
-def _summary(client: GatewayClient, turn_id: str) -> dict:
-    try:
-        snapshot = client.turn_snapshot(turn_id)
-        return {"status": snapshot.get("status")}
-    except MnerysCliError:
-        return {"status": "completed"}
 
 
 # ---------------------------------------------------------------------------

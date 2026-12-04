@@ -750,3 +750,40 @@ def test_cli_turn_status_reports_invalid_gateway_response_without_a_traceback(
     assert main(args) == 0
     assert json.loads(capsys.readouterr().out) == expected
     assert calls == [("GET", "/api/v1/turns/exact-turn")] * 3
+
+
+@pytest.mark.parametrize("events,expected,error", [
+    ([("message.delta", {"text": "partial"}),
+      ("message.final", {"text": "Final answer."}), ("turn.completed", {})],
+     "Final answer.", None),
+    ([("message.final", {"text": ""}), ("turn.completed", {})], "", None),
+    ([("message.delta", {"text": "partial"}), ("turn.completed", {})],
+     None, "Gateway did not confirm the final reply"),
+    ([("message.delta", {"text": "partial"}), ("turn.failed", {"code": "fixture"})],
+     None, "turn failed on the Gateway"),
+    ([("message.delta", {"text": "partial"}), ("turn.cancelled", {"effects": "unknown"})],
+     None, "turn cancelled on the Gateway"),
+])
+def test_structured_chat_uses_confirmed_events_without_a_status_request(events, expected, error, capsys):
+    from mnerys_cli.errors import Cancelled
+
+    called = []
+
+    def handler(request):
+        called.append((request.method, request.url.path, dict(request.url.params)))
+        return _sse([
+            {"sequence": sequence, "kind": kind, "payload": payload}
+            for sequence, (kind, payload) in enumerate(events, start=1)
+        ])
+
+    with GatewayClient("https://fixture.invalid", "test-token", transport=_transport(handler)) as client:
+        if error:
+            with pytest.raises((MnerysCliError, Cancelled), match=error):
+                commands._stream_turn(client, "t1", "s1", _args(json=True))
+            assert capsys.readouterr().out == ""
+        else:
+            commands._stream_turn(client, "t1", "s1", _args(json=True))
+            assert json.loads(capsys.readouterr().out) == {
+                "turn_id": "t1", "status": "completed", "text": expected,
+            }
+    assert called == [("GET", "/api/v1/turns/t1/events", {"after_seq": "0", "limit": "100"})]
