@@ -1061,7 +1061,10 @@ completed answer. Neither case resends the reply or reruns the model.
 For a multipart reply, the native test loses acknowledgement of a
 middle part after the first was accepted. The first receipt stays
 confirmed; Telegram neither repeats it nor attempts the tail after
-restart. Web and CLI keep the full saved answer. Scheduled notification history
+restart. Web and CLI keep the full saved answer. The worker also
+rechecks Mnerys' delivery window immediately before each part. If the
+window expires during delivery, it preserves confirmed parts without
+sending or replaying the remainder. Scheduled notification history
 is owner-scoped in Web/CLI/TUI; Telegram push delivery is not implemented. Conversation pairing is
 not permission to export account-wide notifications or private turn links.
 See [scheduled notification behavior and limits](architecture/TELEGRAM_CLIENT.md#scheduled-notifications).
@@ -1168,14 +1171,20 @@ This publishes no workflow and does not resume one.
 Web and CLI reminder lists distinguish the scheduled time from the
 recorded in-app receipt time. The receipt must exist in the current
 owner's history; an absent receipt is not inferred from the schedule.
-A recorded receipt is not proof that a browser displayed it or that
-a person read it.
+The CLI refuses an oversized receipt page or one with missing or
+duplicate IDs rather than printing partial history. The Web keeps one
+notification read at a time and does not render late responses after
+tracking ends. A recorded receipt is not proof that a browser displayed
+it or that a person read it. Stopping the browser read does not undo
+a server-side receipt.
 The first bounded workflow is a one-time, in-app Web reminder. There is
 no inference or external delivery. The native scheduler atomically
 commits one run and receipt, handles replay and cancellation, and
 expires a notice missed by more than 24 hours. Real SQLite/PostgreSQL 17
 tests cover competing threads and independent processes, write failure
-and restart. The real application startup delivers an overdue-but-still-
+and restart. If a later receipt write fails, only earlier committed
+receipts from the batch reach the in-app queue. The failed and later
+reminders stay pending and can be processed without replaying the prefix. The real application startup delivers an overdue-but-still-
 eligible notice with network disabled; the
 browser renders the in-app toast without creating a second log row or
 an operating-system notification. Installed CLI tests exercise
@@ -1365,7 +1374,9 @@ does not print a partial or successful JSON result. The TUI confirms an
 exact new-conversation identity before opening it. If startup creation
 is uncertain, refreshing checks the saved list without repeating the
 write; manual creation retains the typed name and requires reopening
-the list before retrying.
+the list before retrying. The terminal dashboard and active chat both
+show whether a named local connection was selected, without implying
+anything about the current provider or account identity.
 In the keyboard TUI, an archived search result is verified before
 opening. If it disappeared, the original composer keeps its draft
 and focus; a concurrently restored hit stays read-only.
@@ -1588,7 +1599,7 @@ signed provenance, or boot either image with Compose.
 - Maintain the distinct [installation profiles](deployment/INSTALLATION_PROFILES.md) for the **lightweight remote CLI/TUI client**, **native full server**, and **optional Docker Compose**. Validate each profile on a clean machine before closing M7. The [Compose rehearsal](deployment/INSTALLATION_PROFILES.md#clean-host-compose-acceptance-and-recovery) defines isolated boot, authenticated readiness, replacement and rollback; the config render checks project/bind/port isolation but does not complete the AMD64 or ARM64 runtime gate.
 - Maintain a persistent private preview over Tailscale with a stable endpoint, real checks, controlled restarts and verified rollback. **Strict zero downtime is not a requirement.**
 - Provide backup/restore and upgrade/migration paths for each supported persistence backend. Test PostgreSQL 17 restoration rather than assuming backup files are usable.
-- PostgreSQL 17 schema initialization and the SQLite-to-PostgreSQL migration rehearsal use separate disposable databases. The migration still refuses a populated target.
+- PostgreSQL 17 schema initialization and the SQLite-to-PostgreSQL migration rehearsal use separate disposable databases. The migration still refuses a populated target. An isolated PostgreSQL 17.12 rehearsal verified the first generated ID after copying SQLite IDs and rollback when the destination ID range is already exhausted.
 - Define stable CLI configuration and API compatibility/versioning before public distribution.
 - Use Conventional Commits and GitHub Actions + semantic-release starting from `0.1.0`, when release criteria are met. Maintain version-family container tags such as `v0`, `v1` and `v2` in addition to immutable version tags.
 - Preserve AGPL-3.0 obligations and third-party notices. Keep the mascot artwork under its separate license.
