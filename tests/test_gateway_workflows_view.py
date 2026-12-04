@@ -224,3 +224,35 @@ def test_recovered_outcome_is_durable_without_disclosing_recovery_text(tmp_path)
                     assert "worker_outcome_unconfirmed" not in row
     finally:
         engine.dispose()
+
+
+def test_workflow_list_and_history_do_not_report_preserved_inactive_deadline(isolated_legacy_session_database):
+    _, _, engine, *_ = isolated_legacy_session_database
+    factory = sessionmaker(bind=engine)
+    owner = "m59-schedule-projection"
+    instant = datetime(2090, 12, 3, 21, 6)
+    schedules = (
+        ("m59-active", "active", "schedule", "2090-12-03T21:06:00Z"),
+        ("m59-deferred-event", "active", "event", "2090-12-03T21:06:00Z"),
+        ("m59-paused", "paused", "schedule", None),
+        ("m59-completed", "completed", "schedule", None),
+    )
+    with factory.begin() as db:
+        for identifier, status, trigger, _ in schedules:
+            db.add(ScheduledTask(id=identifier, owner=owner, name=identifier,
+                                 schedule="once", status=status, trigger_type=trigger, next_run=instant))
+    views = GatewayWorkflowViews(factory)
+    page = {row["id"]: row for row in views.workflows(owner, limit=20)["workflows"]}
+    assert len(page) == 4
+    for identifier, status, _, expected in schedules:
+        history = views.runs(owner, identifier, limit=5)
+        assert history["runs"] == []
+        assert {field: page[identifier][field] for field in ("status", "next_run")} == (
+            history["schedule_state"]
+        ) == {"status": status, "next_run": expected}
+    paused = views.workflows(owner, "paused", limit=20)
+    assert [(row["id"], row["next_run"]) for row in paused["workflows"]] == [("m59-paused", None)]
+    assert views.workflows("another-owner", limit=20)["workflows"] == []
+    with factory() as db:
+        # This is a projection, not a pause/resume or migration.
+        assert {row.next_run for row in db.query(ScheduledTask).filter_by(owner=owner)} == {instant}

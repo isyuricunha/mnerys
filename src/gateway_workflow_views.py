@@ -17,6 +17,12 @@ def _timestamp(value):
     return aware.isoformat().replace("+00:00", "Z")
 
 
+def _next_scheduled_run(status, deadline):
+    # Inactive workflows can retain a deadline for recovery. Do not present
+    # it as a future run. Active deferred event tasks can have a real deadline.
+    return _timestamp(deadline) if status == "active" else None
+
+
 class GatewayWorkflowViews:
     def __init__(self, sessions):
         self._sessions = sessions
@@ -36,7 +42,8 @@ class GatewayWorkflowViews:
             "workflows": [
                 {"id": identifier, "name": name, "status": status if status_filter is None else status.lower(),
                  "schedule": schedule,
-                 "trigger_type": trigger, "next_run": _timestamp(next_run), "last_run": _timestamp(last_run)}
+                 "trigger_type": trigger, "next_run": _next_scheduled_run(status, next_run),
+                 "last_run": _timestamp(last_run)}
                 for identifier, name, status, schedule, trigger, next_run, last_run in rows[:limit]
             ],
             "has_more": len(rows) > limit,
@@ -68,7 +75,7 @@ class GatewayWorkflowViews:
         task_status, next_run = rows[0][:2]
         status = task_status if task_status in ("active", "paused", "completed") else None
         return {
-            "schedule_state": {"status": status, "next_run": _timestamp(next_run) if status == "active" else None},
+            "schedule_state": {"status": status, "next_run": _next_scheduled_run(status, next_run)},
             "runs": [
                 {"id": identifier, "status": run_status,
                  # The scheduler reuses this column for queue admission until it
