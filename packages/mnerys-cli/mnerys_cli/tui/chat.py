@@ -499,24 +499,34 @@ class ChatScreen(Screen[None]):
         if selected is None:
             await self._focus_composer()
             return
-        if selected.archived:
-            preview = ChatScreen(self.client, selected.session_id, search_preview=True)
-            await self.app.push_screen(preview, callback=lambda _: self._focus_composer())
-            return
         try:
             opened = await self.client.session_detail(selected.session_id)
         except MnerysCliError as exc:
-            await self.conversation.mount(SystemNotice(
-                f"Could not open search result: {safe_markup(exc)}", tone="error",
-            ))
-            await self._focus_composer()
+            if self.app.screen is self:
+                await self.conversation.mount(SystemNotice(
+                    f"Could not open search result: {safe_markup(exc)}", tone="error",
+                ))
+                self.conversation.scroll_end(animate=False, force=True)
+                await self._focus_composer()
+            return
+        if self.app.screen is not self:
             return
         meta = opened.get("session") if isinstance(opened, dict) else None
-        if not isinstance(meta, dict) or meta.get("id") != selected.session_id or meta.get("archived") is not False:
-            await self.conversation.mount(SystemNotice(
-                "The conversation is no longer in the active search scope.", tone="error",
-            ))
+        if not isinstance(meta, dict) or meta.get("id") != selected.session_id or type(meta.get("archived")) is not bool:
+            message = "Could not confirm the selected conversation."
+        elif not selected.archived and meta["archived"]:
+            message = "The conversation is no longer in the active search scope."
+        else:
+            message = None
+        if message:
+            await self.conversation.mount(SystemNotice(message, tone="error"))
+            self.conversation.scroll_end(animate=False, force=True)
             await self._focus_composer()
+            return
+        if selected.archived:
+            # A result restored after the search is still a read-only preview.
+            preview = ChatScreen(self.client, selected.session_id, search_preview=True, initial_history=opened)
+            await self.app.push_screen(preview, callback=lambda _: self._focus_composer())
             return
         if selected.session_id == self.session_id and not self._session_archived:
             await self._focus_composer()

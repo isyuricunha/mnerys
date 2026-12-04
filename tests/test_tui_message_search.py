@@ -135,3 +135,38 @@ async def test_active_search_preserves_the_current_conversation_draft(tmp_path, 
             assert app.screen is original
             composer = app.screen.query_one(ChatInput)
             assert composer.has_focus and composer.text == "draft"
+
+
+@pytest.mark.asyncio
+async def test_missing_archived_search_result_keeps_the_focused_draft(tmp_path, monkeypatch):
+    from core import database
+
+    gateway = build_v1_app(monkeypatch, tmp_path, seed_session_id="web-1")
+    with database.SessionLocal() as db:
+        db.add(database.Session(
+            id="draft-1", name="Draft conversation", owner="alice", model="m1",
+            endpoint_url="http://127.0.0.1:9/v1", revision=0,
+            incarnation_id="epoch-draft", created_at=database.utcnow_naive(),
+            updated_at=database.utcnow_naive(),
+        ))
+        db.commit()
+    transport = httpx.ASGITransport(app=gateway)
+    async with AsyncGatewayClient("http://gateway.test", "tok", transport=transport) as client:
+        await client.set_session_archived("web-1", archived=True, expected_revision=0)
+        app = _Harness(client, "draft-1")
+        async with app.run_test(size=(84, 26)) as pilot:
+            original = app.screen
+            await pilot.press("d", "r", "a", "f", "t", "ctrl+f", "tab", "space", "shift+tab")
+            await pilot.press("h", "e", "l", "l", "o", "enter")
+            await _screen_contains(pilot, "hello from the web")
+            with database.SessionLocal() as db:
+                db.query(database.ChatMessage).filter_by(session_id="web-1").delete()
+                db.query(database.Session).filter_by(id="web-1").delete()
+                db.commit()
+            await pilot.press("down", "enter")
+            assert app.screen is original
+            await _screen_contains(pilot, "Could not open search result")
+            composer = original.query_one(ChatInput)
+            assert composer.has_focus and composer.text == "draft"
+        with database.SessionLocal() as db:
+            assert db.query(database.GatewayTurn).count() == 0
