@@ -1,4 +1,4 @@
-"""Owner-approved skill revision recovery leaves the installed client's session intact."""
+"""Web skill revision recovery preserves the installed client's session and scope."""
 
 import json
 
@@ -23,6 +23,20 @@ def test_native_skill_restore_is_owner_only_and_preserves_installed_cli_session(
         # is exposed, it must agree with the authenticated Gateway.
         assert observed.pop("archived", False) is False
         assert observed == terminal_saved
+
+    def verify_cli_skill_boundary(cli, endpoint, credential, revision):
+        # The installed discovery command is not the owner's private skill
+        # catalog. Probe the exact Web-only reads separately, with the
+        # same chat token and no browser cookies.
+        assert json.loads(cli("tools", "list", "--json")) == builtin_tools
+        with httpx.Client(base_url=endpoint, trust_env=False, timeout=5, headers={
+            "Authorization": f"Bearer {credential}",
+        }) as delegated:
+            for route in (history, f"{history}/{revision}", f"{path}/markdown"):
+                response = delegated.get(route)
+                assert response.status_code == 404
+                assert "fixture-garden" not in response.text
+                assert "Describe the" not in response.text
 
     def attach(cli, endpoint, credential):
         cli("connect", "--endpoint", endpoint, "--token-stdin", "--verify", secret=credential)
@@ -55,6 +69,9 @@ def test_native_skill_restore_is_owner_only_and_preserves_installed_cli_session(
         # The terminal's settings projection does not expose the archive flag.
         terminal_saved = {key: value for key, value in saved.items() if key != "archived"}
         attach(cli, endpoint, token)
+        builtin_tools = json.loads(cli("tools", "list", "--json"))
+        assert "manage_skills" in builtin_tools
+        assert "fixture-garden" not in builtin_tools
 
         added = web.post("/api/skills/add", json={
             "name": "fixture-garden", "description": "Inert local sample",
@@ -66,6 +83,8 @@ def test_native_skill_restore_is_owner_only_and_preserves_installed_cli_session(
         assert listing.status_code == 200
         first = listing.json()
         revision = first["revisions"][0]["id"]
+        assert web.get(f"{history}/{revision}").status_code == 200
+        verify_cli_skill_boundary(cli, endpoint, token, revision)
         restore = f"{history}/{revision}/restore"
         with httpx.Client(base_url=endpoint, trust_env=False, timeout=5, headers={
             "Origin": endpoint, "Sec-Fetch-Site": "same-origin",
@@ -98,3 +117,5 @@ def test_native_skill_restore_is_owner_only_and_preserves_installed_cli_session(
         assert all(row["name"] != "fixture-garden" for row in web.get("/api/skills/index").json()["index"])
         assert web.get(settings).json() == saved
         attach(cli, endpoint, token)
+        assert web.get(f"{history}/{current}").status_code == 200
+        verify_cli_skill_boundary(cli, endpoint, token, current)

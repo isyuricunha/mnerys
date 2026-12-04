@@ -79,7 +79,11 @@ mnerys tui [--profile NAME]
 list the signed-in Web composer's private profiles. `tools list` shows
 advertised tool names, not a grant to execute them. A missing or malformed
 catalog is an error, distinct from the Gateway explicitly reporting an
-empty inventory.
+empty inventory. In particular, `manage_skills` in that inventory does
+not list your skills, expose private revision contents, or authorize
+a skill action. Use **Web Skills** while signed in as the owner to review
+or restore a private revision; the same installed chat client can still
+read its authorized saved conversation after a Web restore.
 
 ## Search saved messages
 
