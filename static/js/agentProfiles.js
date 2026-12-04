@@ -332,9 +332,15 @@ export function initAgentProfiles(apiBase, getSessionId, returnFocus) {
   });
   edit.addEventListener('change', () => {
     const selected = edit.value;
-    if (!okayToDiscard()) { edit.value = current?.id || ''; return; }
+    // The picker describes the editable draft, not a requested profile.
+    // Keep both on the same profile until the selected read succeeds.
+    edit.value = current?.id || '';
+    if (!okayToDiscard()) return;
     run(async () => {
-      showDraft(selected ? await request(profilePath(selected)) : null);
+      const draft = selected ? await request(profilePath(selected)) : null;
+      if (selected && draft?.id !== selected) throw new Error('Profile read not confirmed');
+      showDraft(draft);
+      edit.value = selected;
       say('');
     });
   });
