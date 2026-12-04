@@ -764,8 +764,12 @@ limits and no regressions in model-context/generation budgeting. Web
 rejects a calculation if the saved route changes during the metadata
 read. CLI and TUI reject another session's limits and project only the
 public fields; the installed CLI and signed-in Web were compared on the
-same synthetic Gateway route. Live provider acceptance and full CI
-remain open gates.
+same synthetic Gateway route. The installed CLI catalog keeps two
+endpoints for the same model distinct, refuses duplicate routes, and
+prints only public inventory metadata. The keyboard TUI highlights the
+exact saved endpoint and does not write when it is selected again. If
+it is no longer listed, the user must explicitly select a replacement.
+Live provider acceptance and full CI remain open gates.
 
 - Support validated provider adapters and account configurations:
   authorized Codex/ChatGPT subscription OAuth when terms allow,
@@ -814,7 +818,12 @@ inert metadata only; it does not establish provider cache or live tool
 execution behavior.
 Skills now preserve origin, tie audit
 results to the tested revision, and support owner-only Markdown history and
-draft restore through the local API and Web panel. When the owner turns off\nautomatic skill approval, model-authored revisions remain drafts until the\nowner publishes them in Web Skills. Tool and delegated requests cannot\nsubstitute for that review, and teacher drafts stay outside the prompt\nindex. These checks do not
+draft restore through the local API and Web panel. The Web preview
+requires the exact listed revision before enabling Restore, and only
+a confirmed draft for the selected skill is reported as restored. An
+uncertain response requires reopening history before attempting again.
+Desktop and mobile Chromium verified this against the local Skills API.
+When the owner turns off\nautomatic skill approval, model-authored revisions remain drafts until the\nowner publishes them in Web Skills. Tool and delegated requests cannot\nsubstitute for that review, and teacher drafts stay outside the prompt\nindex. These checks do not
 establish hosted rollout, cross-client learning acceptance, or provider-side
 prompt-cache behavior. See [tool and skill contracts](architecture/M5_2_TOOL_REGISTRY.md).
 
@@ -1018,7 +1027,9 @@ turn. Telegram reports its original delivery without another download,
 model call, or answer. The Bot API, model, and cached vision capability
 in this test are simulated.
 Only one bounded variant is downloaded, with a byte cap even when the
-size is not supplied. Albums and other media are not accepted. Archiving a conversation pauses its Telegram link without deleting it. SQLite and PostgreSQL 17 synthetic Bot API round trips verify no new prompt or download during archive, and focused fixtures verify that a pending reply seen by the worker while archived is not sent or replayed after restore. Broader
+size is not supplied. Album members are not accepted as separate
+photos or documents: the poller consumes them without fetching files
+or starting any turn. Standalone messages and attachments still work. Archiving a conversation pauses its Telegram link without deleting it. SQLite and PostgreSQL 17 synthetic Bot API round trips verify no new prompt or download during archive, and focused fixtures verify that a pending reply seen by the worker while archived is not sent or replayed after restore. Broader
 approval surfaces, other file formats, voice, streaming edits, group links
 and live acceptance remain open. Keep turn and reply receipts at least as long as the
 24-hour Telegram update window. The active-turn
@@ -1135,7 +1146,10 @@ schedules with explicit offsets on creation and edit. Legacy timestamps
 without an offset still mean UTC; this does not migrate old task rows.
 Gateway v1 and the installed CLI expose recent owner-scoped workflow
 status, runs and notification receipt metadata from the existing
-scheduler. These reads do not trigger jobs or consume browser notices.
+scheduler. These reads do not trigger jobs or consume browser notices. The shared
+next-run view does not expose a paused or completed workflow's saved
+deadline as a scheduled execution. It leaves persistence untouched and
+still reports active deadlines, including deferred event workflows.
 The installed CLI can open an exact workflow's saved-run summaries in a
 signed-in browser. Web and CLI show the same saved run IDs, statuses and
 timestamps without exposing the prompt, result body or execution controls.
@@ -1537,7 +1551,12 @@ The base CLI authenticated to a disposable native Gateway without
 triggering inference, and its installed AGPL license matched the
 repository. Python 3.10.22 refused the candidate wheel as required
 by its Python 3.11 minimum. This is candidate evidence, not a change
-to historical release metadata. An isolated per-user CLI install also
+to historical release metadata. The packaging suite also rebuilds the
+source archive outside Git and compares it to an independently built
+checkout wheel, including package contents, dependency metadata, wheel
+tag and console entry point. Base and TUI-extra wheels installed locally
+on CPython 3.13.5 without server dependencies; this is not a full server
+or ARM runtime test. An isolated per-user CLI install also
 rehearsed upgrade, rollback and reinstall using the official published
 v0.19.0 wheel and a source-built candidate with a native Gateway.
 The legacy connection worked throughout. A connection created by
