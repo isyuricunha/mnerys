@@ -16,6 +16,7 @@ Security fixes are handled on the default branch until formal releases are cut.
 - Keep ChromaDB, SearXNG, ntfy, Ollama, vLLM, llama.cpp, databases, and raw model/provider APIs internal-only.
 - Protect `.env`, `data/`, `logs/`, uploads, generated media, backups, auth/session files, database files, API keys, and model/provider tokens.
 - Disable open signup unless you intentionally want new accounts.
+- Deleting a local login revokes its access and retires its username. Choose a different name for a new account; deleting a login does not erase retained application records or backups. The native scheduler does not start queued work for a retired owner; this does not reverse work already in progress. The retirement registry is part of the private auth configuration. Back it up with the database at the same stopped-writer point. Older deletions made before durable name retirement are not reconstructed automatically; review those names before allowing registration.
 - Keep demo/test users non-admin, and remove them entirely on serious deployments.
 - Give admin accounts strong passwords and enable 2FA where possible.
 - Leave high-risk agent tools restricted to admins: shell, Python, file read/write, email send/read, MCP, app API, task/skill/memory management, settings, tokens, and model serving.

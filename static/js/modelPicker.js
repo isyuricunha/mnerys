@@ -3,7 +3,7 @@
 
 import { providerLogo, providerLabel } from './providers.js';
 import uiModule from './ui.js?v=20260916largetoolscroll1';
-import settingsModule from './settings.js?v=20260912writingstyle3';
+import settingsModule from './settings.js?v=20261203provideractivity1';
 import { sortModelObjects } from './modelSort.js';
 import spinnerModule from './spinner.js';
 
@@ -501,6 +501,13 @@ function _initModelPickerDropdown() {
       // hover so the suffix/variant tag is still discoverable (#1982).
       nameSpan.title = m.display;
       row.appendChild(nameSpan);
+      if (m.modelsMetadata?.[m.mid]?.image_input_cached === true) {
+        const capability = document.createElement('span');
+        capability.className = 'model-switch-ep';
+        capability.textContent = 'Image input';
+        capability.title = 'Listed in the local model catalog; provider not tested';
+        row.appendChild(capability);
+      }
       // Offline state is already conveyed by the row's reduced opacity —
       // a redundant "offline" pill on top of that just added clutter.
       // (Class kept on `row` so the opacity rule still applies; the text
@@ -662,91 +669,70 @@ function _initModelPickerDropdown() {
   }
 
 async function _pick(m) {
+    if (window.__odysseusModelSwitchPromise) return;
     _defaultPendingSeq++;
-    try {
-      window.__odysseusLastPickedRoute = {
-        model: m.mid || '',
-        endpoint_url: m.url || '',
-        endpoint_id: m.endpointId || '',
-        display: m.display || m.mid || '',
-        picked_at: Date.now(),
-        session_id: _deps.getCurrentSessionId() || null,
-      };
-    } catch (_) {}
     let switchDone = null;
     const switchPromise = new Promise(resolve => { switchDone = resolve; });
-    try { window.__odysseusModelSwitchPromise = switchPromise; } catch (_) {}
-    const finishSwitch = () => {
-      try {
-        if (switchDone) switchDone();
-        if (window.__odysseusModelSwitchPromise === switchPromise) delete window.__odysseusModelSwitchPromise;
-      } catch (_) {}
-    };
+    window.__odysseusModelSwitchPromise = switchPromise;
     const currentSessionId = _deps.getCurrentSessionId();
-    const _pendingChat = _deps.getPendingChat();
-
-    // Remember this pick so it surfaces under "Recent" next time the picker
-    // opens — the whole point of quick-switch.
-    if (m && m.mid) _pushRecent(_pickerModelKey(m) || m.mid);
-
-    // Broadcast immediately so listeners (e.g. the tour) can advance without
-    // waiting for the async session-create/PATCH that follows.
-    try { document.dispatchEvent(new CustomEvent('odysseus:model-picked', { detail: m })); } catch {}
-
-    // Blur search input before closing to dismiss keyboard on mobile
-    if (document.activeElement) document.activeElement.blur();
-    _close();
-    // Refocus main textarea — skip on mobile to avoid keyboard bounce
-    if (window.innerWidth >= 768) {
-      const _ta = document.getElementById('message');
-      if (_ta) setTimeout(() => _ta.focus(), 50);
-    }
-    if (!currentSessionId && _pendingChat) {
-      // Already have a deferred session — just update the model
-      _deps.setPendingChat({ url: m.url, modelId: m.mid, endpointId: m.endpointId, source: 'manual' });
-      // Header stays as session name — model switch only updates picker
-      updateModelPicker();
-      uiModule.showToast(`Using ${m.display}`);
-      finishSwitch();
-      return;
-    } else if (!currentSessionId) {
-      // No session yet — create one with this model
-      try {
-        await _deps.createDirectChat(m.url, m.mid, m.endpointId);
-      } catch (e) {
-        uiModule.showError('Failed to start chat: ' + e);
-        finishSwitch();
-        return;
+    const pending = _deps.getPendingChat();
+    const confirmPick = () => {
+      if (m && m.mid) _pushRecent(_pickerModelKey(m) || m.mid);
+      try { document.dispatchEvent(new CustomEvent('odysseus:model-picked', { detail: m })); } catch {}
+    };
+    try {
+      // Close before doing network work; don't bounce the mobile keyboard.
+      if (document.activeElement) document.activeElement.blur();
+      _close();
+      if (window.innerWidth >= 768) {
+        const ta = document.getElementById('message');
+        if (ta) setTimeout(() => ta.focus(), 50);
       }
-    } else {
-      // Existing session with no model — PATCH it
-      const sessions = _deps.getSessions();
-      const s = sessions.find(x => x.id === currentSessionId);
-      if (s) { s.model = m.mid; s.endpoint_url = m.url; s.endpoint_id = m.endpointId || ''; s.endpoint_name = m.epName || ''; }
-      updateModelPicker();
-      const fd = new FormData();
-      fd.append('model', m.mid);
-      fd.append('endpoint_url', m.url);
-      if (m.endpointId) fd.append('endpoint_id', m.endpointId);
-      try {
-        const res = await fetch(`${API_BASE}/api/session/${currentSessionId}`, { method: 'PATCH', body: fd });
-        if (!res.ok) {
-          uiModule.showError('Failed to set model');
-          finishSwitch();
-          return;
+      if (!currentSessionId) {
+        if (pending) {
+          _deps.setPendingChat({ url: m.url, modelId: m.mid, endpointId: m.endpointId, source: 'manual' });
+        } else {
+          await _deps.createDirectChat(m.url, m.mid, m.endpointId);
         }
-        // Header stays as session name — model info shown in picker only
-      } catch (e) {
-        uiModule.showError('Failed to set model: ' + e);
-        finishSwitch();
-        return;
+        window.__odysseusLastPickedRoute = {
+          model: m.mid || '', endpoint_url: m.url || '', endpoint_id: m.endpointId || '',
+          display: m.display || m.mid || '', picked_at: Date.now(), session_id: null,
+        };
+      } else {
+        const observed = _deps.getSessions().find(x => x.id === currentSessionId);
+        const fd = new FormData();
+        if (Number.isInteger(observed?.revision)) fd.append('expected_revision', String(observed.revision));
+        fd.append('model', m.mid);
+        fd.append('endpoint_url', m.url);
+        if (m.endpointId) fd.append('endpoint_id', m.endpointId);
+        const res = await fetch(`${API_BASE}/api/session/${currentSessionId}`, { method: 'PATCH', body: fd });
+        if (res.status === 409) throw new Error('Conversation changed in another client. Reload before selecting.');
+        if (!res.ok) throw new Error('The server rejected the selection.');
+        const saved = await res.json();
+        if (typeof saved.model !== 'string' || typeof saved.endpoint_url !== 'string') {
+          throw new Error('The server did not confirm the selected model. Reload the session to check.');
+        }
+        const s = _deps.getSessions().find(x => x.id === currentSessionId);
+        if (s) {
+          if (Number.isInteger(saved.revision)) s.revision = saved.revision;
+          s.model = saved.model;
+          s.endpoint_url = saved.endpoint_url;
+          s.endpoint_id = saved.endpoint_id || '';
+          s.endpoint_name = saved.endpoint_id && saved.endpoint_id === m.endpointId ? (m.epName || '') : '';
+        }
       }
+      confirmPick();
+      if (_deps.getCurrentSessionId() === currentSessionId) {
+        updateModelPicker();
+        if (window.refreshChatContextHeader) window.refreshChatContextHeader('model-pick');
+        uiModule.showToast(`Using ${m.display}`);
+      }
+    } catch (e) {
+      uiModule.showError((currentSessionId ? 'Failed to set model: ' : 'Failed to start chat: ') + e.message);
+    } finally {
+      switchDone();
+      if (window.__odysseusModelSwitchPromise === switchPromise) delete window.__odysseusModelSwitchPromise;
     }
-    // Update picker visibility — model is now set
-    updateModelPicker();
-    if (window.refreshChatContextHeader) window.refreshChatContextHeader('model-pick');
-    uiModule.showToast(`Using ${m.display}`);
-    finishSwitch();
   }
 
   document.addEventListener('odysseus:auto-select-model', async (e) => {
@@ -999,9 +985,12 @@ const GLOBAL_REASONING_LEVELS = Object.freeze([
   ['medium', 'Medium'], ['high', 'High'], ['max', 'Max'],
 ]);
 let _reasoningEffortBound = false;
-let _globalReasoningEffort = 'auto';
-let _globalReasoningLoaded = false;
+let _globalReasoningEffort = null;
 let _globalReasoningLoading = null;
+let _reasoningConfirmedWrites = 0;
+let _reasoningMenuRefreshing = false;
+let _reasoningSaving = false;
+let _reasoningModel = { modelId: '', endpoint: null };
 
 // Old chat-form callers keep this compatibility export. Do not send a
 // browser-invented per-session override: the Gateway resolves the global
@@ -1018,11 +1007,23 @@ function _initReasoningEffort() {
   const menu = document.getElementById('reasoning-effort-menu');
   if (!wrap || !btn || !menu) return;
   _reasoningEffortBound = true;
-  btn.addEventListener('click', (event) => {
+  btn.addEventListener('click', async (event) => {
     event.stopPropagation();
     const opening = menu.classList.contains('hidden');
     menu.classList.toggle('hidden', !opening);
     btn.setAttribute('aria-expanded', String(opening));
+    if (!opening || _reasoningMenuRefreshing) return;
+    // A CLI (or another tab) can change this account-level preference at
+    // any time. Do not present cached choices as current on reopening.
+    _reasoningMenuRefreshing = true;
+    _renderGlobalReasoningUI();
+    try {
+      await _globalReasoningLoading;
+      await _loadGlobalReasoningEffort({refresh: true});
+    } finally {
+      _reasoningMenuRefreshing = false;
+      _renderGlobalReasoningUI();
+    }
   });
   document.addEventListener('click', (event) => {
     if (!wrap.contains(event.target)) {
@@ -1038,27 +1039,29 @@ function _initReasoningEffort() {
   });
 }
 
-async function _loadGlobalReasoningEffort() {
-  if (_globalReasoningLoaded) return;
+async function _loadGlobalReasoningEffort({refresh = false} = {}) {
+  if (_reasoningSaving || (!refresh && _globalReasoningEffort !== null)) return;
   if (_globalReasoningLoading) return _globalReasoningLoading;
+  const observedWrites = _reasoningConfirmedWrites;
   _globalReasoningLoading = (async () => {
     const response = await fetch(`${API_BASE}/api/v1/reasoning`, {
-      credentials: 'same-origin',
+      credentials: 'same-origin', cache: 'no-store',
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
     if (!GLOBAL_REASONING_LEVELS.some(([level]) => level === data.effort)) {
       throw new Error('Unexpected Gateway reasoning preference');
     }
-    _globalReasoningEffort = data.effort;
-    _globalReasoningLoaded = true;
+    if (_reasoningConfirmedWrites === observedWrites) _globalReasoningEffort = data.effort;
   })().catch(error => {
+    if (_reasoningConfirmedWrites === observedWrites) _globalReasoningEffort = null;
     console.warn('[reasoning] global preference unavailable', error?.message || error);
   }).finally(() => { _globalReasoningLoading = null; });
   return _globalReasoningLoading;
 }
 
-function _renderGlobalReasoningUI(modelId, selectedEndpoint) {
+function _renderGlobalReasoningUI() {
+  const {modelId, endpoint: selectedEndpoint} = _reasoningModel;
   const wrap = document.getElementById('reasoning-effort-wrap');
   const btn = document.getElementById('reasoning-effort-btn');
   const current = document.getElementById('reasoning-effort-current');
@@ -1066,11 +1069,21 @@ function _renderGlobalReasoningUI(modelId, selectedEndpoint) {
   if (!wrap || !btn || !current || !menu) return;
   wrap.style.display = 'inline-flex';
   current.textContent = GLOBAL_REASONING_LEVELS.find(([key]) =>
-    key === _globalReasoningEffort)?.[1] || 'Auto';
+    key === _globalReasoningEffort)?.[1] || 'Unavailable';
   const verified = selectedEndpoint?.models_metadata?.[modelId]?.supported_reasoning_levels || [];
   btn.title = `Account reasoning: ${current.textContent} · Chat, Utility, Research` +
     (modelId && !verified.length ? ' · No verified effort control for this model' : '');
   menu.replaceChildren();
+  menu.setAttribute('aria-busy', String(_reasoningMenuRefreshing || _reasoningSaving));
+  btn.disabled = _reasoningSaving;
+  if (_reasoningMenuRefreshing || _globalReasoningEffort === null) {
+    const status = document.createElement('div');
+    status.className = 'reasoning-effort-option';
+    status.setAttribute('role', 'status');
+    status.textContent = _reasoningMenuRefreshing ? 'Loading…' : 'Reasoning preference unavailable';
+    menu.appendChild(status);
+    return;
+  }
   for (const [level, label] of GLOBAL_REASONING_LEVELS) {
     const item = document.createElement('button');
     item.type = 'button';
@@ -1078,15 +1091,13 @@ function _renderGlobalReasoningUI(modelId, selectedEndpoint) {
     item.setAttribute('role', 'option');
     item.setAttribute('aria-selected', String(level === _globalReasoningEffort));
     item.textContent = label;
+    item.disabled = _reasoningSaving;
     item.title = 'Applies to Chat, Utility and Research on all Gateway clients; unsupported provider values are not sent';
     item.addEventListener('click', async (event) => {
       event.stopPropagation();
-      if (level === _globalReasoningEffort) {
-        menu.classList.add('hidden');
-        btn.setAttribute('aria-expanded', 'false');
-        return;
-      }
-      item.disabled = true;
+      if (_reasoningSaving || _reasoningMenuRefreshing || _globalReasoningEffort === null) return;
+      _reasoningSaving = true;
+      _renderGlobalReasoningUI();
       try {
         const response = await fetch(`${API_BASE}/api/v1/reasoning`, {
           method: 'PUT', credentials: 'same-origin',
@@ -1095,18 +1106,19 @@ function _renderGlobalReasoningUI(modelId, selectedEndpoint) {
         });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
-        _globalReasoningEffort = data.effort;
-        _globalReasoningLoaded = true;
+        if (data.effort !== level) throw new Error('Gateway did not confirm the selected preference');
         window.dispatchEvent(new CustomEvent('mnerys:reasoning-changed', {
           detail: { effort: data.effort },
         }));
-        _renderGlobalReasoningUI(modelId, selectedEndpoint);
       } catch (error) {
+        // The update may have committed without a usable response.
+        _globalReasoningEffort = null;
         uiModule.showError('Unable to save reasoning preference: ' + (error?.message || error));
       } finally {
-        item.disabled = false;
+        _reasoningSaving = false;
         menu.classList.add('hidden');
         btn.setAttribute('aria-expanded', 'false');
+        _renderGlobalReasoningUI();
       }
     });
     menu.appendChild(item);
@@ -1115,15 +1127,16 @@ function _renderGlobalReasoningUI(modelId, selectedEndpoint) {
 
 async function _updateReasoningEffortUI(modelId, _session, _pending, selectedEndpoint) {
   _initReasoningEffort();
-  _renderGlobalReasoningUI(modelId, selectedEndpoint);
-  await _loadGlobalReasoningEffort();
-  _renderGlobalReasoningUI(modelId, selectedEndpoint);
+  _reasoningModel = { modelId, endpoint: selectedEndpoint };
+  _renderGlobalReasoningUI();
+  if (!_reasoningMenuRefreshing) await _loadGlobalReasoningEffort();
+  _renderGlobalReasoningUI();
 }
 window.addEventListener('mnerys:reasoning-changed', (event) => {
   const next = event?.detail?.effort;
   if (GLOBAL_REASONING_LEVELS.some(([value]) => value === next)) {
+    _reasoningConfirmedWrites++;
     _globalReasoningEffort = next;
-    _globalReasoningLoaded = true;
-    _renderGlobalReasoningUI('', null);
+    _renderGlobalReasoningUI();
   }
 });

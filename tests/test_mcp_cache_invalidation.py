@@ -100,3 +100,102 @@ def test_owned_stdio_stack_closes_in_connection_owner_task():
         assert "owned" not in mgr._stacks
 
     asyncio.run(run())
+
+
+def test_turn_schema_is_detached_from_registry_and_other_readers():
+    mgr = _make_mgr()
+    input_schema = {
+        "type": "object",
+        "properties": {"term": {"type": "string"}},
+        "required": ["term"],
+    }
+    _inject_tools(mgr, "fixtures", [
+        {"name": "lookup", "description": "Look up a fixture", "input_schema": input_schema}
+    ])
+
+    old_turn = mgr.get_all_openai_schemas()
+    admin_list = mgr.get_all_tools()
+    # A caller's UI/model-specific projection may rewrite nested schema fields.
+    admin_list[0]["input_schema"]["required"].clear()
+    admin_list[0]["input_schema"]["properties"]["term"]["type"] = "number"
+    assert old_turn[0]["function"]["parameters"]["required"] == ["term"]
+    assert mgr.get_all_openai_schemas()[0]["function"]["parameters"] == input_schema
+    assert input_schema["properties"]["term"]["type"] == "string"
+
+    # A replacement affects only new inventory reads, not the old turn.
+    asyncio.run(mgr.disconnect_server("fixtures"))
+    _inject_tools(mgr, "fixtures", [
+        {"name": "lookup", "description": "Look up a new fixture",
+         "input_schema": {"type": "object", "properties": {"id": {"type": "integer"}}}},
+    ])
+    new_turn = mgr.get_all_openai_schemas()
+    assert "id" in new_turn[0]["function"]["parameters"]["properties"]
+    assert "term" in old_turn[0]["function"]["parameters"]["properties"]
+    assert mgr.get_all_openai_schemas({"fixtures": {"lookup"}}) == []
+
+
+def test_discovery_consumes_every_protocol_page():
+    from mcp.server import Server
+    from mcp.shared.memory import create_connected_server_and_client_session
+    from mcp.types import ListToolsRequest, ListToolsResult, Tool
+
+    from src.mcp_manager import _list_server_tools
+
+    server = Server("fixture-pagination")
+    calls = []
+
+    @server.list_tools()
+    async def list_tools(request: ListToolsRequest) -> ListToolsResult:
+        cursor = request.params.cursor if request.params else None
+        calls.append(cursor)
+        assert cursor in {None, "opaque+next/="}
+        return ListToolsResult(
+            tools=[Tool(name="one" if cursor is None else "two",
+                        inputSchema={"type": "object"})],
+            nextCursor="opaque+next/=" if cursor is None else None,
+        )
+
+    async def collect():
+        async with create_connected_server_and_client_session(server, raise_exceptions=True) as session:
+            return await _list_server_tools(session)
+
+    catalog = asyncio.run(collect())
+    assert calls == [None, "opaque+next/="]
+    assert [row["name"] for row in catalog] == ["one", "two"]
+
+
+def test_discovery_fails_closed_on_a_cursor_cycle():
+    from mcp.types import ListToolsResult
+    import pytest
+
+    from src.mcp_manager import _list_server_tools
+
+    class Session:
+        def __init__(self):
+            self.calls = []
+
+        async def list_tools(self, cursor=None):
+            self.calls.append(cursor)
+            return ListToolsResult(tools=[], nextCursor="cycle")
+
+    session = Session()
+    with pytest.raises(ValueError, match="invalid cursor"):
+        asyncio.run(_list_server_tools(session))
+    assert session.calls == [None, "cycle"]
+
+
+def test_discovery_fails_closed_on_duplicate_tool_names():
+    from mcp.types import ListToolsResult, Tool
+    import pytest
+
+    from src.mcp_manager import _list_server_tools
+
+    class Session:
+        async def list_tools(self, cursor=None):
+            return ListToolsResult(
+                tools=[Tool(name="same", inputSchema={"type": "object"})],
+                nextCursor="next" if cursor is None else None,
+            )
+
+    with pytest.raises(ValueError, match="duplicate tool"):
+        asyncio.run(_list_server_tools(Session()))

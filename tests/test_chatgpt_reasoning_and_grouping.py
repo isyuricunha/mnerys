@@ -108,16 +108,16 @@ def test_composer_reasoning_effort_ui_markup():
     assert 'id="reasoning-effort-btn"' in html
     assert 'id="reasoning-effort-current"' in html
     assert 'id="reasoning-effort-menu"' in html
-    assert 'title="Reasoning effort"' in html
-    assert 'class="reasoning-effort-prefix">Reasoning effort</span>' in html
+    assert 'title="Global reasoning effort (Chat, Utility, Research)"' in html
+    assert 'class="reasoning-effort-prefix">Reasoning</span>' in html
     # CSS classes
     assert ".reasoning-effort-wrap" in css
     assert ".reasoning-effort-btn" in css
     assert ".reasoning-effort-menu" in css
     assert ".reasoning-effort-option" in css
-    # The control lives in the Chat Context popup, where the prefix is the
-    # row label rather than chat-bar text hidden at narrow widths.
-    assert ".chat-context-popup .reasoning-effort-prefix {" in css
+    # The account-wide control stays in the composer, not a session popup.
+    composer = html.split('<div class="chat-input-right">', 1)[1]
+    assert composer.index('id="reasoning-effort-wrap"') < composer.index('form="chat-form"')
 
 
 def test_chat_submit_includes_reasoning_effort():
@@ -171,29 +171,23 @@ def test_models_metadata_attached_for_chatgpt_catalog():
     assert "high" in models_metadata["gpt-6-astra"]["supported_reasoning_levels"]
 
 
-def test_model_routes_contains_metadata_population():
-    """Verify routes/model_routes.py populates models_metadata."""
-    src = (ROOT / "routes/model_routes.py").read_text(encoding="utf-8")
-    assert "from src.chatgpt_subscription import get_chatgpt_model_metadata" in src
-    assert "models_metadata[mid] = meta" in src
-    assert '"models_metadata": models_metadata' in src
+def test_history_resolves_model_effort_without_confusing_auto_with_off(monkeypatch):
+    from fastapi import HTTPException
+    from routes.history.history_routes import _effort_mode
+    from src import model_reasoning_levels
 
+    route = "https://provider.example/v1"
+    def levels(model, endpoint_url):
+        assert endpoint_url == route
+        return ["low", "high"] if model == "supported" else []
 
-def test_history_and_chat_routes_support_reasoning_effort():
-    """Verify history and chat routes support reasoning_effort and thinking_mode persistence."""
-    hist_src = (ROOT / "routes/history/history_routes.py").read_text(encoding="utf-8")
-    assert "reasoning_effort" in hist_src
-    assert "def _effort_mode(" in hist_src
-    assert 'return f"effort:{effort}" if effort else "off"' in hist_src
-    assert "mode = _effort_mode(session.model, raw_effort)" in hist_src
-    assert "mode = _effort_mode(session.model, raw_mode[7:])" in hist_src
-
-    chat_src = (ROOT / "routes/chat_routes.py").read_text(encoding="utf-8")
-    assert "validate_reasoning_effort(sess.model, reasoning_effort)" in chat_src
-    assert "session_mode.startswith(\"effort:\")" in chat_src
-
-    sess_src = (ROOT / "routes/session_routes.py").read_text(encoding="utf-8")
-    assert "session.thinking_mode = \"off\"" in sess_src
+    monkeypatch.setattr(model_reasoning_levels, "supported_reasoning_levels", levels)
+    assert _effort_mode("supported", "default", route) == "on"
+    assert _effort_mode("unsupported", "default", route) == "off"
+    assert _effort_mode("supported", "high", route) == "effort:high"
+    with pytest.raises(HTTPException) as exc:
+        _effort_mode("supported", "max", route)
+    assert exc.value.status_code == 400
 
 
 def test_responses_payload_zero_tools_with_reasoning():

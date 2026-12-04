@@ -12,6 +12,7 @@ from fastapi.responses import StreamingResponse
 
 from routes.chat_helpers import LegacyChatContextPorts
 from src.gateway_admission import AdmittedSession, AdmissionDenied
+from src.gateway_approval_decisions import inspect_admitted_tool_approval
 from src.gateway_context_admission import owner_for_admitted_context
 from src.gateway_text_persistence import (
     TrustedTextPersistence, require_persisted_native_review_origin,
@@ -182,6 +183,7 @@ def start_restricted_notes_web_response(
     memory_manager: Any = None,
     memory_vector: Any = None,
     webhook_manager: Any = None,
+    telegram_decision: Any = None,
 ) -> StreamingResponse:
     """Start one admitted, persisted, detached native notes turn.
 
@@ -213,17 +215,28 @@ def start_restricted_notes_web_response(
         raise AdmissionDenied(403, "Native notes are disabled by server policy")
     if getattr(session, "cwd", None):
         raise AdmissionDenied(403, "Native notes profile does not accept a workspace")
-    if isinstance(request, ToolApprovalTurnRequest) and admission.principal.delegated:
+    if telegram_decision is not None and not isinstance(request, ToolApprovalTurnRequest):
+        raise AdmissionDenied(403, "Telegram callback cannot start a new Notes request")
+    if isinstance(request, ToolApprovalTurnRequest) and admission.principal.delegated and telegram_decision is None:
         raise AdmissionDenied(403, "Tool approvals require an interactive session")
     # A continuation is a control-plane decision, not a new user message.
     # Recover only the request text already sealed by the original approval
     # store. Never use a new browser message or model-authored text.
     if isinstance(request, ToolApprovalTurnRequest):
-        read_admitted_pending_review(
-            admission, session, approval_store, request.approval_id,
-            context_owner=owner,
-        )
-        original = approval_store.peek(request.approval_id)
+        if telegram_decision is None:
+            read_admitted_pending_review(
+                admission, session, approval_store, request.approval_id, context_owner=owner,
+            )
+            original = approval_store.peek(request.approval_id)
+        else:
+            original, _ = inspect_admitted_tool_approval(
+                admission, request.approval_id, request.decision, plan_mode=False,
+                internal_tool_request=False, store=approval_store, session=session,
+                telegram_decision=telegram_decision,
+            )
+            read_admitted_pending_review(
+                admission, session, approval_store, request.approval_id, context_owner=owner,
+            )
         if original is None or type(original.request_text) is not str:
             raise AdmissionDenied(409, "The original notes request is unavailable")
         require_pending_notes_fence(
@@ -343,8 +356,9 @@ def start_restricted_notes_web_response(
         settings=TrustedTextTurnSettings(
             privileges=privileges, global_disabled_tools=global_disabled_tools,
             interaction_mode="agent", max_rounds=2,
+            max_tool_calls=1 if telegram_decision is not None else None,
             offered_tools=frozenset({"manage_notes"}),
-            persist_verified_native_tools=True,
+            persist_verified_native_tools=True, telegram_decision=telegram_decision,
         ),
         approval_store=approval_store,
         persistence=TrustedTextPersistence(

@@ -12,6 +12,8 @@ from src.gateway_chat_context_rules import (
     _session_is_research_spinoff,
     _PERSONAL_TOOL_CONTEXT_RE,
 )
+from src.gateway_admission import AdmittedSession
+from src.gateway_agent_profile_context import AdmittedProfileContext
 from src.gateway_chat_context_types import ChatContext
 from src.gateway_context_ports import ChatContextPorts
 from src.prompt_security import untrusted_context_message
@@ -50,6 +52,8 @@ async def assemble_chat_context(
     ports: ChatContextPorts | None = None,
     require_text_user_content: bool = False,
     allow_attachment_preprocessing: bool = False,
+    profile_context: AdmittedProfileContext | None = None,
+    profile_admission: AdmittedSession | None = None,
 ) -> ChatContext:
     """Build the full context (preface + messages) for an LLM call.
 
@@ -63,6 +67,9 @@ async def assemble_chat_context(
     # No alternative storage, context or agent engine is introduced here.
     if ports is None:
         raise ValueError("Trusted ChatContextPorts must be provided by the caller")
+
+    if profile_context is not None:
+        profile_context.require_admission(profile_admission)
 
     # Preset
     preset = ports.extract_preset(chat_handler, preset_id)
@@ -105,6 +112,7 @@ async def assemble_chat_context(
             incognito=False,
             interaction_mode=interaction_mode,
             auto_escalated=auto_escalated,
+            **({"profile_scoped": True} if profile_context is not None else {}),
         )
 
     # Emit events through a transport callback only after message persistence.
@@ -130,6 +138,7 @@ async def assemble_chat_context(
     mem_enabled = (
         not incognito
         and not no_memory
+        and profile_context is None
         and uprefs.get("memory_enabled", True)
         and getattr(sess, "memory_injection_enabled", True) is not False
     )
@@ -202,7 +211,7 @@ async def assemble_chat_context(
         preset_system_prompt=preset.system_prompt,
         owner=user,
         character_name=preset.character_name,
-        persona_memory=preset.persona_memory,
+        persona_memory=preset.persona_memory if profile_context is None else None,
         agent_mode=agent_mode,
         incognito=incognito,
         use_skills=skills_enabled,
@@ -213,6 +222,14 @@ async def assemble_chat_context(
 
     # Capture used memories immediately
     used_memories = ports.used_memories(chat_processor)
+    if profile_context is not None:
+        preface.extend(profile_context.model_messages(
+            profile_admission, query=message,
+            include_memory=(
+                not incognito and not no_memory and uprefs.get("memory_enabled", True)
+                and getattr(sess, "memory_injection_enabled", True) is not False
+            ),
+        ))
 
     # Inject pre-fetched search context (compare mode)
     if search_context and allow_tool_preprocessing and not casual_low_signal:

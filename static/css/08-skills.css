@@ -1086,3 +1086,36 @@
 .email-reader-actions-inline > [data-act="reply"] { order: 2; }
 .email-reader-actions-inline > [data-act="reply-all"] { order: 3; }
 .email-reader-actions-inline > [data-act="forward"] { order: 4; }
+
+/* Owner-only Markdown history preview and restore. */
+.skill-revision-dialog {
+  width: min(42rem, calc(100vw - 2rem));
+  max-height: min(85dvh, 50rem);
+  box-sizing: border-box;
+  overflow: auto;
+  padding: 1rem;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+}
+.skill-revision-dialog::backdrop { background: rgb(0 0 0 / 0.55); }
+.skill-revision-dialog header,
+.skill-revision-dialog footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.skill-revision-dialog label { display: grid; gap: 0.35rem; }
+.skill-revision-dialog select { max-width: 100%; }
+.skill-revision-dialog pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 36dvh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  padding: 0.75rem;
+}

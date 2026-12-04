@@ -205,3 +205,52 @@ async def test_manual_skill_test_approval_resumes_only_its_sealed_action(
         assert tool_approval_store.peek(pending.approval_id) is None
     finally:
         skills_routes._skill_test_jobs.pop(key, None)
+
+
+@pytest.mark.asyncio
+async def test_manual_skill_add_derives_provenance_from_route(tmp_path, monkeypatch):
+    from routes.skills_routes import SkillAddRequest
+    from services.memory.skills import activation_eligible
+
+    monkeypatch.setattr("src.event_bus.fire_event", lambda *args: None)
+    sm = SkillsManager(str(tmp_path))
+    add = _route_handler(setup_skills_routes(sm), "/api/skills/add", "POST")
+    result = await add(
+        _request("alice"),
+        SkillAddRequest(name="fixture-skill", procedure=["Read the local fixture"],
+                        source="builtin", teacher_model="unverified-fixture", status="draft"),
+    )
+    assert result["skill"]["source"] == "user"
+    assert not result["skill"]["teacher_model"]
+    saved = sm.load(owner="alice")[0]
+    assert not activation_eligible(saved, auto_approve=True, min_confidence=0)
+
+
+def test_existing_skill_provenance_is_immutable_across_content_edits(tmp_path):
+    from services.memory.skills import activation_eligible
+
+    sm = SkillsManager(str(tmp_path))
+    sm.add_skill(name="fixture-skill", owner="alice", source="learned",
+                 teacher_model="local-evaluator", procedure=["Read the old fixture"])
+    assert sm.update_skill(
+        "fixture-skill", {"procedure": ["Read the new fixture"],
+                          "source": "builtin", "teacher_model": "other-evaluator"}, owner="alice",
+    )
+    saved = sm.load(owner="alice")[0]
+    assert saved["source"] == "learned" and saved["teacher_model"] == "local-evaluator"
+    assert saved["procedure"] == ["Read the new fixture"]
+    assert not activation_eligible(saved, auto_approve=True, min_confidence=0)
+
+
+def test_ownerless_builtin_cannot_be_replaced_through_generic_skill_edit(tmp_path):
+    from services.memory.skill_format import Skill
+
+    sm = SkillsManager(str(tmp_path))
+    sm.sync_builtin_skill(Skill(
+        name="fixture-skill", description="Shipped fixture",
+        source="builtin", procedure=["Read the shipped fixture"],
+    ))
+    assert not sm.update_skill("fixture-skill", {"procedure": ["Different procedure"]})
+    saved = sm.load()[0]
+    assert saved["source"] == "builtin"
+    assert saved["procedure"] == ["Read the shipped fixture"]

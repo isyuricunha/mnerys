@@ -19,7 +19,12 @@ _SESSIONS = _REPO / "static" / "js" / "sessions.js"
 _SHELL_URL = (_REPO / "static" / "js" / "startupShell.js").as_uri()
 _HAS_NODE = shutil.which("node") is not None
 
-_IMPORT_REWRITES = {}
+# Keep side-effect-free production helpers attached; only replace browser
+# services that require the DOM fixture below. Rewrite paths, not exports.
+_IMPORT_REWRITES = {
+    f"from './{name}.js'": f"from '{(_SESSIONS.parent / (name + '.js')).as_uri()}'"
+    for name in ("escMenuStack", "sessionArchive", "toolWindowZOrder")
+}
 
 _STUBS = {
     "storage.mjs": r"""
@@ -60,10 +65,6 @@ export default ui;
         "export const SELECT_MENU_ICON = '';\n"
         "export const actionMenuRank = () => 0;\n"
         "export const orderActionMenuItems = (items) => items;\n"
-    ),
-    "escMenuStack.mjs": (
-        "export const registerEscapeLayer = () => () => {};\n"
-        "export const bindMenuDismiss = () => {};\n"
     ),
 }
 
@@ -332,10 +333,6 @@ def results(tmp_path_factory):
         (
             r"import \{ actionMenuRank, orderActionMenuItems, SELECT_MENU_ICON \} from './actionMenuOrder\.js(?:[?#][^']*)?';",
             "import { actionMenuRank, orderActionMenuItems, SELECT_MENU_ICON } from './actionMenuOrder.mjs';",
-        ),
-        (
-            r"import \{ registerEscapeLayer, bindMenuDismiss \} from './escMenuStack\.js(?:[?#][^']*)?';",
-            "import { registerEscapeLayer, bindMenuDismiss } from './escMenuStack.mjs';",
         ),
     )
     for pattern, replacement in versioned_rewrites:

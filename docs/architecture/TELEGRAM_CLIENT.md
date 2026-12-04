@@ -1,0 +1,123 @@
+# Private Telegram client
+
+The connector is off by default. It supports one privately paired Telegram
+chat per route and uses the same Mnerys conversation as Web and CLI. It
+does not create a public webhook or open an inbound port. It is not a
+general bot for groups or unauthenticated callers.
+
+## Operator setup for dedicated staging
+
+- Use a [dedicated test bot](https://core.telegram.org/bots/features#testing-your-bot),
+  not a bot already used by another service. Supply
+  `MNERYS_TELEGRAM_BOT_TOKEN` as a deployment secret, never in Git or an
+  enrollment request.
+- Enable `MNERYS_TELEGRAM_ENABLED=1` only in an authenticated Mnerys
+  installation with a single Gateway process (`WEB_CONCURRENCY=1`).
+  Multi-process orchestration is not supported. Use the application's
+  normal database schema initialization. The connector checks its tables
+  and then verifies the actual bot identity before enabling enrollment.
+- The connector uses the [Telegram Bot API long polling](https://core.telegram.org/bots/api#getupdates).
+  It refuses a bot configured for webhooks and does not modify or remove
+  them. It stops receiving if Telegram reports a conflicting runner. Do
+  not activate this connector against an operational bot to test it.
+
+## Pairing and revocation
+
+In a saved Mnerys conversation, open **More tools → Link Telegram** and
+choose **Create pairing link**. Open that private link, copy the separate
+verification code sent by the bot, then confirm it in Mnerys within five
+minutes. The owner can unlink a route from the same panel. Pairing codes
+are not stored in the browser or sent to a model. A claimed but
+unconfirmed code does not create a link.
+
+The owner-only HTTP operations are under `/api/v1/telegram`:
+`POST /pairing/start`, `POST /pairing/confirm`, `GET /links`, and
+`POST /link/revoke`. They return no-store responses. A link includes a
+generation identifier, and revocation must specify the reviewed
+generation; it never takes over someone else's route.
+
+Linked messages become turns in the selected conversation. The same
+model allowlist and message limit as Web apply, and a retired Mnerys
+account can no longer start a turn or receive a pending reply. Archiving the
+conversation makes its existing Telegram link inactive without removing it.
+While archived, new messages do not start turns, and pending delivery
+observed in that state is set aside rather than sent. Restore makes the
+same link active again for fresh inputs; ignored inputs and replies
+already set aside are not replayed. This does not recall a response already
+sent. Pairing cannot begin or finish while the conversation is archived.
+The Web panel labels an exact archived link as paused, rather than
+indistinguishable from a stale link. For an archived selection, it
+disables creation of a pairing link but keeps owner unlinking available.
+Restoring the conversation does not require pairing again.
+Recognized Telegram bot-command messages stay out of model input. In a
+paired, private Telegram chat, send `/status` to check whether the link is
+active or paused by archiving. The response contains no conversation title,
+model, or history. An unlinked or retired account receives no status reply.
+It is an optional reply after the update is acknowledged locally: if delivery
+cannot be confirmed, send a fresh `/status` rather than expecting a retry.
+It does not start a turn. `/cancel` and `/resume` are not implemented.
+Normal turns send only final assistant text back to Telegram. An active turn can show Telegram's
+ephemeral typing indicator without sending draft text. Private profile configuration,
+automatic tool approval and intermediate tool/approval outputs are not
+sent. A saved reply and certain historical context may be visible to any
+client the owner has deliberately linked to the same conversation.
+Revoking the route stops future acceptance; it does not erase messages
+already sent or shared conversation records. A send with an ambiguous
+acknowledgement is not repeated automatically. A native rejection with
+a valid rate-limit delay is different: the unsent part waits for the
+provider's deadline before it becomes eligible again.
+
+The connector's private text round-trip, restart and shared Gateway
+history were verified against disposable SQLite and PostgreSQL 17 with a
+synthetic Bot API transport. A live bot remains a separate acceptance step.
+
+## Text and image attachments
+
+A linked private chat can send a UTF-8 `.txt` or `.md` document of up to
+32 KiB with its prompt in the caption. If there is no caption, Mnerys
+uses a generic request to refer to the attached text. The connector downloads bytes
+through the native [getFile](https://core.telegram.org/bots/api#getfile)
+API after checking the live link, owner, model limits and update record.
+The same owner-scoped upload mechanism as Web stores the file. The model
+receives the document as untrusted context with tools disabled; history
+keeps the caption and attachment reference, not a copy of its raw bytes.
+
+Send one PNG or JPEG **as a file** using Telegram's
+[Document](https://core.telegram.org/bots/api#document) update, or send
+one ordinary photo. The connector picks one supported
+[PhotoSize](https://core.telegram.org/bots/api#photosize) variant, preferring
+the greatest pixel area within its limits. It does not rely on an extension
+in the download path. If Telegram omits the size, the download still has
+a hard 2 MiB limit. Images must normalize to one PNG or JPEG frame
+up to 2048 × 2048; embedded image metadata is discarded.
+
+The current private link and exact, catalog-confirmed image-capable
+route are checked before downloading and again before starting the
+turn. The image follows the same read-only Gateway path as CLI, without
+tools or model fallback. The selected route receives normalized pixels;
+Web history keeps the caption and private reference. The Bot API
+transport and model were simulated; no live bot or provider was used.
+Albums, videos, stickers, voice, PDFs and mixed media remain unsupported.
+
+## Optional exact Notes review controls
+
+The isolated card store accepts only a browser owner's explicit
+selection of a pending native Notes review for a current private link.
+Telegram would receive a generic card label and opaque controls, never
+the note contents, model text, approval digest or tool input. A confirmed
+Bot API card supplies the exact message identity. Only that private chat's
+authorized sender can resolve the matching control once before expiry.
+The resolved proof permits only one specific action or denial; it is not
+a browser credential. Local fixtures verify the same fenced Notes
+Gateway continuation for an exact allow-once or denial.
+
+This stays off unless both `MNERYS_TELEGRAM_NOTE_APPROVALS_ENABLED=1` and
+`MNERYS_M21_WEB_NATIVE_NOTES_ROUTING=1` are supplied. The existing native
+Notes decision fence and journal must already be installed. An
+authenticated owner expands **Review on Telegram** below the exact
+Notes action, selects one current link for that conversation, and sends
+the sealed review. The same-origin `POST /api/v1/telegram/notes-review`
+endpoint requires the original browser owner and pending approval.
+`Decision received` is only an acknowledgement of the click. The
+result stays in Mnerys; no Notes result or execution trace is sent back
+through Telegram. Connecting Telegram text does not enable approvals.

@@ -12,7 +12,6 @@ import tempfile
 import time
 
 import pytest
-from types import SimpleNamespace
 
 import src.model_metadata as mm
 from src import constants
@@ -212,94 +211,144 @@ def test_snapshot_reports_stale_fresh_and_offline_states(_disposable_data_dir):
     assert meta["fresh"] is False and meta["stale"] is True
 
 
-def test_refresh_handles_304_timeout_and_malformed(tmp_path, monkeypatch, seeded_catalog):
+def test_refresh_handles_304_timeout_and_malformed(seeded_catalog):
     import httpx
-    from types import SimpleNamespace as NS
-
-    class FakeClient:
-        def __init__(self, mode):
-            self.mode = mode
-            self.calls = 0
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def get(self, url, headers=None):
-            self.calls += 1
-            if self.mode == "304":
-                return SimpleNamespace(status_code=304, headers={}, content=b"")
-            if self.mode == "timeout":
-                raise httpx.ReadTimeout("timed out")
-            if self.mode == "big":
-                return SimpleNamespace(status_code=200, headers={"content-type": "application/json"},
-                                       content=b"x" * (17 * 1024 * 1024))
-            if self.mode == "malformed":
-                return SimpleNamespace(status_code=200, headers={"content-type": "application/json"},
-                                       content=b"{ truncated")
-            if self.mode == "wrong-type":
-                return SimpleNamespace(status_code=200, headers={"content-type": "text/html"},
-                                       content=b"<html/>")
-            return SimpleNamespace(status_code=200, headers={"content-type": "application/json", "etag": '"v2"'},
-                                   content=json.dumps(seeded_catalog).encode())
 
     cache = mm._ModelsDevCache()
-    # 304: the snapshot is kept and marked fresh (no poisoning).
-    monkeypatch.setattr(httpx, "Client", lambda **kw: FakeClient("304"))
-    result = cache.refresh(force=True)
-    assert result["refreshed"] is False and "304" in result["reason"]
-    # Timeout/malformed/oversized/wrong-type: the snapshot is kept, the error
-    # classified, and ordinary selection keeps working.
-    for mode in ("timeout", "big", "malformed", "wrong-type"):
-        monkeypatch.setattr(httpx, "Client", lambda **kw: FakeClient(mode))
-        result = cache.refresh(force=True)
-        assert result["refreshed"] is False, (mode, result)
-        _data, meta = cache.snapshot()
-        assert meta["available"] is True  # offline operation with the valid snapshot
-    # A valid refresh publishes atomically with a new ETag.
-    monkeypatch.setattr(httpx, "Client", lambda **kw: FakeClient("ok"))
-    result = cache.refresh(force=True)
-    assert result["refreshed"] is True and result["etag"] == '"v2"'
-    _data, meta = cache.snapshot()
-    assert meta["fresh"] is True and meta["etag"] == '"v2"'
+
+    def refresh(mode):
+        def send(request):
+            assert request.url == mm.MODELS_DEV_API_URL
+            assert request.headers["if-none-match"] == '"v1"'
+            assert request.headers["accept-encoding"] == "identity"
+            if mode == "304":
+                return httpx.Response(304, headers={"etag": 'W/"v1"'})
+            if mode == "timeout":
+                raise httpx.ReadTimeout("timed out")
+            if mode == "malformed":
+                return httpx.Response(200, headers={"content-type": "application/json"},
+                                      content=b"{ truncated")
+            if mode == "wrong-type":
+                return httpx.Response(200, headers={"content-type": "text/html"}, content=b"<html/>")
+            return httpx.Response(200, headers={"etag": '"v2"'}, json=seeded_catalog)
+        return cache.refresh(force=True, transport=httpx.MockTransport(send))
+
+    for mode in ("timeout", "malformed", "wrong-type"):
+        result = refresh(mode)
+        assert not result["refreshed"]
+        data, meta = cache.snapshot()
+        assert data == seeded_catalog
+        assert meta["stale"] and meta["last_error"]
+
+    result = refresh("304")
+    assert result == {"refreshed": False, "reason": "not modified (304)", "etag": 'W/"v1"'}
+    assert cache.snapshot()[1]["fresh"] and cache.snapshot()[1]["last_error"] is None
+
+    new_cache = mm._ModelsDevCache()
+    def send_new(request):
+        assert request.headers["if-none-match"] == 'W/"v1"'
+        return httpx.Response(200, headers={"etag": '"v2"'}, json=seeded_catalog)
+    assert new_cache.refresh(force=True, transport=httpx.MockTransport(send_new))["refreshed"]
+    assert mm._ModelsDevCache().snapshot()[1]["etag"] == '"v2"'
 
 
-def test_refresh_dedupes_concurrent_calls(seeded_catalog, monkeypatch):
+def test_size_limit_stops_reading_before_stream_end(seeded_catalog, monkeypatch):
     import httpx
 
-    slow_calls = []
-    class SlowClient:
-        def __enter__(self):
-            return self
-        def __exit__(self, *a):
-            return False
-        def get(self, url, headers=None):
-            slow_calls.append(1)
-            time.sleep(0.3)
-            return SimpleNamespace(status_code=200, headers={"content-type": "application/json", "etag": '"v3"'},
-                                   content=json.dumps(seeded_catalog).encode())
+    seen = []
+    class Chunks(httpx.SyncByteStream):
+        def __iter__(self):
+            for i in range(6):
+                seen.append(i)
+                yield b"x" * (64 * 1024)
 
-    monkeypatch.setattr(httpx, "Client", lambda **kw: SlowClient())
+        def close(self):
+            seen.append("closed")
+
+    monkeypatch.setattr(mm, "_MAX_CATALOG_BYTES", 128 * 1024)
+    cache = mm._ModelsDevCache()
+    result = cache.refresh(force=True, transport=httpx.MockTransport(
+        lambda _: httpx.Response(
+            200, headers={"content-type": "application/json"}, stream=Chunks(),
+        )
+    ))
+    assert result == {"refreshed": False, "reason": "response too large"}
+    assert seen == [0, 1, 2, "closed"]
+    assert cache.snapshot()[0] == seeded_catalog
+
+
+def test_unexpected_compression_is_not_decoded(seeded_catalog):
+    import httpx
+
+    class Encoded(httpx.SyncByteStream):
+        def __iter__(self):
+            pytest.fail("compressed response body was read")
+            yield b""
+        def close(self):
+            pass
+
+    cache = mm._ModelsDevCache()
+    result = cache.refresh(force=True, transport=httpx.MockTransport(
+        lambda _: httpx.Response(200, headers={"content-type": "application/json",
+                                               "content-encoding": "gzip"}, stream=Encoded())
+    ))
+    assert result["reason"] == "unexpected content encoding"
+    assert cache.snapshot()[0] == seeded_catalog
+
+
+def test_corrupt_snapshot_does_not_break_lookup_or_send_invalid_etag(seeded_catalog):
+    import httpx
+    from pathlib import Path
+
+    path = Path(mm._catalog_path())
+    snapshot = json.loads(path.read_text(encoding="utf-8"))
+    snapshot["fetched_at"] = {"bad": "timestamp"}
+    snapshot["etag"] = '"tag"\r\nUnexpected: invalid'
+    path.write_text(json.dumps(snapshot), encoding="utf-8")
+    cache = mm._ModelsDevCache()
+    assert cache.lookup({"anthropic"}, "claude-opus-4-5")
+    assert cache.snapshot()[1]["stale"]
+
+    def send(request):
+        assert "if-none-match" not in request.headers
+        return httpx.Response(304)
+    assert cache.refresh(transport=httpx.MockTransport(send))["reason"] == "HTTP 304"
+    assert cache.snapshot()[1]["stale"]
+
+    snapshot["catalog"] = {"anthropic": {"models": "wrong-type"}}
+    path.write_text(json.dumps(snapshot), encoding="utf-8")
+    assert mm._ModelsDevCache().lookup({"anthropic"}, "claude-opus-4-5") is None
+
+
+def test_refresh_dedupes_concurrent_calls(seeded_catalog):
+    import httpx
     import threading
 
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
     results = []
-    def worker():
-        try:
-            results.append(("ok", mm.refresh_models_dev_catalog(force=True)))
-        except Exception as exc:
-            import traceback
-            results.append(("ERR", traceback.format_exc()[-400:]))
+    def send(request):
+        calls.append(request)
+        started.set()
+        assert release.wait(5)
+        return httpx.Response(200, headers={"etag": '"v3"'}, json=seeded_catalog)
 
-    threads = [threading.Thread(target=worker) for _ in range(4)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    # The refresh deduplicates: exactly ONE network fetch for four callers.
-    assert len(slow_calls) == 1, slow_calls
-    assert sum(1 for kind, r in results if kind == "ok" and r.get("refreshed")) == 1, results
+    transport = httpx.MockTransport(send)
+    worker = threading.Thread(
+        target=lambda: results.append(mm.refresh_models_dev_catalog(force=True, transport=transport)),
+    )
+    worker.start()
+    try:
+        assert started.wait(5)
+        for _ in range(3):
+            assert mm.refresh_models_dev_catalog(force=True, transport=transport) == {
+                "refreshed": False, "reason": "refresh already in progress",
+            }
+    finally:
+        release.set()
+        worker.join(timeout=5)
+    assert len(calls) == 1 and results[0]["refreshed"]
 
 
 def test_no_ssrf_the_endpoint_is_fixed(seeded_catalog):
@@ -411,3 +460,73 @@ def test_gateway_metadata_projection(tmp_path, monkeypatch, seeded_catalog):
         "provider": "anthropic", "model": "claude-opus-4-5",
     })
     assert missing.status_code == 404
+
+
+def test_gateway_metadata_reads_catalog_without_context_discovery(monkeypatch, seeded_catalog):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from routes import gateway_api
+    from src import model_context
+
+    app = FastAPI()
+    app.include_router(gateway_api.router)
+    monkeypatch.setattr(gateway_api, "_require_owner", lambda request: OWNER)
+    discovery_calls = []
+
+    def unexpected_discovery(*args):
+        discovery_calls.append(args)
+        return None, False
+
+    monkeypatch.setattr(model_context, "get_context_length_known", unexpected_discovery)
+
+    with TestClient(app) as client:
+        unknown = client.get("/api/v1/models/metadata", params={
+            "model": "fixture-model-not-in-local-catalog", "provider": "openai",
+        })
+        assert unknown.status_code == 200
+        assert unknown.json()["fields"]["context"]["source"] == "unknown"
+        assert unknown.json()["fields"]["context"]["value"] is None
+        assert discovery_calls == []
+
+        catalog = client.get("/api/v1/models/metadata", params={"model": "gpt-5", "provider": "openai"})
+        assert catalog.status_code == 200
+        assert catalog.json()["fields"]["context"]["source"] == mm.MODELS_DEV_SOURCE
+        assert catalog.headers["Cache-Control"] == "private, no-store"
+
+        rejected = client.get("/api/v1/models/metadata", params={"model": "m" * 257})
+        assert rejected.status_code == 422
+        assert discovery_calls == []
+
+
+def test_cache_write_failure_keeps_last_known_good_catalog(seeded_catalog, monkeypatch):
+    import httpx
+    from core import atomic_io
+
+    def cannot_write(*args, **kwargs):
+        raise PermissionError("non-public path must not be exposed")
+
+    monkeypatch.setattr(atomic_io, "atomic_write_json", cannot_write)
+    cache = mm._ModelsDevCache()
+    response = httpx.MockTransport(lambda _: httpx.Response(
+        200, headers={"etag": '"new"'}, json={"new": {"models": {}}},
+    ))
+    assert not cache.refresh(force=True, transport=response)["refreshed"]
+    data, meta = cache.snapshot()
+    assert data == seeded_catalog
+    assert meta["stale"] and meta["etag"] == '"v1"' and meta["last_error"] == "PermissionError"
+    assert mm._ModelsDevCache().snapshot()[0] == seeded_catalog
+
+
+def test_missing_optional_transport_is_an_offline_failure(seeded_catalog, monkeypatch):
+    import httpx
+
+    def missing_transport(*args, **kwargs):
+        raise ImportError("optional proxy dependency unavailable")
+
+    monkeypatch.setattr(httpx, "Client", missing_transport)
+    cache = mm._ModelsDevCache()
+    assert not cache.refresh(force=True)["refreshed"]
+    data, meta = cache.snapshot()
+    assert data == seeded_catalog
+    assert meta["stale"] and meta["last_error"] == "ImportError"

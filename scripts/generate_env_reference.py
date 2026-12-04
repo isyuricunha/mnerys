@@ -612,8 +612,9 @@ VARIABLE_NOTES: dict[str, tuple[str, str, str]] = {
     ),
     "ODYSSEUS_WORKSPACE_DEFAULT": (
         "Container and workspace mounts", USER,
-        "Default workspace path the admin-only workspace route reports. Empty means "
-        "no default is configured.",
+        "Vetted default workspace for new Web conversations where workspace tools are "
+        "allowed. Empty or unusable values fall back to the execution account's home. "
+        "Existing conversations and an explicit working directory are not overridden.",
     ),
 
     # -- Email --------------------------------------------------------------

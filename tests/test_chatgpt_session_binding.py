@@ -21,7 +21,7 @@ def state(monkeypatch):
     engine = create_engine("sqlite:///:memory:")
     cdb.Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine)
-    for module in (sm, helpers, chat, sessions, endpoint_resolver):
+    for module in (cdb, sm, helpers, chat, sessions, endpoint_resolver):
         monkeypatch.setattr(module, "SessionLocal", factory)
     with factory() as db:
         for key, owner in (("a", "alice"), ("b", "alice"), ("c", "bob")):
@@ -125,8 +125,9 @@ def test_session_patch_and_unrelated_rename_preserve_binding(state, monkeypatch)
     patch = [r.endpoint for r in router.routes if r.path == "/api/session/{sid}" and "PATCH" in r.methods][-1]
     request = SimpleNamespace(state=SimpleNamespace(current_user="alice"))
     kwargs = dict(request=request, sid="s", name=None, folder=None, cwd=None)
-    patch(**kwargs, model="gpt-5.5", endpoint_url=BASE, endpoint_id="a")
-    assert sess.endpoint_id == "a"
+    saved = patch(**kwargs, model="gpt-5.5", endpoint_url=BASE, endpoint_id="a")
+    assert saved["endpoint_id"] == sess.endpoint_id == "a"
+    assert saved["endpoint_url"] == sess.endpoint_url
     with factory() as db:
         assert db.get(cdb.Session, "s").endpoint_id == "a"
     with pytest.raises(HTTPException):
@@ -160,3 +161,22 @@ def test_migration_is_additive_idempotent_and_repairs_missing_index(tmp_path, mo
     cdb._migrate_add_session_endpoint_id_column()
     assert [idx["name"] for idx in inspect(engine).get_indexes("sessions")] == ["ix_sessions_endpoint_id"]
     engine.dispose()
+
+
+def test_settings_from_another_client_refresh_existing_worker_metadata(state):
+    from src.gateway_session_store import update_owner_session
+
+    _, web_worker = state
+    cached = _session(web_worker)
+    gateway_worker = sm.SessionManager.__new__(sm.SessionManager)
+    gateway_worker.sessions = {}
+    gateway_worker.upload_handler = None
+    gateway_session = gateway_worker.get_session("s")
+    assert gateway_session is not cached
+    saved = update_owner_session(gateway_worker, gateway_session, "alice", reasoning_effort="high")
+    assert cached.reasoning_effort != "high"
+    refreshed = web_worker.get_session("s")
+    assert refreshed is cached
+    assert (refreshed.reasoning_effort, refreshed.revision) == ("high", saved.revision)
+    update_owner_session(gateway_worker, gateway_session, "alice", reasoning_effort="")
+    assert web_worker.get_session("s").reasoning_effort is None

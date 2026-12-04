@@ -280,3 +280,22 @@ def test_registered_manual_compact_route_rejects_active_agent_run(monkeypatch):
     assert "active run" in response.text
     assert captured == {}
     assert manager.replaced_messages is None
+
+
+def test_manual_compaction_routes_block_profile_history_before_utility_io(monkeypatch):
+    from src.private_profile_lineage import PRIVATE_PROFILE_LINEAGE
+
+    history = [ChatMessage("user", "old question"), ChatMessage("assistant", "private reply", {
+        PRIVATE_PROFILE_LINEAGE: True,
+    })] + [ChatMessage("user", "follow-up")] * 6
+    response, captured, manager = _registered_compact_response(monkeypatch, history)
+    assert response.status_code == 409
+    assert not captured
+    assert not manager.saved
+
+    app = FastAPI()
+    app.include_router(history_routes.setup_history_routes(manager))
+    response = TestClient(app).post("/api/session/session-1/compact")
+    assert response.status_code == 409
+    assert not captured
+    assert not manager.saved

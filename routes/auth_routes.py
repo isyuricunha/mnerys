@@ -490,18 +490,23 @@ def setup_auth_routes(auth_manager: AuthManager) -> APIRouter:
 
         # Per-user prefs are JSON-backed, not SQL-backed.
         try:
-            from routes.prefs_routes import _load as _load_prefs, _save as _save_prefs
-            prefs = _load_prefs()
-            users = prefs.get("_users") if isinstance(prefs, dict) else None
-            if isinstance(users, dict):
+            from routes.prefs_routes import mutate_raw_preferences
+
+            def rename_preferences(prefs):
+                users = prefs.get("_users")
+                if not isinstance(users, dict):
+                    return False
                 prefs_key = next(
                     (k for k in users if str(k).strip().lower() == old_username),
                     None,
                 )
                 new_taken = any(str(k).strip().lower() == new_username for k in users)
-                if prefs_key is not None and not new_taken:
-                    users[new_username] = users.pop(prefs_key)
-                    _save_prefs(prefs)
+                if prefs_key is None or new_taken:
+                    return False
+                users[new_username] = users.pop(prefs_key)
+                return True
+
+            mutate_raw_preferences(rename_preferences)
         except Exception as e:
             logger.warning("Failed to rename user prefs %s -> %s: %s", old_username, new_username, e)
 

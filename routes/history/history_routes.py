@@ -7,11 +7,14 @@ import logging
 import re
 from typing import Dict, Any, Optional
 
-from fastapi import APIRouter, Request, HTTPException, Depends
+from fastapi import APIRouter, Request, HTTPException, Depends, Response
+from sqlalchemy import exists
 
 from core.models import ChatMessage
 from core.database import SessionLocal, ChatMessage as DbChatMessage, Session as DbSession
 from src.auth_helpers import effective_user, require_chat_api_token_scope
+from src.private_profile_lineage import has_private_profile_lineage
+from src.saved_history_visibility import displayable_history_metadata
 from src.topic_analyzer import analyze_topics
 from src.upload_handler import reserve_message_upload_references
 from src.tool_approval_scopes import CHAT_SESSION_APPROVAL_SIGNATURE_FIELD, sanitize_client_message_metadata
@@ -309,20 +312,18 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                 f"Referenced upload is no longer available: {missing_id}",
             )
 
-    def _db_history_entry(m: DbChatMessage) -> Dict[str, Any]:
-        entry = {"role": m.role, "content": strip_tui_local_context(_history_display_content(m.content))}
-        meta = {}
-        if m.meta_data:
-            try:
-                meta = json.loads(m.meta_data) or {}
-            except (json.JSONDecodeError, ValueError):
-                meta = {}
+    def _db_history_entry(m: DbChatMessage) -> Dict[str, Any] | None:
+        meta = displayable_history_metadata(m.meta_data)
+        if meta is None:
+            return None
         meta["_db_id"] = m.id
         if m.timestamp and "timestamp" not in meta:
             meta["timestamp"] = m.timestamp.isoformat() + "Z"
-        if meta:
-            entry["metadata"] = meta
-        return entry
+        return {
+            "role": m.role,
+            "content": strip_tui_local_context(_history_display_content(m.content)),
+            "metadata": meta,
+        }
 
     @router.get("/api/history/{session_id}")
     async def get_session_history(
@@ -332,105 +333,74 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
         offset: Optional[int] = None,
     ) -> Dict[str, Any]:
         admission = _verify_session_owner(request, session_id)
-        if limit is not None:
-            page_limit = max(1, min(int(limit), 100))
-            db = SessionLocal()
-            try:
-                db_session = db.query(DbSession).filter(DbSession.id == session_id).first()
-                if db_session is None:
+        owner = getattr(getattr(admission, "principal", None), "owner_id", None)
+        with SessionLocal() as db:
+            saved = db.query(
+                DbSession.owner, DbSession.incarnation_id, DbSession.model,
+                DbSession.endpoint_url, DbSession.endpoint_id, DbSession.name, DbSession.archived,
+            ).filter(DbSession.id == session_id).first()
+            if saved is not None:
+                if owner is not None and saved.owner != owner:
                     raise HTTPException(404, f"Session '{session_id}' not found")
-
-                total = (
-                    db.query(DbChatMessage)
-                    .filter(DbChatMessage.session_id == session_id)
-                    .count()
+                current_parent = exists().where(
+                    DbSession.id == DbChatMessage.session_id, DbSession.owner == saved.owner,
+                    DbSession.incarnation_id == saved.incarnation_id,
                 )
-                page_offset = int(offset) if offset is not None else max(total - page_limit, 0)
-                page_offset = max(0, min(page_offset, total))
-                # Keep display pagination page-scoped. ``get_session`` is the
-                # full model-context hydration seam and must not be entered here.
-                rows = (
-                    db.query(DbChatMessage)
-                    .filter(DbChatMessage.session_id == session_id)
-                    .order_by(DbChatMessage.timestamp)
-                    .offset(page_offset)
-                    .limit(page_limit)
-                    .all()
-                )
-                history_dict = [
-                    entry for entry in (_db_history_entry(m) for m in rows)
-                    if not (entry.get("metadata") or {}).get("hidden")
-                ]
+                messages = db.query(DbChatMessage).filter(DbChatMessage.session_id == session_id, current_parent)
+                paging = {}
+                if limit is not None:
+                    page_limit = max(1, min(int(limit), 100))
+                    total = messages.count()
+                    page_offset = int(offset) if offset is not None else max(total - page_limit, 0)
+                    page_offset = max(0, min(page_offset, total))
+                    paging = {"offset": page_offset, "limit": page_limit, "total": total}
+                ordered = messages.order_by(DbChatMessage.timestamp, DbChatMessage.id)
+                if paging:
+                    ordered = ordered.offset(page_offset).limit(page_limit)
+                rows = ordered.all()
+                if paging:
+                    paging["has_more_before"] = page_offset > 0
+                    paging["has_more_after"] = page_offset + len(rows) < total
+                entries = [entry for row in rows if (entry := _db_history_entry(row)) is not None]
                 return {
-                    "history": _project_history_approvals(history_dict, admission, session_id),
-                    "model": db_session.model,
-                    "endpoint_url": db_session.endpoint_url,
-                    "endpoint_id": getattr(db_session, "endpoint_id", None),
-                    "name": db_session.name,
-                    "offset": page_offset,
-                    "limit": page_limit,
-                    "total": total,
-                    "has_more_before": page_offset > 0,
-                    "has_more_after": page_offset + len(rows) < total,
+                    "history": _project_history_approvals(entries, admission, session_id),
+                    "model": saved.model,
+                    "endpoint_url": saved.endpoint_url,
+                    "endpoint_id": saved.endpoint_id,
+                    "name": saved.name,
+                    "archived": saved.archived is True,
+                    **paging,
                 }
-            finally:
-                db.close()
 
+        if limit is not None or owner is not None:
+            raise HTTPException(404, f"Session '{session_id}' not found")
+        # Preserve the inherited single-user display of process-only chats.
+        # Persisted sessions never enter this model-context hydration seam.
         try:
             session = session_manager.get_session(session_id)
         except KeyError:
-            raise HTTPException(404, f"Session '{session_id}' not found")
-
-        history_dict = []
+            raise HTTPException(404, f"Session '{session_id}' not found") from None
+        entries = []
         for msg in session.history:
             if isinstance(msg, ChatMessage):
-                # Skip hidden messages (e.g. compaction summaries for AI context)
-                if msg.metadata and msg.metadata.get("hidden"):
-                    continue
-                entry = {"role": msg.role, "content": strip_tui_local_context(_history_display_content(msg.content))}
-                if msg.metadata:
-                    entry["metadata"] = msg.metadata
-                history_dict.append(entry)
+                role, content, meta = msg.role, msg.content, msg.metadata or {}
             elif isinstance(msg, dict):
-                if msg.get("metadata", {}).get("hidden"):
-                    continue
-                entry = {
-                    "role": msg.get("role", ""),
-                    "content": strip_tui_local_context(_history_display_content(msg.get("content", ""))),
-                }
-                if msg.get("metadata"):
-                    entry["metadata"] = msg["metadata"]
-                history_dict.append(entry)
-
-        # Fallback: load from DB if in-memory renders empty. Display only —
-        # get_session above is the hydration seam, so nothing here writes back
-        # into session.history — rebuilding it from raw rows would overwrite
-        # parsed multimodal content and the _db_id edit/delete keys it just set.
-        if not history_dict:
-            db = SessionLocal()
-            try:
-                db_messages = (
-                    db.query(DbChatMessage)
-                    .filter(DbChatMessage.session_id == session_id)
-                    .order_by(DbChatMessage.timestamp)
-                    .all()
-                )
-                # Response excludes hidden messages, matching the in-memory path.
-                history_dict = [
-                    entry for entry in (_db_history_entry(m) for m in db_messages)
-                    if not (entry.get("metadata") or {}).get("hidden")
-                ]
-            except Exception as e:
-                logger.error(f"DB fallback failed for {session_id}: {e}")
-            finally:
-                db.close()
-
+                role, content, meta = msg.get("role", ""), msg.get("content", ""), msg.get("metadata") or {}
+            else:
+                continue
+            if not isinstance(meta, dict) or meta.get("hidden"):
+                continue
+            entry = {"role": role, "content": strip_tui_local_context(_history_display_content(content))}
+            if meta:
+                entry["metadata"] = meta
+            entries.append(entry)
         return {
-            "history": _project_history_approvals(history_dict, admission, session_id),
+            "history": _project_history_approvals(entries, admission, session_id),
             "model": session.model,
             "endpoint_url": session.endpoint_url,
             "endpoint_id": getattr(session, "endpoint_id", None),
             "name": session.name,
+            "archived": getattr(session, "archived", False) is True,
         }
 
     @router.post("/api/session/{session_id}/truncate")
@@ -922,65 +892,46 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
             raise HTTPException(500, f"Topic analysis failed: {e}")
 
     @router.get("/api/session/{session_id}/context")
-    async def get_session_context_usage(request: Request, session_id: str) -> Dict[str, Any]:
-        """Return an estimated whole-chat context usage for the session's model.
+    async def get_session_context_usage(request: Request, session_id: str, response: Response) -> Dict[str, Any]:
+        """Estimate usage against the exact model route measured by the Gateway."""
+        import asyncio
 
-        Streaming footers report the prompt size for the last request. This
-        endpoint estimates the persisted session context so the header can show
-        when the whole chat is approaching compaction.
-        """
-        _verify_session_owner(request, session_id)
+        from src.context_compactor import auto_compact_threshold_percent
+        from src.gateway_session_store import SessionStoreError, read_session_limits_route
+        from src.model_context import estimate_tokens
+        from src.model_profiles import supports_user_thinking_toggle
+        from src.session_model_limits import limits_for_session
+
+        admission = _verify_session_owner(request, session_id)
+        owner = admission.principal.owner_id
         try:
             session = session_manager.get_session(session_id)
         except KeyError:
-            raise HTTPException(404, "Session not found")
+            raise HTTPException(404, "Session not found") from None
 
+        identity = {"owner": owner, "incarnation_id": getattr(session, "incarnation_id", None)}
         try:
-            from src.context_compactor import auto_compact_threshold_percent
-            import asyncio
-            from src.model_context import estimate_tokens
-            from src.model_profiles import supports_user_thinking_toggle
-            from src.session_model_limits import limits_for_session
-
+            route = await asyncio.to_thread(read_session_limits_route, session_id, **identity)
             messages = session.get_context_messages()
             used = int(estimate_tokens(messages))
-            # Fetch only the owner-authorized model's bounded, cached metadata.
-            # Keep network discovery off the event loop; unknown != 64k/128k.
-            limits = await asyncio.to_thread(
-                limits_for_session, session, effective_user(request) or "",
-            )
-            ctx_len = limits["context_length"]
-            thinking_supported = supports_user_thinking_toggle(session.model)
-            pct = round((used / ctx_len) * 100, 1) if ctx_len else None
-            if pct is not None:
-                pct = max(0.0, min(100.0, pct))
+            thinking_supported = supports_user_thinking_toggle(route.model)
             auto_threshold = auto_compact_threshold_percent()
-            visible_messages = sum(
-                1 for m in session.history
-                if not (getattr(m, "metadata", None) or {}).get("hidden")
-            )
-            compacted_messages = sum(
-                1 for m in session.history
-                if (getattr(m, "metadata", None) or {}).get("compacted")
-            )
-            can_compact = used > 0
-            return {
+            info = {
                 "session_id": session_id,
-                "model": session.model,
-                "endpoint_url": session.endpoint_url,
-                "endpoint_id": getattr(session, "endpoint_id", None),
+                "model": route.model,
+                "endpoint_id": route.endpoint_id,
+                "revision": route.revision,
                 "used_tokens": used,
-                "context_length": ctx_len,
-                "context_source": limits["context_source"],
-                "max_output_tokens": limits["max_output_tokens"],
-                "max_output_source": limits["max_output_source"],
-                "effective_output_tokens": limits["effective_output_tokens"],
-                "context_percent": pct,
-                "messages": visible_messages,
+                "messages": sum(
+                    1 for message in session.history
+                    if not (getattr(message, "metadata", None) or {}).get("hidden")
+                ),
                 "context_messages": len(messages),
-                "compacted_messages": compacted_messages,
-                "can_compact": can_compact,
-                "should_compact": pct is not None and pct >= auto_threshold,
+                "compacted_messages": sum(
+                    1 for message in session.history
+                    if (getattr(message, "metadata", None) or {}).get("compacted")
+                ),
+                "can_compact": used > 0,
                 "auto_compact_threshold": auto_threshold,
                 "memory_extraction_enabled": getattr(session, "memory_extraction_enabled", True) is not False,
                 "memory_injection_enabled": getattr(session, "memory_injection_enabled", True) is not False,
@@ -988,11 +939,29 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
                 "thinking_mode": (getattr(session, "thinking_mode", "") or "off") if thinking_supported else "off",
                 "thinking_supported": thinking_supported,
                 "temperature_override": getattr(session, "temperature_override", None),
-                "max_tokens_override": getattr(session, "max_tokens_override", None),
             }
-        except Exception as e:
-            logger.error(f"Context usage error {session_id}: {e}")
-            raise HTTPException(500, str(e))
+            # Metadata discovery can finish after a different saved model
+            # takes over the same conversation. Never render mixed metadata.
+            limits = await asyncio.to_thread(limits_for_session, route, owner or "")
+            current = await asyncio.to_thread(read_session_limits_route, session_id, **identity)
+            if current != route:
+                raise HTTPException(409, "The conversation changed during the context check")
+            context_length = limits["context_length"]
+            pct = round((used / context_length) * 100, 1) if context_length else None
+            if pct is not None:
+                pct = max(0.0, min(100.0, pct))
+            response.headers["Cache-Control"] = "private, no-store"
+            return {
+                **info, **limits, "context_percent": pct,
+                "should_compact": pct is not None and pct >= auto_threshold,
+            }
+        except SessionStoreError as exc:
+            raise HTTPException(exc.status_code, str(exc)) from None
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.error("Context usage failed (%s)", type(exc).__name__)
+            raise HTTPException(500, "Conversation context is temporarily unavailable") from None
 
     @router.post("/api/session/{session_id}/memory-extraction")
     async def set_session_memory_extraction(request: Request, session_id: str) -> Dict[str, Any]:
@@ -1192,6 +1161,8 @@ def setup_history_routes(session_manager, upload_handler=None) -> APIRouter:
         except KeyError:
             raise HTTPException(404, "Session not found")
         _reject_compact_during_active_run(session_id)
+        if has_private_profile_lineage(session.history):
+            raise HTTPException(409, "Chats with private profile context cannot be sent to a summary model")
 
         try:
             from src.model_context import estimate_tokens, get_context_length

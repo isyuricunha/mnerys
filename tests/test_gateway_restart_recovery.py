@@ -144,6 +144,13 @@ def test_recovered_status_and_events_are_visible_only_to_owner(records_engine, m
     records = store(factory)
     turn = seed(records)
     records.interrupt_stale_turns(before=datetime.now(timezone.utc) + timedelta(seconds=1))
+    completed = uuid4().hex
+    records.open_turn(owner="alice", session_id="restart-session", incarnation_id="epoch",
+                      turn_id=completed, policy_version="web-recovery-v1")
+    assert records.finalize_with_event(
+        turn_id=completed, owner="alice", status="completed", kind="turn.completed",
+        payload={"assistant_receipt": "internal-assistant-fixture"},
+    )
     app = FastAPI()
     app.state.gateway_turn_records = records
     app.include_router(gateway_api.router)
@@ -158,6 +165,10 @@ def test_recovered_status_and_events_are_visible_only_to_owner(records_engine, m
         assert '"effects":"unknown"' in events.text
         assert client.get(f"/api/v1/turns/{turn}").status_code == 404
         assert client.get(f"/api/v1/turns/{turn}/events").status_code == 404
+        events = client.get(f"/api/v1/turns/{completed}/events", headers=headers)
+        assert events.status_code == 200
+        assert events.text == 'data: {"sequence":1,"kind":"turn.completed","payload":{}}\n\ndata: [DONE]\n\n'
+        assert client.get(f"/api/v1/turns/{completed}/events").status_code == 404
 
 
 @pytest.mark.asyncio
@@ -195,7 +206,8 @@ async def test_web_disconnect_recovers_exact_run_and_durable_terminal(records_en
     assert calls == 1 and writes == ["Recovered answer"]
     assert records.read_turn(turn_id=run_id, owner="alice")["status"] == "completed"
     assert list(records.iter_events(turn_id=run_id, owner="alice")) == [
-        {"sequence": 1, "kind": "turn.completed", "payload": {}},
+        {"sequence": 1, "kind": "turn.completed",
+         "payload": {"assistant_receipt": session.history[-1].metadata["_db_id"]}},
     ]
     old = agent_runs._RUNS.pop(session.id)
     if old.evict_task:

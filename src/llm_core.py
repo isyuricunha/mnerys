@@ -2562,6 +2562,7 @@ def _dedupe_model_candidates_with_descriptors(candidates, descriptors=None):
     seen = []
     out = []
     out_descriptors = []
+    original_indices = []
     descriptors = list(descriptors or [])
     for index, candidate in enumerate(candidates or []):
         if not _candidate_is_configured(candidate):
@@ -2571,9 +2572,10 @@ def _dedupe_model_candidates_with_descriptors(candidates, descriptors=None):
             continue
         seen.append(route)
         out.append(candidate)
+        original_indices.append(index)
         raw_descriptor = descriptors[index] if index < len(descriptors) else {}
         out_descriptors.append(_safe_route_descriptor(raw_descriptor))
-    return out, out_descriptors
+    return out, out_descriptors, original_indices
 
 
 def dedupe_model_candidates(candidates):
@@ -2588,7 +2590,7 @@ def dedupe_model_candidates(candidates):
     endpoints may intentionally use the same provider URL/model with different
     keys, and rate limiting on one must not discard the other candidate.
     """
-    out, _descriptors = _dedupe_model_candidates_with_descriptors(candidates)
+    out, _descriptors, _indices = _dedupe_model_candidates_with_descriptors(candidates)
     return out
 
 
@@ -4712,9 +4714,7 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
 
     Yields the same SSE chunk protocol as stream_llm.
     """
-    from src.provider_accounts import account_ordered_candidates
-
-    candidates = account_ordered_candidates(candidates)
+    from src.provider_accounts import account_candidate_order
     fallback_statuses = kwargs.pop("fallback_statuses", None)
     fallback_on_empty = bool(kwargs.pop("fallback_on_empty", True))
     candidate_request_factory = kwargs.pop("candidate_request_factory", None)
@@ -4737,7 +4737,7 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
     if not raw_candidates or not _candidate_is_configured(raw_candidates[0]):
         yield f'event: error\ndata: {json.dumps({"error": "Selected model endpoint is not configured", "status": 400, "fallback_eligible": False})}\n\n'
         return
-    cands, route_descriptors = _dedupe_model_candidates_with_descriptors(
+    cands, route_descriptors, original_indices = _dedupe_model_candidates_with_descriptors(
         raw_candidates,
         candidate_route_descriptors,
     )
@@ -4746,8 +4746,11 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
     primary_route = route_descriptors[0]
     last_error = None
     failures = []
-    for i, (url, model, headers) in enumerate(cands):
-        is_last = (i == len(cands) - 1)
+    for attempt, slot in enumerate(account_candidate_order(cands)):
+        url, model, headers = cands[slot]
+        i = original_indices[slot]
+        route = route_descriptors[slot]
+        is_last = attempt == len(cands) - 1
         emitted = False
         retried = False
         pending_metadata = []
@@ -4921,9 +4924,9 @@ async def stream_llm_with_fallback(candidates, messages, **kwargs):
                             "selected_endpoint_id": primary_route.get("endpoint_id"),
                             "selected_endpoint_label": primary_route.get("endpoint_label"),
                             "selected_endpoint_cost_tracked": primary_route.get("endpoint_cost_tracked"),
-                            "answered_by_endpoint_id": route_descriptors[i].get("endpoint_id"),
-                            "answered_by_endpoint_label": route_descriptors[i].get("endpoint_label"),
-                            "answered_by_endpoint_cost_tracked": route_descriptors[i].get("endpoint_cost_tracked"),
+                            "answered_by_endpoint_id": route.get("endpoint_id"),
+                            "answered_by_endpoint_label": route.get("endpoint_label"),
+                            "answered_by_endpoint_cost_tracked": route.get("endpoint_cost_tracked"),
                             "candidate_index": i,
                             "reason": primary_reason,
                             "failures": [

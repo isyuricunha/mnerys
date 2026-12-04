@@ -189,10 +189,19 @@ async def stream_admitted_agent_turn(
 
     # The inner generator must close before bridge/contract contextvars reset
     # when the transport disconnects, cancels or errors mid-stream.
+    from src.provider_accounts import observe_provider_requests
+
     async with aclosing(
         turns.stream_agent(
             bridge, endpoint_url, model, messages, **options,
         )
     ) as stream:
-        async for chunk in stream:
+        while True:
+            # Snapshot the authenticated lifetime admitted to this turn,
+            # not whichever account might now own the same name.
+            with observe_provider_requests(owner, admission.principal.account_epoch):
+                try:
+                    chunk = await anext(stream)
+                except StopAsyncIteration:
+                    break
             yield chunk

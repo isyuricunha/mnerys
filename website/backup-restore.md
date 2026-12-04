@@ -34,7 +34,7 @@ Run the tool from the repository root:
 ./scripts/odysseus-backup verify backups/odysseus-backup-20260101-120000.tar.gz
 
 # Restore (destructive — see the warning below)
-./scripts/odysseus-backup restore backups/odysseus-backup-20260101-120000.tar.gz --yes
+./scripts/odysseus-backup restore backups/odysseus-backup-20260101-120000.tar.gz --yes --writer-stopped
 ```
 
 The script depends only on the Python standard library, so any `python3` on your
@@ -46,7 +46,12 @@ Every command prints a JSON result. Add `--pretty` for indented output.
 
 ### `snapshot`
 
-Writes a `tar.gz` of `data/` to `backups/<timestamp>.tar.gz`.
+Writes a private `tar.gz` of the configured application data directory
+to `backups/<timestamp>.tar.gz`. A failed snapshot leaves the previous
+archive untouched. SQLite databases are copied with SQLite's backup API
+and checked for integrity; active journal files are not included in those
+copies. Ordinary files and different stores are not captured at one instant.
+Stop all writers first if you need a coordinated snapshot across them.
 
 | Flag | Effect |
 | --- | --- |
@@ -73,23 +78,32 @@ time.
 
 ### `verify PATH`
 
-Opens the tarball read-only and walks every member to confirm it is intact and
-safe to restore. Nothing is extracted. Use this before relying on an old backup
-or after copying one across machines.
+Checks the compressed archive and its member paths without extracting them.
+This is not a restore rehearsal. Test restoration and application reads in
+an isolated directory before relying on the backup.
+The native SQLite acceptance test restores into a separate directory, starts
+Mnerys there, and verifies that the same account and CLI can read saved
+onboarding state. It does not validate optional external stores.
 
-### `restore PATH --yes`
+### `restore PATH --yes --writer-stopped`
 
-Overwrites `data/` from a tarball.
+Restores the configured application data directory. The tool follows
+`ODYSSEUS_DATA_DIR` or the normal source-checkout `data/` default. It does
+not restore an external PostgreSQL database.
 
-> **Restore is destructive.** It replaces the current `data/` directory. `--yes`
-> is required so a mistyped command can't wipe your live state.
+> **Restore replaces local state.** Stop the app, scheduler and every
+> process writing to this directory before restoring. Confirm the
+> destination and retain a separate validated copy. Run only one restore
+> for a directory at a time.
 
-Restore is not a blind delete: before extracting, the tool **renames your current
-`data/` to `data.before-restore-<timestamp>`** in the repository root. If a
-restore turns out to be wrong, your previous state is still there — delete the
-restored `data/` and rename the stashed directory back. The restore path is also
-validated entry-by-entry: archives containing absolute paths, `..` segments,
-symlinks, or anything outside `data/` are rejected.
+Files are extracted into a private staging directory beside the target
+before the old data is moved. Restored SQLite files undergo an integrity
+check in staging. If extraction or validation fails, the current directory
+is unchanged. On success, the command reports the previous data directory
+it retained. If the replacement rename fails, it attempts to put the
+previous directory back. Keep the retained path until application-level
+validation succeeds. Archives with unsafe or duplicate paths, links, or special file entries
+are refused, and the restore target must not be a symlink or mount point.
 
 ## Scheduling offsite backups
 

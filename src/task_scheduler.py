@@ -13,6 +13,7 @@ from typing import Any, Awaitable, Callable, Dict, Tuple
 
 from core.auth import RESERVED_USERNAMES
 from src.owner_identity import REQUEST_SENTINEL_OWNERS
+from src import task_run_leases
 from src.task_action_policy import (
     is_admin_only_task_action,
     owner_has_admin_task_privileges,
@@ -123,6 +124,33 @@ async def _cached(key: Tuple, ttl: float, fetch: Callable[[], Awaitable[Any]]) -
             _shared_cache_pending.pop(key, None)
 
 
+def task_utc_instant(value: datetime) -> datetime:
+    """Convert an offset-aware timestamp; naive values retain legacy UTC."""
+    return value if value.utcoffset() is None else value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _scheduled_receipt_id(task_id: str, due_at: datetime) -> str:
+    """One durable receipt per scheduled task and exact UTC due instant."""
+    instant = task_utc_instant(due_at).isoformat(timespec="microseconds")
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"mnerys:scheduled-occurrence:{task_id}:{instant}Z"))
+
+
+# Only execution inputs: display names, counters and last_run are not a new
+# authorization. Keep private values in memory; never put this tuple in a
+# receipt, diagnostic or log message.
+_TASK_DEFINITION_FIELDS = (
+    "owner", "created_at", "task_type", "action", "prompt", "request_authority_json",
+    "schedule", "scheduled_time", "scheduled_day", "scheduled_date", "cron_expression",
+    "trigger_type", "trigger_event", "trigger_count", "output_target", "session_id",
+    "model", "endpoint_url", "then_task_id", "webhook_token", "crew_member_id",
+    "character_id", "max_steps", "email_results", "notifications_enabled",
+)
+
+
+def _task_execution_definition(task) -> tuple:
+    return tuple(getattr(task, field) for field in _TASK_DEFINITION_FIELDS)
+
+
 def compute_next_run(schedule: str, scheduled_time: str,
                      scheduled_day: int = None,
                      scheduled_date: datetime = None,
@@ -149,21 +177,13 @@ def compute_next_run(schedule: str, scheduled_time: str,
         except Exception:
             tz = None
 
-    # "now" used for comparisons. When tz is set we work entirely in local tz
-    # and convert to UTC at the end. Otherwise we use naive UTC (legacy).
-    if tz is not None:
-        now_utc = after or _utcnow()
-        if now_utc.tzinfo is None:
-            now_utc = now_utc.replace(tzinfo=timezone.utc)
-        now = now_utc.astimezone(tz)
-    else:
-        now = after or _utcnow()
+    instant = task_utc_instant(after or _utcnow())
+    if schedule == "once":
+        due = task_utc_instant(scheduled_date) if scheduled_date is not None else None
+        return due if due is not None and due > instant else None
 
-    def _to_utc_naive(dt: datetime) -> datetime:
-        """Convert a tz-aware datetime to naive UTC for DB storage."""
-        if dt.tzinfo is None:
-            return dt
-        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    # Recurrence is expressed in wall time when an IANA zone was provided.
+    now = instant.replace(tzinfo=timezone.utc).astimezone(tz) if tz is not None else instant
 
     if schedule == "cron" and cron_expression:
         try:
@@ -172,15 +192,10 @@ def compute_next_run(schedule: str, scheduled_time: str,
             nxt = cron.get_next(datetime)
             if tz is not None and nxt.tzinfo is None:
                 nxt = nxt.replace(tzinfo=tz)
-            return _to_utc_naive(nxt) if tz is not None else nxt
+            return task_utc_instant(nxt)
         except Exception as e:
             logger.warning(f"Invalid cron expression '{cron_expression}': {e}")
             return None
-
-    if schedule == "once":
-        if scheduled_date and scheduled_date > (_to_utc_naive(now) if tz is not None else now):
-            return scheduled_date
-        return None
 
     if not scheduled_time:
         return None
@@ -202,7 +217,7 @@ def compute_next_run(schedule: str, scheduled_time: str,
         candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
         if candidate <= now:
             candidate += timedelta(days=1)
-        return _to_utc_naive(candidate) if tz is not None else candidate
+        return task_utc_instant(candidate)
 
     if schedule == "weekly":
         day = scheduled_day if scheduled_day is not None else 0  # 0=Monday
@@ -211,7 +226,7 @@ def compute_next_run(schedule: str, scheduled_time: str,
         if days_ahead < 0 or (days_ahead == 0 and candidate <= now):
             days_ahead += 7
         candidate += timedelta(days=days_ahead)
-        return _to_utc_naive(candidate) if tz is not None else candidate
+        return task_utc_instant(candidate)
 
     if schedule == "monthly":
         day = scheduled_day if scheduled_day is not None else 1
@@ -238,7 +253,7 @@ def compute_next_run(schedule: str, scheduled_time: str,
                 else:
                     last = next_month.replace(month=next_month.month + 1, day=1) - timedelta(days=1)
                 candidate = last.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        return _to_utc_naive(candidate) if tz is not None else candidate
+        return task_utc_instant(candidate)
 
     return None
 
@@ -386,7 +401,10 @@ def _resolve_research_settings(get_setting_fn):
 
 
 class TaskScheduler:
-    def __init__(self, session_manager):
+    def __init__(
+        self, session_manager, *, gateway_reminders=None,
+        owner_is_retired: Callable[[str], bool] | None = None,
+    ):
         self._session_manager = session_manager
         self._running = False
         self._task = None
@@ -397,6 +415,8 @@ class TaskScheduler:
         # tasks could be double-dispatched.
         self._executing_lock = threading.RLock()
         self._pending_notifications = []  # completed task notifications
+        self._gateway_reminders = gateway_reminders
+        self._owner_is_retired = owner_is_retired
         self._task_defer_counts = {}
         # Strict serial execution — exactly one task runs at a time. Anything
         # else (manual trigger, scheduled dispatch, task chain) waits behind
@@ -405,6 +425,7 @@ class TaskScheduler:
         self._run_semaphore = asyncio.Semaphore(1)
         self._concurrency_cap = 1
         self._task_handles = {}
+        self._run_handles: dict[tuple[str, str], asyncio.Task] = {}
 
     @contextlib.asynccontextmanager
     async def _executing_guard(self):
@@ -441,20 +462,30 @@ class TaskScheduler:
         except Exception:
             logger.debug("Task progress update failed", exc_info=True)
 
-    def _mark_run_aborted(self, task_id: str, run_id: str | None = None, message: str = "Stopped by user") -> bool:
+    def _mark_run_aborted(
+        self, task_id: str, run_id: str | None = None, message: str = "Stopped by user",
+        *, lease_holder: str | None = None,
+    ) -> bool:
         """Mark an active run as aborted. Used by stop/cancel paths."""
         try:
-            from core.database import SessionLocal, TaskRun
+            from sqlalchemy import select
+            from core.database import SessionLocal, TaskRun, TaskRunLease
             db = SessionLocal()
             try:
-                q = db.query(TaskRun)
+                q = db.query(TaskRun).filter(
+                    TaskRun.task_id == task_id, TaskRun.status.in_(task_run_leases.ACTIVE_STATUSES),
+                )
+                if lease_holder is None:
+                    # Cross-worker cancellation cannot be inferred from a
+                    # running row. Only the local worker can cancel its handle.
+                    owned = select(TaskRunLease.run_id).where(TaskRunLease.run_id == TaskRun.id).exists()
+                    q = q.filter(~owned)
+                elif run_id is None or not task_run_leases.fence(db, run_id, lease_holder):
+                    return False
                 if run_id:
                     q = q.filter(TaskRun.id == run_id)
                 else:
-                    q = q.filter(
-                        TaskRun.task_id == task_id,
-                        TaskRun.status.in_(("queued", "running")),
-                    ).order_by(TaskRun.started_at.desc())
+                    q = q.order_by(TaskRun.started_at.desc())
                 run = q.first()
                 if not run or run.status not in ("queued", "running"):
                     return False
@@ -470,30 +501,42 @@ class TaskScheduler:
             logger.debug("Task abort marker failed for %s", task_id, exc_info=True)
             return False
 
-    def _finish_cancelled_run(self, task_id: str, run_id: str, message: str, foreground: bool):
+    def _finish_cancelled_run(
+        self, task_id: str, run_id: str, message: str, foreground: bool,
+        *, lease_holder: str | None = None, scheduled_for: datetime | None = None,
+    ):
         """Persist running-task cancellation using a worker-owned DB session."""
         from core.database import SessionLocal, ScheduledTask, TaskRun
         with SessionLocal() as db:
-            run = db.query(TaskRun).filter(TaskRun.id == run_id).first()
-            if run:
-                run.status = 'aborted'
-                run.error = message
-                run.result = run.result or message
-                run.finished_at = _utcnow()
-            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
-            if task:
-                task.last_run = _utcnow()
+            if lease_holder is not None and not task_run_leases.fence(db, run_id, lease_holder):
+                return
+            run = db.query(TaskRun).filter(
+                TaskRun.id == run_id, TaskRun.task_id == task_id,
+                TaskRun.status.in_(task_run_leases.ACTIVE_STATUSES),
+            ).first()
+            if run is None:
+                return
+            run.status = 'aborted'
+            run.error = message
+            run.result = run.result or message
+            run.finished_at = _utcnow()
+            task = db.get(ScheduledTask, task_id)
+            if task is not None and (scheduled_for is None or task.next_run == scheduled_for):
+                now = _utcnow()
                 if foreground:
-                    task.next_run = _utcnow() + timedelta(minutes=15)
-                elif (task.trigger_type or 'schedule') == 'schedule':
-                    task.next_run = compute_next_run(
-                        task.schedule, task.scheduled_time, task.scheduled_day,
-                        task.scheduled_date, after=_utcnow(),
-                        cron_expression=task.cron_expression,
-                        tz_name=_resolve_task_timezone(db, task),
+                    next_run = now + timedelta(minutes=15)
+                elif (task.trigger_type or "schedule") == "schedule":
+                    next_run = compute_next_run(
+                        task.schedule, task.scheduled_time, task.scheduled_day, task.scheduled_date,
+                        after=now, cron_expression=task.cron_expression, tz_name=_resolve_task_timezone(db, task),
                     )
                 else:
-                    task.next_run = None
+                    next_run = None
+                db.query(ScheduledTask).filter(
+                    ScheduledTask.id == task_id, ScheduledTask.status == task.status,
+                    ScheduledTask.next_run == task.next_run,
+                    ScheduledTask.schedule == task.schedule,
+                ).update({ScheduledTask.last_run: now, ScheduledTask.next_run: next_run}, synchronize_session=False)
             db.commit()
 
     def add_notification(self, task_name: str, status: str, task_id: str = None, owner: str = None, body: str = None):
@@ -511,7 +554,7 @@ class TaskScheduler:
             "body": (body[:500] + "…") if body and len(body) > 500 else body,
             "timestamp": timestamp.isoformat() + "Z",
         }
-        self._pending_notifications.append(notification)
+        self._queue_notification(notification)
         # Keep a durable copy because the live notifications endpoint consumes
         # its queue after delivering the toast/browser notification.
         try:
@@ -534,11 +577,14 @@ class TaskScheduler:
             # A database write must never prevent the live notification from
             # reaching the user or interrupt task completion.
             logger.warning("Could not persist task notification", exc_info=True)
+
+    def _queue_notification(self, notification):
+        self._pending_notifications.append(notification)
         # Cap at 50 to avoid unbounded growth
         if len(self._pending_notifications) > 50:
             self._pending_notifications = self._pending_notifications[-50:]
 
-    def pop_notifications(self, owner: str = None) -> list:
+    def pop_notifications(self, owner: str = None, *, include_native_reminders: bool = False) -> list:
         """Return and clear pending notifications.
 
         When `owner` is set, only matching notifications are returned (and
@@ -548,8 +594,10 @@ class TaskScheduler:
         for the legacy single-user deploy.
         """
         if owner is None:
-            notes = self._pending_notifications[:]
-            self._pending_notifications.clear()
+            # Never return an account-bound notice through the legacy unscoped
+            # queue, even if an internal caller uses the old method signature.
+            notes = [entry for entry in self._pending_notifications if "account_epoch" not in entry]
+            self._pending_notifications = [entry for entry in self._pending_notifications if "account_epoch" in entry]
             return notes
         # Strict owner scope — used to OR-in null-owner notifications for
         # "legacy single-user" compat but that leaked notification bodies to
@@ -557,67 +605,55 @@ class TaskScheduler:
         keep, take = [], []
         for n in self._pending_notifications:
             if n.get("owner") == owner:
-                take.append(n)
+                if "account_epoch" not in n:
+                    take.append(n)
+                elif not include_native_reminders:
+                    keep.append(n)
+                elif self._gateway_reminders and self._gateway_reminders.notice_is_current(owner, n["account_epoch"]):
+                    take.append({key: value for key, value in n.items() if key != "account_epoch"})
             else:
                 keep.append(n)
         self._pending_notifications = keep
         return take
 
+    def _recover_task_runs(self, *, include_legacy: bool = False) -> bool:
+        from core.database import SessionLocal
+        return task_run_leases.recover(SessionLocal, _utcnow, include_legacy=include_legacy)
+
     async def start(self):
-        # On startup, mark any leftover "running" task_runs as errored. Without
-        # this, a server crash leaves rows stuck running indefinitely and the
-        # _executing in-memory set forgets them, so the UI shows phantoms.
-        try:
-            from core.database import SessionLocal, TaskRun
-            db = SessionLocal()
-            try:
-                # Zombies from a prior server crash. Tagged "aborted" (not
-                # "error") so the Activity view + error-rate stats don't
-                # falsely blame the task for what was an infrastructure event.
-                stale = db.query(TaskRun).filter(
-                    TaskRun.status.in_(("running", "queued"))
-                ).all()
-                if stale:
-                    now = _utcnow()
-                    for r in stale:
-                        old_status = r.status or "running"
-                        r.status = "aborted"
-                        r.error = "Server restarted while task was " + old_status
-                        r.finished_at = now
-                    db.commit()
-                    logger.info(f"Cleared {len(stale)} stale task_runs from previous run")
-            finally:
-                db.close()
-        except Exception as e:
-            logger.warning(f"Could not clear stale task_runs on startup: {e}")
+        # Legacy rows have no ownership metadata. Upgrades from versions
+        # that do not record leases still require a stopped old scheduler.
+        recovered = await asyncio.to_thread(self._recover_task_runs, include_legacy=True)
 
         # Advance next_run for active tasks whose next_run is already in the
         # past. Without this, a restart hits _check_due_tasks() with an empty
         # in-process _executing set, and the same overdue task fires once per
         # poll until it completes.
-        try:
-            from core.database import SessionLocal as _SL, ScheduledTask as _ST
-            db = _SL()
+        if recovered:
             try:
-                now = _utcnow()
-                overdue = db.query(_ST).filter(
-                    _ST.status == "active",
-                    _ST.next_run.isnot(None),
-                    _ST.next_run < now,
-                    _background_owner_filter(_ST.owner),
-                ).all()
-                if overdue:
-                    for t in overdue:
-                        t.next_run = now + timedelta(seconds=60)
-                    db.commit()
-                    logger.info(
-                        "Pushed next_run forward by 60s for %d overdue active tasks on startup",
-                        len(overdue),
-                    )
-            finally:
-                db.close()
-        except Exception as e:
-            logger.warning(f"Could not advance overdue next_run on startup: {e}")
+                from core.database import SessionLocal as _SL, ScheduledTask as _ST
+                db = _SL()
+                try:
+                    now = _utcnow()
+                    overdue = db.query(_ST).filter(
+                        _ST.status == "active",
+                        _ST.next_run.isnot(None),
+                        _ST.next_run < now,
+                        _background_owner_filter(_ST.owner),
+                        ~_ST.id.in_(task_run_leases.tracked_runs()),
+                    ).all()
+                    if overdue:
+                        for t in overdue:
+                            t.next_run = now + timedelta(seconds=60)
+                        db.commit()
+                        logger.info(
+                            "Pushed next_run forward by 60s for %d overdue active tasks on startup",
+                            len(overdue),
+                        )
+                finally:
+                    db.close()
+            except Exception as e:
+                logger.warning(f"Could not advance overdue next_run on startup: {e}")
 
         # Defense-in-depth dedupe sweep: for any owner with >1 rows where
         # is_default_assistant=True, keep the oldest and demote the rest +
@@ -810,13 +846,41 @@ class TaskScheduler:
                     _db.close()
             except Exception:
                 pass
+            reminders = getattr(self, "_gateway_reminders", None)
+            if reminders is not None:
+                try:
+                    due = await asyncio.to_thread(reminders.next_due)
+                    if due is not None:
+                        sleep_for = min(sleep_for, max(1.0, (due - _utcnow()).total_seconds()))
+                except Exception as exc:
+                    logger.warning("Private Web reminder timing unavailable (%s)", type(exc).__name__)
             await asyncio.sleep(sleep_for)
 
     async def _check_due_tasks(self):
         from core.database import SessionLocal, ScheduledTask
+        recovered = await asyncio.to_thread(self._recover_task_runs)
         db = SessionLocal()
         try:
             now = _utcnow()
+            reminders = getattr(self, "_gateway_reminders", None)
+            legacy_scope = []
+            if reminders is not None:
+                from src.gateway_reminders import legacy_task_scope
+
+                legacy_scope = [legacy_task_scope()]
+                try:
+                    notices = await asyncio.to_thread(reminders.dispatch, now)
+                    for notice in notices:
+                        self._queue_notification({
+                            "id": notice.id, "owner": notice.owner, "account_epoch": notice.account_epoch,
+                            "task_id": notice.task_id, "task_name": notice.task_name,
+                            "status": "success", "body": notice.body, "timestamp": notice.timestamp,
+                            "delivery": "in_app_only",
+                        })
+                except Exception as exc:
+                    logger.warning("Private Web reminders could not be checked (%s)", type(exc).__name__)
+            if not recovered:
+                return  # An unknown recovery state must not start a legacy action.
             foreground_active = False
             try:
                 from src.interactive_gate import has_foreground_activity
@@ -830,7 +894,9 @@ class TaskScheduler:
                 due = db.query(ScheduledTask).filter(
                     ScheduledTask.status == "active",
                     ScheduledTask.next_run <= now,
+                    *legacy_scope,
                     _background_owner_filter(ScheduledTask.owner),
+                    ~ScheduledTask.id.in_(task_run_leases.tracked_runs()),
                     ScheduledTask.id.notin_(executing_snapshot) if executing_snapshot else True,
                 ).all()
                 to_dispatch = []
@@ -841,40 +907,107 @@ class TaskScheduler:
                         task.next_run = now + timedelta(minutes=15)
                         continue
                     self._executing.add(task.id)
-                    to_dispatch.append(task.id)
+                    to_dispatch.append((task.id, task.next_run))
                 if foreground_active and due:
                     db.commit()
-            for task_id in to_dispatch:
-                asyncio.create_task(self._execute_task(task_id))
+            for task_id, scheduled_for in to_dispatch:
+                asyncio.create_task(self._execute_task(task_id, scheduled_for=scheduled_for))
         finally:
             db.close()
 
-    async def _execute_task(self, task_id: str, *, bypass_model_slot: bool = False, release_executing: bool = True):
+    async def _execute_task(
+        self, task_id: str, *, bypass_model_slot: bool = False, release_executing: bool = True,
+        scheduled_for: datetime | None = None,
+    ):
+        reminders = getattr(self, "_gateway_reminders", None)
+        if reminders is not None:
+            try:
+                reserved = await asyncio.to_thread(reminders.owns, task_id)
+            except Exception as exc:
+                logger.warning("Task classification could not be confirmed (%s)", type(exc).__name__)
+                reserved = True  # Never send an unclassified reminder to a model.
+            if reserved:
+                # Only the due-time dispatcher can finish private reminders.
+                if release_executing:
+                    async with self._executing_guard():
+                        self._executing.discard(task_id)
+                return
         # Create the run record with status="queued" BEFORE waiting on the
         # semaphore so the UI can show that a manually-triggered task is in
         # line behind another. Once we acquire the slot, flip to "running"
         # and hand off to _execute_task_locked.
-        from core.database import SessionLocal, TaskRun
+        from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+        from core.database import SessionLocal, ScheduledTask, TaskRun
+
         current = asyncio.current_task()
         if current:
             self._task_handles[task_id] = current
-        run_id = str(uuid.uuid4())
+        # Manual and explicit event invocations retain independent random IDs.
+        # The periodic pollers share the primary key for a due occurrence, so
+        # database uniqueness (not a process-local lock) admits just one.
+        run_id = (
+            _scheduled_receipt_id(task_id, scheduled_for)
+            if scheduled_for is not None else str(uuid.uuid4())
+        )
+        holder = uuid.uuid4().hex
         _q_db = SessionLocal()
+        queued = False
+        definition = None
         try:
-            run = TaskRun(
-                id=run_id,
-                task_id=task_id,
-                started_at=_utcnow(),
-                status="queued",
-                result="Queued — waiting for a free slot…",
-            )
-            _q_db.add(run)
-            _q_db.commit()
+            query = _q_db.query(ScheduledTask).filter(ScheduledTask.id == task_id)
+            if scheduled_for is not None:
+                query = query.filter(
+                    ScheduledTask.status == "active",
+                    ScheduledTask.next_run == scheduled_for, ScheduledTask.next_run <= _utcnow(),
+                    _background_owner_filter(ScheduledTask.owner),
+                )
+            admitted_task = query.one_or_none()
+            if admitted_task is not None:
+                definition = _task_execution_definition(admitted_task)
+                _q_db.add(TaskRun(
+                    id=run_id, task_id=task_id, started_at=_utcnow(), status="queued",
+                    result="Queued — waiting for a free slot…",
+                ))
+                _q_db.flush()
+                task_run_leases.add_lease(_q_db, run_id, holder, scheduled_for)
+                task_run_leases.add_control(_q_db, run_id, holder)
+                _q_db.commit()
+                queued = True
+        except IntegrityError:
+            _q_db.rollback()
+            try:
+                existing = _q_db.get(TaskRun, run_id) if scheduled_for is not None else None
+            except SQLAlchemyError:
+                existing = None
+            if existing is None or existing.task_id != task_id:
+                logger.exception("Failed to persist queued run for task %s", task_id)
         except Exception:
-            logger.exception(f"Failed to create queued run row for task {task_id}")
+            logger.exception("Failed to create queued run row for task %s", task_id)
         finally:
             _q_db.close()
+        if not queued:
+            if self._task_handles.get(task_id) is current:
+                self._task_handles.pop(task_id, None)
+            if release_executing:
+                async with self._executing_guard():
+                    self._executing.discard(task_id)
+            return
 
+        async def keep_lease():
+            while True:
+                await task_run_leases.wait_heartbeat(task_run_leases.HEARTBEAT_SECONDS)
+                renewed, requested = await asyncio.to_thread(task_run_leases.lease_tick, SessionLocal, run_id, holder)
+                if requested:
+                    if current is not None and not current.done() and not current.cancelling():
+                        current.cancel()
+                    return
+                if renewed is False:
+                    return
+
+        key = (task_id, run_id)
+        if current is not None:
+            self._run_handles[key] = current
+        heartbeat = asyncio.create_task(keep_lease())
         try:
             if bypass_model_slot or not self._task_needs_model_slot(task_id):
                 await self._execute_task_locked(
@@ -882,6 +1015,7 @@ class TaskScheduler:
                     run_id,
                     release_executing=release_executing,
                     gate_foreground=not bypass_model_slot,
+                    scheduled_for=scheduled_for, lease_holder=holder, expected_definition=definition,
                 )
                 return
 
@@ -891,16 +1025,27 @@ class TaskScheduler:
                     run_id,
                     release_executing=release_executing,
                     gate_foreground=True,
+                    scheduled_for=scheduled_for, lease_holder=holder, expected_definition=definition,
                 )
         except asyncio.CancelledError:
             # If cancellation happens while queued behind the semaphore,
             # _execute_task_locked never runs and cannot update the Activity row.
-            await asyncio.to_thread(self._mark_run_aborted, task_id, run_id)
-            await asyncio.to_thread(
-                self._defer_immediately_due_task, task_id, delay=timedelta(minutes=15),
+            cancelled = await asyncio.to_thread(
+                self._mark_run_aborted, task_id, run_id, lease_holder=holder,
             )
+            if cancelled:
+                await asyncio.to_thread(
+                    self._defer_immediately_due_task, task_id, delay=timedelta(minutes=15),
+                    scheduled_for=scheduled_for,
+                )
             raise
         finally:
+            if self._run_handles.get(key) is current:
+                self._run_handles.pop(key, None)
+            heartbeat.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await heartbeat
+            await asyncio.to_thread(task_run_leases.drop_terminal_lease, SessionLocal, run_id, holder)
             handle = self._task_handles.get(task_id)
             if handle is current:
                 self._task_handles.pop(task_id, None)
@@ -908,7 +1053,9 @@ class TaskScheduler:
                 async with self._executing_guard():
                     self._executing.discard(task_id)
 
-    def _defer_immediately_due_task(self, task_id: str, *, delay: timedelta):
+    def _defer_immediately_due_task(
+        self, task_id: str, *, delay: timedelta, scheduled_for: datetime | None = None,
+    ):
         """A queued task can be cancelled before _execute_task_locked gets a DB
         handle. If its next_run stays in the past, the scheduler dispatches it
         again on the next tick and spams aborted Activity rows."""
@@ -916,14 +1063,14 @@ class TaskScheduler:
             from core.database import SessionLocal, ScheduledTask
             db = SessionLocal()
             try:
-                task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
-                if (
-                    task
-                    and task.status == "active"
-                    and task.next_run is not None
-                    and task.next_run <= _utcnow()
-                ):
-                    task.next_run = _utcnow() + delay
+                now = _utcnow()
+                still_due = db.query(ScheduledTask).filter(
+                    ScheduledTask.id == task_id, ScheduledTask.status == "active",
+                    ScheduledTask.next_run <= now,
+                )
+                if scheduled_for is not None:
+                    still_due = still_due.filter(ScheduledTask.next_run == scheduled_for)
+                if still_due.update({ScheduledTask.next_run: now + delay}, synchronize_session=False):
                     db.commit()
             finally:
                 db.close()
@@ -937,21 +1084,76 @@ class TaskScheduler:
         *,
         release_executing: bool = True,
         gate_foreground: bool = True,
+        scheduled_for: datetime | None = None,
+        lease_holder: str | None = None,
+        expected_definition: tuple | None = None,
     ):
         from core.database import SessionLocal, ScheduledTask, TaskRun
 
         db = SessionLocal()
+
+        def queued_run():
+            row = db.query(TaskRun).filter(
+                TaskRun.id == run_id, TaskRun.task_id == task_id, TaskRun.status == "queued",
+            )
+            return row if lease_holder is None else row.filter(task_run_leases.lease_live(db, run_id, lease_holder))
+
+        def still_owned() -> bool:
+            if lease_holder is None:
+                return True
+            with db.no_autoflush:
+                return db.query(task_run_leases.lease_live(db, run_id, lease_holder)).scalar() is True
+
+        def stop_is_requested() -> bool:
+            if lease_holder is None:
+                return False
+            with db.no_autoflush:
+                return db.query(task_run_leases.pending_stop(run_id, lease_holder)).scalar() is True
+
+        def own_final_update() -> bool:
+            # Hold only a short DB fence, never across a callback or network IO.
+            if lease_holder is None or task_run_leases.fence(db, run_id, lease_holder, statuses=("running",)):
+                return True
+            db.rollback()
+            return False
+
+
+        def stop_queued(message, status="skipped"):
+            return queued_run().update({
+                TaskRun.status: status, TaskRun.finished_at: _utcnow(),
+                TaskRun.result: message, TaskRun.error: message,
+            }, synchronize_session=False)
+
+        def pause_original_occurrence(owner):
+            # Do not overwrite a replacement schedule or a new owner.
+            if scheduled_for is None:
+                return
+            db.query(ScheduledTask).filter(
+                ScheduledTask.id == task_id, ScheduledTask.owner == owner,
+                ScheduledTask.status == "active", ScheduledTask.next_run == scheduled_for,
+            ).update({ScheduledTask.status: "paused", ScheduledTask.next_run: None}, synchronize_session=False)
+
+        def stop_changed(owner, message="Task changed while queued"):
+            if stop_queued(message) == 1:
+                pause_original_occurrence(owner)
+            db.commit()
+
         try:
-            task = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
+            if queued_run().first() is None:
+                return
+            task = db.get(ScheduledTask, task_id)
             if not task or task.status != "active":
-                # Task was paused/deleted while queued — record that outcome
-                # so the run row doesn't sit as "queued" forever.
-                stale = db.query(TaskRun).filter(TaskRun.id == run_id).first()
-                if stale and stale.status == "queued":
-                    stale.status = "skipped"
-                    stale.finished_at = _utcnow()
-                    stale.error = f"Task no longer active (status={task.status if task else 'deleted'})"
-                    db.commit()
+                stop_queued("Task no longer active")
+                db.commit()
+                return
+            if scheduled_for is not None and task.next_run != scheduled_for:
+                stop_queued("Scheduled occurrence changed while queued")
+                db.commit()
+                return
+
+            definition = _task_execution_definition(task)
+            if expected_definition is not None and definition != expected_definition:
+                stop_changed(expected_definition[0])
                 return
 
             if (
@@ -959,12 +1161,9 @@ class TaskScheduler:
                 and not owner_has_admin_task_privileges(task.owner)
             ):
                 msg = f"Action '{task.action}' requires admin privileges"
-                blocked = db.query(TaskRun).filter(TaskRun.id == run_id).first()
-                if blocked:
-                    blocked.status = "error"
-                    blocked.result = msg
-                    blocked.error = msg
-                    blocked.finished_at = _utcnow()
+                if stop_queued(msg, status="error") != 1:
+                    db.rollback()
+                    return
                 task.status = "paused"
                 task.next_run = None
                 task.last_run = _utcnow()
@@ -976,35 +1175,105 @@ class TaskScheduler:
                 db.commit()
                 return
 
+            queued_scope = (task.owner, task.task_type, task.action)
+            task_name = task.name
+            task_fence = (
+                ScheduledTask.id == task_id, ScheduledTask.status == "active",
+                ScheduledTask.owner == queued_scope[0], ScheduledTask.task_type == queued_scope[1],
+                ScheduledTask.action == queued_scope[2],
+            )
+            if scheduled_for is not None:
+                task_fence += (ScheduledTask.next_run == scheduled_for,)
             if gate_foreground:
-                waiting = db.query(TaskRun).filter(TaskRun.id == run_id).first()
-                if waiting and waiting.status == "queued":
-                    waiting.result = "Queued — waiting for Odysseus to be idle…"
-                    db.commit()
-                from src.interactive_gate import wait_for_interactive_quiet
-                await wait_for_interactive_quiet(f"scheduled task {task.name}")
-
-            # Flip the run from queued → running. Reset started_at to the
-            # actual execution start so queue wait time is visible from
-            # created_at vs started_at if we ever surface that.
-            run = db.query(TaskRun).filter(TaskRun.id == run_id).first()
-            if run:
-                run.status = "running"
-                run.started_at = _utcnow()
-                run.result = "Starting…"
-                db.commit()
-            else:
-                # Defensive: row may have been wiped; recreate so the rest of
-                # the code can look it up by run_id without crashing.
-                run = TaskRun(
-                    id=run_id,
-                    task_id=task.id,
-                    started_at=_utcnow(),
-                    status="running",
-                    result="Starting…",
+                waiting = queued_run().update(
+                    {TaskRun.result: "Queued — waiting for Odysseus to be idle…"},
+                    synchronize_session=False,
                 )
-                db.add(run)
                 db.commit()
+                if waiting != 1:
+                    return
+                from src.interactive_gate import wait_for_interactive_quiet
+                await wait_for_interactive_quiet(f"scheduled task {task_name}")
+
+            def refresh_pending_definition():
+                return db.query(ScheduledTask).filter(*task_fence).populate_existing().one_or_none()
+
+            # Re-read after waiting even when there is no external account
+            # registry. The model, destination and task inputs must still
+            # describe the accepted queued execution.
+            task = refresh_pending_definition()
+            if task is None or _task_execution_definition(task) != definition:
+                stop_changed(queued_scope[0])
+                return
+
+            # Authorization can also change while consulting the account
+            # registry. Recheck the saved definition before claiming.
+            checker = getattr(self, "_owner_is_retired", None)
+            if checker is not None:
+                def skip(message, *, pause=False):
+                    if stop_queued(message) == 1 and pause:
+                        db.query(ScheduledTask).filter(*task_fence).update(
+                            {ScheduledTask.status: "paused", ScheduledTask.next_run: None},
+                            synchronize_session=False,
+                        )
+                    db.commit()
+
+                initial_owner = queued_scope[0]
+                if initial_owner:
+                    try:
+                        retired = await asyncio.to_thread(checker, initial_owner)
+                        if type(retired) is not bool:
+                            raise ValueError("Invalid account retirement result")
+                    except Exception:
+                        retired = None
+                    task = refresh_pending_definition()
+                    if task is None or _task_execution_definition(task) != definition:
+                        stop_changed(initial_owner)
+                        return
+                    if retired is not False:
+                        skip("Task owner account was retired" if retired else "Could not verify task owner", pause=True)
+                        return
+
+            # Claim precisely this queued row once. Never recreate a missing
+            # receipt or turn a cancelled or already running receipt into a
+            # fresh side effect. The task must still match the admitted scope.
+            if lease_holder is not None and not task_run_leases.fence(db, run_id, lease_holder, statuses=("queued",)):
+                db.rollback()
+                return
+            # Match the version just checked, without exposing its private
+            # values as SQL parameters on the receipt write.
+            current_task_exists = db.query(ScheduledTask.id).filter(
+                *task_fence, ScheduledTask.updated_at == task.updated_at,
+            ).exists()
+            if lease_holder is not None:
+                current_task_exists = current_task_exists & ~task_run_leases.pending_stop(run_id, lease_holder)
+            claimed = queued_run().filter(current_task_exists).update({
+                TaskRun.status: "running", TaskRun.started_at: _utcnow(), TaskRun.result: "Starting…",
+            }, synchronize_session=False)
+            if claimed != 1:
+                if stop_is_requested():
+                    db.rollback()
+                    raise asyncio.CancelledError()
+                stop_changed(queued_scope[0], "Task changed before launch")
+                return
+            db.commit()
+            run = db.get(TaskRun, run_id, populate_existing=True)
+            if run is None or run.task_id != task_id or run.status != "running" or not still_owned():
+                return
+            task = refresh_pending_definition()
+            if task is None or _task_execution_definition(task) != definition:
+                if not own_final_update():
+                    return
+                changed = db.query(TaskRun).filter(
+                    TaskRun.id == run_id, TaskRun.task_id == task_id, TaskRun.status == "running",
+                ).update({
+                    TaskRun.status: "skipped", TaskRun.finished_at: _utcnow(),
+                    TaskRun.result: "Task changed before launch",
+                }, synchronize_session=False)
+                if changed == 1:
+                    pause_original_occurrence(queued_scope[0])
+                db.commit()
+                return
 
             task_type = task.task_type or "llm"
 
@@ -1036,27 +1305,30 @@ class TaskScheduler:
 
                 foreground_monitor = asyncio.create_task(_cancel_if_foreground_active())
             try:
+                if not still_owned():
+                    db.rollback()
+                    return
+                if stop_is_requested():
+                    raise asyncio.CancelledError()
+                success = True
                 if task_type == "action":
                     result, success = await self._execute_action(task, run_id=run_id)
-                    run.status = "success" if success else "error"
-                    run.result = result
-                    if not success:
-                        run.error = result
                 elif task_type == "research":
                     result = await self._execute_research_task(task, db)
-                    run.status = "success"
-                    run.result = result
                 else:
                     # LLM task — use agent loop for tool access
                     result = await self._execute_llm_task(task, db)
-                    run.status = "success"
-                    run.result = result
-                # Record which model actually ran (resolved inside the executor).
-                if getattr(self, "_last_run_model", None):
-                    run.model = self._last_run_model
-                if run.status == "success":
-                    await self._deliver_task_result(task, result, db, model=getattr(self, "_last_run_model", None))
+                if not still_owned():
+                    db.rollback()
+                    return
+                if stop_is_requested():
+                    raise asyncio.CancelledError()
+                completed_model = getattr(self, "_last_run_model", None)
+                if success:
+                    await self._deliver_task_result(task, result, db, model=completed_model)
             except TaskDeferred as defer:
+                if not own_final_update():
+                    return
                 count = self._task_defer_counts.get(task_id, 0) + 1
                 self._task_defer_counts[task_id] = count
                 delay_seconds = int(getattr(defer, "delay_seconds", 20 * 60) or (20 * 60))
@@ -1085,10 +1357,13 @@ class TaskScheduler:
                 db.close()
                 await asyncio.to_thread(
                     self._finish_cancelled_run, task_id, run_id, msg,
-                    bool(foreground_cancel.get('hit')),
+                    bool(foreground_cancel.get('hit')), lease_holder=lease_holder,
+                    scheduled_for=scheduled_for,
                 )
                 return
             except TaskNoop as noop:
+                if not own_final_update():
+                    return
                 # Action reported "nothing to do". Mark the run as `skipped`
                 # with the reason in `result` so it surfaces in Activity as a
                 # slim "skipped — <reason>" row instead of vanishing silently.
@@ -1119,6 +1394,16 @@ class TaskScheduler:
                     except asyncio.CancelledError:
                         pass
 
+            if not own_final_update():
+                return
+            # Delivery may commit its own output. Never leave a provisional
+            # success on the attached run for that commit to flush.
+            run.status = "success" if success else "error"
+            run.result = result
+            if not success:
+                run.error = result
+            if completed_model:
+                run.model = completed_model
             run.finished_at = _utcnow()
 
             # Update task
@@ -1191,83 +1476,42 @@ class TaskScheduler:
                     logger.warning(f"Skipping chain from '{task.name}': cycle detected")
 
         except Exception as exec_exc:
-            logger.exception(f"Task {task_id} execution error")
-            # Fetch the task's owner so the error notification reaches
-            # the same user the success notification would have.
-            _owner = None
+            logger.exception("Task %s execution error", task_id)
             try:
-                _t = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
-                _owner = _t.owner if _t else None
-            except Exception:
-                pass
-            _should_notify_error = False
-            try:
-                _t_for_notify = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
-                _should_notify_error = (
-                    bool(_t_for_notify)
-                    and (_t_for_notify.task_type or "llm") in {"llm", "research"}
-                    and getattr(_t_for_notify, "notifications_enabled", True)
+                db.rollback()
+                if lease_holder is not None and not task_run_leases.fence(db, run_id, lease_holder):
+                    return
+                run_obj = db.query(TaskRun).filter(
+                    TaskRun.id == run_id, TaskRun.task_id == task_id,
+                    TaskRun.status.in_(task_run_leases.ACTIVE_STATUSES),
+                ).first()
+                if run_obj is None:
+                    return
+                run_obj.status = "error"
+                run_obj.error = f"{type(exec_exc).__name__}: {exec_exc}"[:2000]
+                run_obj.finished_at = _utcnow()
+                task_obj = db.get(ScheduledTask, task_id)
+                same_occurrence = task_obj is not None and (
+                    scheduled_for is None or task_obj.next_run == scheduled_for
                 )
-            except Exception:
-                _should_notify_error = False
-            if _should_notify_error:
-                self.add_notification(f"Task {task_id}", "error", task_id, owner=_owner)
-            try:
-                # Persist the actual exception message so the UI can show it
-                err_text = f"{type(exec_exc).__name__}: {exec_exc}"
-                run_obj = db.query(TaskRun).filter(TaskRun.id == run_id).first()
-                if run_obj and run_obj.status in ("running", "success"):
-                    run_obj.status = "error"
-                    run_obj.error = err_text[:2000]
-                    run_obj.finished_at = _utcnow()
-                # Advance next_run even on failure so a broken task doesn't
-                # busy-loop the scheduler every tick with a stale past date.
-                task_obj = db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
-                if task_obj and (task_obj.trigger_type or "schedule") == "schedule":
+                if same_occurrence and (task_obj.trigger_type or "schedule") == "schedule":
                     task_obj.last_run = _utcnow()
-                    try:
-                        task_obj.next_run = compute_next_run(
-                            task_obj.schedule, task_obj.scheduled_time,
-                            task_obj.scheduled_day, task_obj.scheduled_date,
-                            after=_utcnow(),
-                            cron_expression=task_obj.cron_expression,
-                            tz_name=_resolve_task_timezone(db, task_obj),
-                        )
-                    except Exception:
-                        pass
-                try:
-                    db.commit()
-                except Exception as commit_err:
-                    # Commit failed — without a fallback the run row stays
-                    # "running" forever AND next_run stays in the past, so the
-                    # scheduler busy-loops dispatching the same task every tick
-                    # until restart. Force the recovery in a fresh session.
-                    logger.warning("Task %s error-path commit failed: %s — falling back", task_id, commit_err)
-                    try:
-                        db.rollback()
-                    except Exception:
-                        pass
-                    from datetime import timedelta as _td
-                    _recover_db = SessionLocal()
-                    try:
-                        _r = _recover_db.query(TaskRun).filter(TaskRun.id == run_id).first()
-                        if _r and _r.status in ("running", "queued"):
-                            _r.status = "aborted"
-                            _r.error = f"commit_failed: {type(commit_err).__name__}: {commit_err}"[:2000]
-                            _r.finished_at = _utcnow()
-                        _t = _recover_db.query(ScheduledTask).filter(ScheduledTask.id == task_id).first()
-                        if _t and (_t.trigger_type or "schedule") == "schedule":
-                            # Push next_run forward 5min as a safe stall so the
-                            # scheduler doesn't immediately re-dispatch.
-                            _t.next_run = _utcnow() + _td(minutes=5)
-                            _t.last_run = _utcnow()
-                        _recover_db.commit()
-                    except Exception as recover_err:
-                        logger.error("Task %s recovery commit ALSO failed: %s", task_id, recover_err)
-                    finally:
-                        _recover_db.close()
-            except Exception:
-                logger.exception("Task %s error-path failed unexpectedly", task_id)
+                    task_obj.next_run = compute_next_run(
+                        task_obj.schedule, task_obj.scheduled_time,
+                        task_obj.scheduled_day, task_obj.scheduled_date,
+                        after=_utcnow(), cron_expression=task_obj.cron_expression,
+                        tz_name=_resolve_task_timezone(db, task_obj),
+                    )
+                notify = task_obj is not None and (task_obj.task_type or "llm") in {"llm", "research"}
+                notify_owner = task_obj.owner if notify else None
+                db.commit()
+                if notify:
+                    self.add_notification(f"Task {task_id}", "error", task_id, owner=notify_owner)
+            except Exception as commit_err:
+                # Leave a leased receipt for expiry recovery instead of
+                # unconditionally advancing a possibly newer schedule.
+                logger.warning("Task %s error result could not be persisted (%s)",
+                               task_id, type(commit_err).__name__)
         finally:
             db.close()
             handle = self._task_handles.get(task_id)
@@ -2428,6 +2672,34 @@ class TaskScheduler:
             self._executing.add(task_id)
         asyncio.create_task(self._execute_task(task_id))
         return True
+
+    async def stop_task_run(self, task_id: str, run_id: str) -> bool:
+        """Stop one exact local run and confirm its durable aborted receipt."""
+        handle = self._run_handles.get((task_id, run_id))
+        if handle is None or handle.done() or handle.get_loop() is not asyncio.get_running_loop():
+            return False
+        if not handle.cancelling():
+            handle.cancel()
+        # A wait timeout does not send a second cancellation to the worker.
+        done, _ = await asyncio.wait({handle}, timeout=5)
+        if not done:
+            return False
+
+        def aborted():
+            from sqlalchemy.exc import SQLAlchemyError
+            from core.database import SessionLocal, TaskRun
+
+            try:
+                with SessionLocal() as db:
+                    return db.query(TaskRun.id).filter(
+                        TaskRun.id == run_id, TaskRun.task_id == task_id,
+                        TaskRun.status == "aborted", TaskRun.finished_at.is_not(None),
+                    ).first() is not None
+            except SQLAlchemyError as exc:
+                logger.warning("Task stop could not be confirmed (%s)", type(exc).__name__)
+                return False
+
+        return await asyncio.to_thread(aborted)
 
     async def stop_task(self, task_id: str) -> bool:
         """Request cancellation of a running/queued task and mark its run aborted."""

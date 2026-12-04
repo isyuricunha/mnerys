@@ -1,0 +1,248 @@
+"""Durable Telegram polling and explicit backpressure on an isolated database."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from core.database import Base, Session, TelegramEnrollment, TelegramPollCursor, TelegramSessionLink
+from src.gateway_admission import GatewayAdmission, Principal, SessionOwnership
+from src.gateway_text_launch import GatewaySessionBusy
+from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryRejected
+from src.telegram_enrollment import SqlTelegramEnrollment
+from src.telegram_ingress import TelegramPolledUpdate, read_polled_pairing_claim
+from src.telegram_poll import TelegramPollCycle, run_telegram_poll_cycle
+from src.telegram_poll_cursor import SqlTelegramPollCursor, TelegramPollCursorConflict
+from tests.test_mnerys_gateway_text_sqlite_integration import isolated_legacy_session_database
+
+
+BOT = 822
+ACTOR = 726
+BASE_TIME = 10_000_000
+
+
+@pytest.fixture
+def sqlite(tmp_path):
+    engine = create_engine("sqlite:///" + str(tmp_path / "poll.sqlite"))
+    Base.metadata.create_all(engine, tables=[
+        Session.__table__, TelegramEnrollment.__table__, TelegramSessionLink.__table__, TelegramPollCursor.__table__,
+    ])
+    factory = sessionmaker(bind=engine, expire_on_commit=False)
+    with factory.begin() as db:
+        db.add(Session(id="session", name="Session", endpoint_url="https://example.invalid",
+                       owner="alice", model="fixture", incarnation_id="generation"))
+    try:
+        yield factory
+    finally:
+        engine.dispose()
+
+
+def _result(value, *, status=200):
+    return status, json.dumps(value).encode()
+
+
+def _message(update_id, *, actor=ACTOR, text="Synthetic"):
+    return {"update_id": update_id, "message": {
+        "message_id": update_id, "date": BASE_TIME + 1, "text": text,
+        "chat": {"id": actor, "type": "private"}, "from": {"id": actor, "is_bot": False},
+    }}
+
+
+def _issue(update, bot=BOT):
+    return TelegramBotApi(f"{bot}:synthetic", transport=lambda *_: _result({"ok": True, "result": [update]})).get_updates(
+        next_offset=None,
+    )[0]
+
+
+def _enroll(store, session_id="session"):
+    proof = GatewayAdmission().admit(
+        Principal("alice", "browser"), session_id, lambda _: SessionOwnership("alice"),
+    )
+    offer = store.begin(proof)
+    claim = read_polled_pairing_claim(_issue(_message(1, text="/start " + offer.start_code)))
+    store.confirm(proof, offer.id, store.claim(claim).verification_code)
+
+
+def test_cursor_restart_cas_and_provider_number_reset(sqlite):
+    store = SqlTelegramPollCursor(sqlite, BOT)
+    empty = store.read()
+    assert empty.offset(BASE_TIME) is None
+    with pytest.raises(ValueError, match="verified"):
+        store.advance(empty, TelegramPolledUpdate(BOT, 200, b"{}"), now=BASE_TIME)
+    with pytest.raises(TelegramPollCursorConflict):
+        store.advance(empty, _issue(_message(200), bot=BOT + 1), now=BASE_TIME)
+
+    def advance(number):
+        try:
+            return store.advance(empty, _issue(_message(number)), now=BASE_TIME)
+        except TelegramPollCursorConflict:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        results = list(threads.map(advance, [200, 201]))
+    assert sum(result is not None for result in results) == 1
+    restarted = SqlTelegramPollCursor(sqlite, BOT).read()
+    assert restarted.offset(BASE_TIME) == restarted.previous_id + 1
+    with pytest.raises(TelegramPollCursorConflict):
+        store.advance(restarted, _issue(_message(10)), now=BASE_TIME + 1)
+    after_week = BASE_TIME + 7 * 86400
+    assert restarted.offset(after_week) is None
+    assert store.advance(restarted, _issue(_message(10)), now=after_week).offset(after_week) == 11
+
+
+@pytest.mark.asyncio
+async def test_poll_confirms_only_handled_prefix_and_resumes_busy_message(sqlite, monkeypatch):
+    enrollment = SqlTelegramEnrollment(sqlite, BOT, clock=lambda: BASE_TIME)
+    _enroll(enrollment)
+    launches, received = [], []
+    responses = [
+        [_message(22, actor=ACTOR + 1), _message(23), _message(24)],
+        [_message(23), _message(24)],
+        [],
+    ]
+
+    def post(path, body):
+        assert path.endswith("/getUpdates")
+        received.append(json.loads(body))
+        return _result({"ok": True, "result": responses.pop(0)})
+
+    api = TelegramBotApi(f"{BOT}:synthetic", transport=post)
+
+    def launch(_services, update, **_options):
+        launches.append(update.update_id)
+        if len(launches) == 1:
+            raise GatewaySessionBusy()
+        return {"turn_id": str(update.update_id), "replayed": update.update_id == 24}
+
+    monkeypatch.setattr("src.telegram_poll.start_linked_telegram_text", launch)
+    services = SimpleNamespace(gateway_turn_records=object())
+
+    async def cycle():
+        return await run_telegram_poll_cycle(
+            services, api=api, cursor=SqlTelegramPollCursor(sqlite, BOT),
+            enrollment=SqlTelegramEnrollment(sqlite, BOT, clock=lambda: BASE_TIME),
+            load_session=lambda _: None, clock=lambda: BASE_TIME + 1,
+        )
+
+    assert await cycle() == TelegramPollCycle(1, 0, 0, paused=True)
+    assert await cycle() == TelegramPollCycle(2, 1, 0, paused=False)
+    assert await cycle() == TelegramPollCycle(0, 0, 0, paused=False)
+    assert [batch.get("offset") for batch in received] == [None, 23, 25]
+    assert launches == [23, 23, 24]
+
+
+@pytest.mark.asyncio
+async def test_poll_does_not_remove_an_existing_webhook_or_advance_offset(sqlite):
+    calls = []
+
+    def conflict(path, body):
+        calls.append(path.rsplit("/", 1)[-1])
+        return _result({"ok": False, "error_code": 409}, status=409)
+
+    cursor = SqlTelegramPollCursor(sqlite, BOT)
+    with pytest.raises(TelegramDeliveryRejected):
+        await run_telegram_poll_cycle(
+            SimpleNamespace(gateway_turn_records=object()), api=TelegramBotApi(f"{BOT}:synthetic", transport=conflict),
+            cursor=cursor, enrollment=SqlTelegramEnrollment(sqlite, BOT),
+            load_session=lambda _: None, clock=lambda: BASE_TIME,
+        )
+    assert calls == ["getUpdates"]
+    assert cursor.read().offset(BASE_TIME) is None
+
+
+@pytest.mark.asyncio
+async def test_unimplemented_bot_command_is_acknowledged_without_starting_a_turn(sqlite, monkeypatch):
+    enrollment = SqlTelegramEnrollment(sqlite, BOT, clock=lambda: BASE_TIME)
+    _enroll(enrollment)
+    command = _message(10, text="/cancel")
+    command["message"]["entities"] = [{"type": "bot_command", "offset": 0, "length": 7}]
+    api = TelegramBotApi(f"{BOT}:synthetic", transport=lambda *_: _result(
+        {"ok": True, "result": [command, _message(11, text="Ordinary text")]},
+    ))
+    started = []
+
+    def launch(_services, update, **_options):
+        started.append(update.content)
+        return {"replayed": False}
+
+    monkeypatch.setattr("src.telegram_poll.start_linked_telegram_text", launch)
+    cursor = SqlTelegramPollCursor(sqlite, BOT)
+    report = await run_telegram_poll_cycle(
+        SimpleNamespace(gateway_turn_records=object()), api=api, cursor=cursor,
+        enrollment=enrollment, load_session=lambda _: None, clock=lambda: BASE_TIME + 1,
+    )
+    assert report == TelegramPollCycle(2, 1, 0, paused=False)
+    assert started == ["Ordinary text"]
+    assert cursor.read().offset(BASE_TIME + 1) == 12
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("archived", (False, True))
+async def test_private_status_reports_only_current_link_without_starting_a_turn(
+    isolated_legacy_session_database, monkeypatch, archived,
+):
+    session, _manager, engine, *_ = isolated_legacy_session_database
+    factory = sessionmaker(bind=engine)
+    with factory.begin() as db:
+        db.get(Session, session.id).incarnation_id = "status-fixture-epoch"
+    enrollment = SqlTelegramEnrollment(factory, BOT, clock=lambda: BASE_TIME)
+    _enroll(enrollment, session.id)
+    if archived:
+        with factory.begin() as db:
+            db.get(Session, session.id).archived = True
+
+    def status(update_id, **kwargs):
+        item = _message(update_id, text="/status", **kwargs)
+        item["message"]["entities"] = [{"type": "bot_command", "offset": 0, "length": 7}]
+        return item
+
+    foreign = status(10, actor=ACTOR + 1)
+    topic = status(11)
+    topic["message"]["message_thread_id"] = 42
+    old = status(12)
+    old["message"]["date"] = BASE_TIME
+    items = [foreign, topic, old, status(13)]
+    posted = []
+    cursor = SqlTelegramPollCursor(factory, BOT)
+
+    def transport(path, body):
+        payload = json.loads(body)
+        if path.endswith("/getUpdates"):
+            return _result({"ok": True, "result": [
+                row for row in items if row["update_id"] >= payload.get("offset", 0)
+            ]})
+        assert path.endswith("/sendMessage") and payload["chat_id"] == ACTOR
+        assert cursor.read().offset(BASE_TIME + 1) == 14
+        posted.append(payload["text"])
+        # Emulate a reply with unknown acknowledgement; it must not be retried.
+        return 200, b"not a Telegram acknowledgement"
+
+    def launch(*_args, **_kwargs):
+        pytest.fail("A private link status command must not start a turn")
+
+    monkeypatch.setattr("src.telegram_poll.start_linked_telegram_text", launch)
+    api = TelegramBotApi(f"{BOT}:synthetic", transport=transport)
+    services = SimpleNamespace(
+        gateway_turn_records=object(), auth_manager=SimpleNamespace(users={"alice": object()}),
+    )
+    async def cycle():
+        return await run_telegram_poll_cycle(
+            services, api=api, cursor=cursor, enrollment=enrollment,
+            load_session=lambda _: pytest.fail("Status must not load conversation history"), clock=lambda: BASE_TIME + 1,
+        )
+
+    assert await cycle() == TelegramPollCycle(4, 0, 0, paused=False)
+    assert await cycle() == TelegramPollCycle(0, 0, 0, paused=False)
+    assert posted == ([
+        "Telegram link paused: restore the conversation in Mnerys to continue."
+    ] if archived else [
+        "This Telegram chat is linked to an active Mnerys conversation."
+    ])
+    with factory() as db:
+        assert db.get(Session, session.id).archived is archived
+    services.auth_manager.users.clear()
+    items.append(status(14))
+    assert await cycle() == TelegramPollCycle(1, 0, 0, paused=False)
+    assert len(posted) == 1

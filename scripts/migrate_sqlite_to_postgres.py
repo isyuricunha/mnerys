@@ -21,11 +21,11 @@ import sqlite3
 import sys
 import tempfile
 
-from sqlalchemy import create_engine, func, inspect, select
+from sqlalchemy import MetaData, Text, create_engine, func, inspect, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 
-from core.database import Base
+from src.database_schema import Base, EncryptedText
 
 
 class MigrationError(RuntimeError):
@@ -75,6 +75,41 @@ def schema_check(source_conn, metadata):
                 f"SQLite table {table.name} has incompatible columns; "
                 "migration requires a reviewed schema update"
             )
+
+
+def storage_tables():
+    """Copy encrypted fields as stored, without resolving application secrets.
+
+    A separate metadata projection is used for I/O only. Target DDL still
+    comes from the canonical mappings, including dialect-specific invariants.
+    """
+    storage = MetaData()
+    for model_table in Base.metadata.sorted_tables:
+        table = model_table.to_metadata(storage)
+        for column in table.columns:
+            if isinstance(column.type, EncryptedText):
+                column.type = Text()
+    return storage.sorted_tables
+
+
+def check_encrypted_storage(conn, tables):
+    """Refuse legacy plaintext rather than copying it into the destination."""
+    marker = "enc:"
+    for table in tables:
+        canonical = Base.metadata.tables[table.key]
+        for column in table.columns:
+            if not isinstance(canonical.c[column.name].type, EncryptedText):
+                continue
+            violation = select(1).where(
+                column.is_not(None),
+                column != "",
+                func.substr(column, 1, len(marker)) != marker,
+            ).limit(1)
+            if conn.execute(violation).first() is not None:
+                raise MigrationError(
+                    f"SQLite {table.name}.{column.name} contains legacy plaintext; "
+                    "complete the supported source upgrade before migration"
+                )
 
 
 def row_digest(conn, table):
@@ -147,8 +182,10 @@ def migrate(source: Path, target_url: str, *, apply: bool, writer_stopped: bool 
 
             with source_engine.connect() as source_conn:
                 schema_check(source_conn, Base.metadata)
+                tables = storage_tables()
+                check_encrypted_storage(source_conn, tables)
                 counts = {}
-                for table in Base.metadata.sorted_tables:
+                for table in tables:
                     counts[table.name] = int(
                         source_conn.execute(select(func.count()).select_from(table)).scalar_one()
                     )
@@ -169,12 +206,12 @@ def migrate(source: Path, target_url: str, *, apply: bool, writer_stopped: bool 
                     if inspect(destination).get_table_names():
                         raise MigrationError("PostgreSQL target changed after preflight")
                     Base.metadata.create_all(bind=destination)
-                    for table in Base.metadata.sorted_tables:
+                    for table in tables:
                         result = source_conn.execute(select(table))
                         while batch := result.mappings().fetchmany(300):
                             destination.execute(table.insert(), [dict(row) for row in batch])
 
-                    for table in Base.metadata.sorted_tables:
+                    for table in tables:
                         source_count, source_hash = row_digest(source_conn, table)
                         dest_count, dest_hash = row_digest(destination, table)
                         if (source_count, source_hash) != (dest_count, dest_hash):

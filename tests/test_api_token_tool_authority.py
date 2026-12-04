@@ -144,7 +144,7 @@ async def test_delegated_local_batch_denied_before_approval_or_bridge(tmp_path, 
 @pytest.mark.parametrize("shape", ["raw", "json", "batch"])
 @pytest.mark.parametrize("scheme", ["http", "https"])
 @pytest.mark.parametrize("tainted", [False, True])
-async def test_delegated_http_fetch_retains_existing_policy(tmp_path, monkeypatch, shape, scheme, tainted):
+async def test_delegated_http_fetch_requires_review_for_model_selected_egress(tmp_path, monkeypatch, shape, scheme, tainted):
     seen = []
     url = f"{scheme}://example.com/public"
 
@@ -156,13 +156,14 @@ async def test_delegated_http_fetch_retains_existing_policy(tmp_path, monkeypatc
     content = url if shape == "raw" else json.dumps({"url": url} if shape == "json" else {"urls": [url]})
     context = ToolRunSecurityContext(delegated_credential=True, external_untrusted_context_seen=tainted)
     _, result = await _dispatch_workspace_tool(tmp_path, "web_fetch", content, context)
+    assert result["blocked"] is True
+    assert result["exit_code"] == 1
     if tainted:
-        assert result["blocked"] and "network_egress" in result["error"]
-        assert seen == []
+        assert "network_egress" in result["error"]
     else:
-        assert result["exit_code"] == 0 and "public fixture content" in result["output"]
-        assert seen == [url]
-        assert context.external_untrusted_context_seen
+        assert "requires approval" in result["error"]
+    assert seen == []
+    assert context.external_untrusted_context_seen is tainted
 
 
 @pytest.mark.asyncio
@@ -620,7 +621,8 @@ def test_a_delegated_run_still_allows_tools_that_are_not_privileged():
     )
 
     assert context.decision_for("web_search").allowed is True
-    assert context.decision_for("manage_notes").allowed is True
+    assert context.decision_for("manage_notes", '{"action":"list"}').allowed is True
+    assert context.decision_for("manage_notes", '{"action":"create"}').allowed is False
 
 
 def test_delegated_runs_lose_the_tools_a_non_admin_would_lose():

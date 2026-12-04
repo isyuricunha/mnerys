@@ -44,7 +44,9 @@ model/protocol (a rate-limited credential must not waste the chain). The
 fallback chains are deterministically re-ordered health-first with the
 primary (the caller's deliberate head) NEVER moved — the fail-closed
 primary-route checks read position 0. An all-cooled pool keeps the caller's
-order (cooldowns are advisory; the chain never goes dead).
+order (cooldowns are advisory; the chain never goes dead). Streaming keeps
+each route's original index and endpoint metadata attached to the candidate,
+even after duplicate removal and health-based reordering.
 
 **Fallback** = the explicitly configured provider/model candidate chain
 (`foreground_model_routing` + the loop's `fallback`/`answered_by` events with
@@ -60,26 +62,35 @@ negotiate per-candidate capabilities).
 | Category | Trigger | Cooldown | Effect |
 | --- | --- | --- | --- |
 | `rate_limited` | 429 without quota evidence | documented Retry-After (bounded 600s) or 20s backoff | retry-safe; the account cools |
-| `quota_exhausted` | 429 with quota/billing evidence | Retry-After or 300s | longer cooldown; contractual limits are never bypassed by rotation |
-| `auth_failed` / `credential_invalid` / `permission_failed` | 401 / 403 | — | the account becomes **unavailable** (needs a human); credentials never cycle |
+| `quota_exhausted` | 429 with explicit quota/billing evidence | at least 300s, or a longer bounded Retry-After | classified as not retry-safe |
+| `auth_failed` / `credential_invalid` / `permission_failed` | 401 / 403 | — | the account becomes **unavailable** for pool selection |
 | `model_unavailable` | 404 | 20s | the endpoint/model is skipped |
 | `provider_overload` | 503 / 529 | Retry-After or 20s | retry-safe |
 | `server_error` | 500/502/504 | Retry-After or 20s | retry-safe |
 | unknown | non-numeric/other | 20s | conservative |
 
-Retry-After parses delta-seconds AND HTTP-dates; malformed/missing metadata
-uses bounded backoff; huge resets are capped (600s) — never trusted as
-unbounded.
+Header names are case-insensitive; Retry-After accepts ASCII delta-seconds
+or HTTP-dates and caps large values at 600s. Missing or malformed values use
+bounded backoff. A generic resource-exhausted status or a short-window token
+quota message alone is not evidence of exhausted billing. See
+[RFC 9110](https://www.rfc-editor.org/rfc/rfc9110.html#name-retry-after),
+[OpenAI error codes](https://developers.openai.com/api/docs/guides/error-codes),
+and [Claude API errors](https://platform.claude.com/docs/en/api/errors).
 
 ## Health states
 
-`healthy` → `degraded` (≥3 consecutive transient failures) → `cooling_down`
-(bounded, always expires) → `unavailable` (auth/permission failures — needs a
-human) → `disabled` (owner action). Every transition records the reason; the
-projection is sanitized (fingerprint-only identity, cooldown remainder,
-in-flight count, failure category, last Retry-After — never credentials or
-raw provider bodies). Passive signals only (real requests); no billable
-health probes.
+A transient failure enters `cooling_down`. Repeated failures cannot shorten
+the active wait or make the account eligible early. On expiry it becomes
+`degraded`; a successful request restores `healthy`. Auth or permission
+failures mark the account `unavailable` for selection; a later transient
+failure does not clear that state. `disabled` is a separate owner decision.
+These rules apply to the account pool; the separately configured fallback
+chain still preserves its candidate set and treats cooldowns as advisory.
+The authenticated projection records only observations made by that
+account lifetime, with opaque IDs, coarse status, cooldown remainder and
+allowlisted reasons. It does not copy shared routing state or include
+credentials, endpoints, or upstream response bodies. Passive signals only
+(real requests); inspecting health does not make a provider call.
 
 ## Side-effect safety (the critical boundary)
 
@@ -103,8 +114,11 @@ contract is preserved and verified:
 ## Gateway visibility
 
 `GET /api/v1/provider-accounts` — the sanitized health/cooldown projection
-(owner-scoped). The existing model-endpoints UI remains the account
-management surface (enable/disable/keys); no duplicate dashboard.
+(authenticated account lifetime only, with no shared-cache storage). The
+installed CLI (`mnerys models health --json`) and the signed-in **Provider
+activity** card in **Settings → AI Defaults** read the same endpoint.
+The existing model-endpoints UI remains the management surface
+(enable/disable/keys); this diagnostic does not manage accounts.
 
 ## Test evidence (increment 2)
 
@@ -120,8 +134,8 @@ the provider detection/URL/tool-mode suites (216).
 
 ## Known limitations (documented)
 
-- The account fingerprint is per-process-memory state (health/cooldowns reset
-  on restart) — cooldowns are advisory and short by design; durable rotation
+- Routing health and private observations are process-local (restart resets
+  them; different workers may observe different requests) — cooldowns are advisory and short by design; durable rotation
   policy is a later increment.
 - Quota dimensions are per-account, not per-provider-dimension (headers/
   tokens/requests collapse into one cooldown) — provider-specific quota

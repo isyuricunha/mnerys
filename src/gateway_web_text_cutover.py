@@ -18,13 +18,13 @@ _ALLOWED_INPUT_FIELDS = frozenset({
     "message", "session", "gateway_profile", "mode",
     "no_memory", "use_rag", "use_web", "allow_web_search",
     "active_doc_state", "attachments",
-    "thinking_mode",
+    "thinking_mode", "profile_id", "use_default_profile",
 })
 # The inherited route does not consume all optional JSON fields as form
 # values. Reject them rather than silently discarding a requested feature.
 _ALLOWED_JSON_INPUT_FIELDS = frozenset({
     "message", "session", "gateway_profile", "attachments",
-    "no_memory", "use_rag", "mode", "active_doc_state",
+    "no_memory", "use_rag", "mode", "active_doc_state", "profile_id", "use_default_profile",
 })
 
 

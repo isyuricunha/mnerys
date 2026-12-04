@@ -8,6 +8,7 @@ import { postSettings as _postSettings } from './settings/api.js';
 import { initTtsSettings, initSttSettings } from './settings/speech.js';
 import { initDocumentWritingStyle } from './settings/writingStyle.js';
 import { initImageSettings } from './settings/imageModels.js';
+import { bindProviderHealth } from './settings/providerHealth.js';
 import { initAgentSettings } from './settings/agent.js';
 import { getSettingsRegistryIssues } from './settings/registry.js';
 import { bindSettingsSearch } from './settings/search.js';
@@ -29,6 +30,8 @@ import { invalidateSettings } from './appConfig.js';
 import { SEARCH_PROVIDER_LOGOS as _SEARCH_PROVIDER_LOGOS } from './searchProviderIcons.js';
 
 let initialized = false;
+let refreshAccountReasoning = null;
+let resetProviderHealth = null;
 let modalEl = null;
 let _authPolicy = { password_min_length: 8 };
 
@@ -61,6 +64,7 @@ const _shell = createSettingsShell({
   ensureInitialized: () => { if (!initialized) initAll(); },
   syncAppearanceCheckboxes: () => syncAppearanceCheckboxes(),
   refreshAiModelEndpoints: () => refreshAiModelEndpoints(),
+  refreshAccountReasoning: () => refreshAccountReasoning?.(),
   isAdmin: () => !!window._isAdmin,
   getAdminModule: () => window.adminModule,
 });
@@ -375,7 +379,90 @@ async function initDefaultChat() {
   var effortHelp = el('set-defaultReasoningEffortHelp');
   var msg = el('set-defaultChatMsg');
   var _endpoints = [];
-  var _levelsByEndpoint = {};
+  const levels = ['auto', 'off', 'low', 'medium', 'high', 'max'];
+  const help = 'Account-wide for Chat, Utility and Research on Web, CLI and TUI. '
+    + 'The Gateway maps or omits unsupported provider effort values.';
+  let reasoningRead = null;
+  let reasoningSaving = false;
+  let reasoningEpoch = 0;
+
+  // Unknown/ambiguous results must not be presented as "Auto" or as saved.
+  function showReasoningPreference(effort, notice = '') {
+    if (!effortSel) return;
+    const label = levels.includes(effort) ? '' : (notice || 'Preference unavailable');
+    effortSel.replaceChildren();
+    if (label) {
+      const option = new Option(label, '');
+      effortSel.appendChild(option);
+    } else {
+      for (const level of levels) {
+        effortSel.appendChild(new Option(level[0].toUpperCase() + level.slice(1), level));
+      }
+    }
+    effortSel.value = label ? '' : effort;
+    effortSel.disabled = Boolean(label);
+    effortSel.setAttribute('aria-busy', String(notice === 'Loading…' || notice === 'Saving…'));
+    if (effortRow) effortRow.style.display = '';
+    if (effortHelp) {
+      effortHelp.style.display = '';
+      effortHelp.textContent = label ? label + '. ' + help : help;
+    }
+  }
+
+  function notifyReasoningPreference(effort) {
+    window.dispatchEvent(new CustomEvent('mnerys:reasoning-changed', { detail: { effort } }));
+  }
+
+  if (effortSel) {
+    window.addEventListener('mnerys:reasoning-changed', event => {
+      const effort = event?.detail?.effort;
+      if (!levels.includes(effort)) return;
+      reasoningEpoch++;
+      if (!reasoningSaving) showReasoningPreference(effort);
+    });
+    refreshAccountReasoning = function () {
+      if (reasoningSaving) return;
+      if (reasoningRead) return reasoningRead;
+      const epoch = reasoningEpoch;
+      showReasoningPreference(null, 'Loading…');
+      reasoningRead = (async () => {
+        const response = await fetch('/api/v1/reasoning', { credentials: 'same-origin', cache: 'no-store' });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const {effort} = await response.json();
+        if (!levels.includes(effort)) throw new Error('Unexpected Gateway reasoning preference');
+        if (epoch === reasoningEpoch) notifyReasoningPreference(effort);
+      })().catch(error => {
+        if (epoch === reasoningEpoch) showReasoningPreference(null);
+        console.warn('Failed to load shared reasoning setting', error);
+      }).finally(() => { reasoningRead = null; });
+      return reasoningRead;
+    };
+    refreshAccountReasoning();
+
+    effortSel.addEventListener('change', async () => {
+      const selected = effortSel.value;
+      if (reasoningRead || reasoningSaving || !levels.includes(selected)) return;
+      reasoningSaving = true;
+      showReasoningPreference(null, 'Saving…');
+      let confirmed = null;
+      try {
+        const response = await fetch('/api/v1/reasoning', {
+          method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin', body: JSON.stringify({ effort: selected }),
+        });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const {effort} = await response.json();
+        if (effort !== selected) throw new Error('Gateway did not confirm the selected preference');
+        confirmed = effort;
+      } catch (error) {
+        uiModule.showError('Unable to confirm global reasoning: ' + (error.message || error));
+      } finally {
+        reasoningSaving = false;
+        if (confirmed) notifyReasoningPreference(confirmed);
+        else showReasoningPreference(null);
+      }
+    });
+  }
 
   // Fill any <select> with the models for a given endpoint id.
   function fillModels(selectEl, epId, selected) {
@@ -388,33 +475,10 @@ async function initDefaultChat() {
     _fillEndpointSelect(epSel, _endpoints, epSel.value, false);
   } catch (e) { console.warn('Failed to load endpoints for default chat', e); }
 
-  // This is one account setting, not a separate selector per model/endpoint.
-  function refreshEffort(selected) {
-    if (!effortSel) return;
-    const levels = ['auto', 'off', 'low', 'medium', 'high', 'max'];
-    effortSel.replaceChildren();
-    levels.forEach(function(level) {
-      const option = document.createElement('option');
-      option.value = level;
-      option.textContent = level.charAt(0).toUpperCase() + level.slice(1);
-      effortSel.appendChild(option);
-    });
-    const wanted = String(selected || 'auto').toLowerCase();
-    effortSel.value = levels.includes(wanted) ? wanted : 'auto';
-    if (effortRow) effortRow.style.display = '';
-    if (effortHelp) {
-      effortHelp.style.display = '';
-      effortHelp.textContent =
-        'Account-wide for Chat, Utility and Research on Web, CLI and TUI. '
-        + 'The Gateway maps or omits unsupported provider effort values.';
-    }
-  }
-
   function refreshModels(selectedModel) { fillModels(modelSel, epSel.value, selectedModel); }
   function refreshEndpointOptions(selectedEndpoint, selectedModel) {
     _fillEndpointSelect(epSel, _endpoints, selectedEndpoint !== undefined ? selectedEndpoint : epSel.value, false);
     refreshModels(selectedModel !== undefined ? selectedModel : modelSel.value);
-    refreshEffort(effortSel?.value || '');
   }
 
   try {
@@ -426,34 +490,9 @@ async function initDefaultChat() {
     }
     refreshModels(settings.default_model || '');
   } catch (e) { console.warn('Failed to load default chat settings', e); }
-  refreshEffort('auto');
-  try {
-    const res = await fetch('/api/v1/reasoning', { credentials: 'same-origin' });
-    if (res.ok) refreshEffort((await res.json()).effort || 'auto');
-  } catch (e) { console.warn('Failed to load shared reasoning setting', e); }
 
   epSel.addEventListener('change', function() { refreshModels(''); saveDefault(); });
   modelSel.addEventListener('change', saveDefault);
-  if (effortSel) effortSel.addEventListener('change', async function() {
-    const selected = effortSel.value;
-    try {
-      const res = await fetch('/api/v1/reasoning', {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' },
-        credentials: 'same-origin', body: JSON.stringify({ effort: selected }),
-      });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const result = await res.json();
-      refreshEffort(result.effort);
-      window.dispatchEvent(new CustomEvent('mnerys:reasoning-changed', {
-        detail: { effort: result.effort },
-      }));
-    } catch (error) {
-      uiModule.showError('Unable to save global reasoning: ' + (error.message || error));
-    }
-  });
-  window.addEventListener('mnerys:reasoning-changed', function(event) {
-    refreshEffort(event?.detail?.effort || 'auto');
-  });
 
   async function saveDefault() {
     try {
@@ -1925,6 +1964,7 @@ function initAccount() {
     logoutBtn.addEventListener('mouseenter', () => { logoutBtn.style.opacity = '1'; logoutBtn.style.borderColor = 'var(--red)'; logoutBtn.style.color = 'var(--red)'; });
     logoutBtn.addEventListener('mouseleave', () => { logoutBtn.style.opacity = ''; logoutBtn.style.borderColor = ''; logoutBtn.style.color = ''; });
     logoutBtn.addEventListener('click', async () => {
+      resetProviderHealth?.();
       try { await fetch('/api/auth/logout', { method: 'POST' }); } catch (_) {}
       // SECURITY: wipe all client-side state on logout so the next user that
       // signs in on this browser doesn't inherit the previous account's
@@ -1950,6 +1990,7 @@ function initAccount() {
 
 function initAll() {
   modalEl = el('settings-modal');
+  resetProviderHealth = bindProviderHealth(modalEl);
 
   bindSettingsNavigation(modalEl, {
     openAdminTab: _shell.openAdminTab,
@@ -2499,7 +2540,7 @@ async function initEmailAccountsSettings() {
     tasksBtn.dataset.bound = '1';
     tasksBtn.addEventListener('click', async () => {
       try {
-        const mod = await import('./tasks.js?v=20260914taskmodel1');
+        const mod = await import('./tasks.js?v=20261203workerstop1');
         const openTasks = mod.openTasks || (mod.default && mod.default.openTasks);
         if (typeof openTasks === 'function') openTasks(null, { filter: 'Email' });
         else document.getElementById('tool-tasks-btn')?.click();
@@ -5396,7 +5437,10 @@ async function initUnifiedIntegrations() {
    PUBLIC API
    ═══════════════════════════════════════════ */
 export function open(tab) { _shell.open(tab); }
-export function close() { _shell.close(); }
+export function close() {
+  resetProviderHealth?.();
+  _shell.close();
+}
 function syncAdminVisibility() { _shell.syncAdminVisibility(); }
 
 handleSettingsOauthReturn({ openSettings: open });

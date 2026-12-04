@@ -92,11 +92,16 @@ async def test_chat_dispatches_research_and_streams_only_confirmed_job_link(monk
     # Only HTTP boundaries are replaced: model transport + research service.
     # Tool conversion, policy, dispatcher and research implementation are real.
     monkeypatch.setattr(preview.httpx, 'AsyncClient', Client)
-    raw = [chunk async for chunk in preview.stream_preview(
+    from dataclasses import replace
+    from src.agent_loop import stream_agent_loop
+    from src.agent_runtime.runtime_selection import COMPACT_PREVIEW_MODE
+
+    raw = [chunk async for chunk in stream_agent_loop(
         endpoint_url='http://model.test', model='test', headers={},
         messages=[{'role': 'user', 'content': 'research ai info'}],
-        turn_contract=selected('research ai info'), session_id='fixture-chat', owner='fixture-owner',
-        disabled_tools=set(), tool_policy=ToolPolicy(),
+        turn_contract=replace(selected('research ai info'), selection_mode=COMPACT_PREVIEW_MODE),
+        session_id='fixture-chat', owner='fixture-owner',
+        disabled_tools=set(), tool_policy=ToolPolicy(), yolo_enabled=True,
     )]
     events = [json.loads(chunk[6:]) for chunk in raw if '[DONE]' not in chunk]
     assert len(posted) == 1 and posted[0][0].endswith('/api/research/start')

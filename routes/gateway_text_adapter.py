@@ -11,6 +11,7 @@ import json
 import re
 from typing import Any
 
+from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
 from routes.chat_helpers import LegacyChatContextPorts
@@ -18,6 +19,7 @@ from src.gateway_admission import AdmittedSession, AdmissionDenied
 from src.gateway_context_admission import owner_for_admitted_context
 from src.gateway_text_persistence import TrustedTextPersistence
 from src.gateway_attachment_context import validate_text_attachment_ids
+from src.gateway_agent_profile_context import AdmittedProfileContext
 from src.gateway_turn_composer import TextTurnRequest, TrustedTextTurnSettings
 from src.gateway_turns import GatewayTurns
 from src.gateway_web_compat_events import serialize_plain_text_web_sse
@@ -46,11 +48,13 @@ def start_strict_text_web_response(
     interrupted_writer: Any,
     enable_model_fallback: bool = False,
     allowed_fallback_models: frozenset[str] = frozenset(),
+    profile_context: AdmittedProfileContext | None = None,
     post_response_runner: Callable[..., None] | None = None,
     memory_manager: Any = None,
     memory_vector: Any = None,
     webhook_manager: Any = None,
     after_user_saved: Callable[[], None] | None = None,
+    records: Any = None,
 ) -> StreamingResponse:
     """Run an admitted, persisted, no-tools text turn in the inherited engine."""
     owner = owner_for_admitted_context(admission, session, session.id)
@@ -90,35 +94,42 @@ def start_strict_text_web_response(
             tools_blocked=True, tool_approval_continuation=False,
             incognito=False, compare_mode=False,
             agent_rounds=0, agent_tool_calls=0, extract_skills=False,
+            profile_scoped=profile_context is not None,
         )
 
-    delivery = gateway.open_composed_detached_text_events(
-        admission, session,
-        context_owner=owner,
-        request=TextTurnRequest(text, attachment_ids),
-        ports=ports,
-        chat_handler=chat_handler,
-        chat_processor=chat_processor,
-        settings=TrustedTextTurnSettings(
-            privileges=privileges,
-            interaction_mode="chat",
-            max_rounds=1,
-            persist_verified_text_attachments=bool(attachment_ids),
-            enable_model_fallback=enable_model_fallback,
-            allowed_fallback_models=allowed_fallback_models,
-        ),
-        persistence=TrustedTextPersistence(
-            session_manager=session_manager,
-            saver=assistant_writer,
-            interrupted_writer=interrupted_writer,
-            emit_message_saved_events=True,
-            after_user_saved=after_user_saved,
-            after_assistant_saved=(
-                after_assistant_saved if post_response_runner is not None else None
+    shared_records = records if owner and getattr(session, "incarnation_id", None) else None
+    try:
+        delivery = gateway.open_composed_detached_text_events(
+            admission, session,
+            context_owner=owner,
+            request=TextTurnRequest(text, attachment_ids),
+            ports=ports,
+            chat_handler=chat_handler,
+            chat_processor=chat_processor,
+            settings=TrustedTextTurnSettings(
+                privileges=privileges,
+                interaction_mode="chat",
+                max_rounds=1,
+                persist_verified_text_attachments=bool(attachment_ids),
+                enable_model_fallback=enable_model_fallback,
+                allowed_fallback_models=allowed_fallback_models,
+                profile_context=profile_context,
             ),
-        ),
-        web_strict_text=True,
-    )
+            persistence=TrustedTextPersistence(
+                session_manager=session_manager,
+                saver=assistant_writer,
+                interrupted_writer=interrupted_writer,
+                emit_message_saved_events=True,
+                after_user_saved=after_user_saved,
+                after_assistant_saved=(
+                    after_assistant_saved if post_response_runner is not None else None
+                ),
+            ),
+            web_strict_text=True,
+            records=shared_records,
+        )
+    except AdmissionDenied as exc:
+        raise HTTPException(exc.status_code, exc.detail) from exc
 
     async def frames() -> AsyncIterator[str]:
         yield "data: " + json.dumps({
@@ -133,10 +144,10 @@ def start_strict_text_web_response(
         ):
             yield item
 
-    return StreamingResponse(
-        frames(), media_type="text/event-stream",
-        headers=_headers(delivery.run_id),
-    )
+    headers = _headers(delivery.run_id)
+    if shared_records is not None and not admission.principal.delegated:
+        headers["X-Mnerys-Saved-Turn"] = delivery.run_id
+    return StreamingResponse(frames(), media_type="text/event-stream", headers=headers)
 
 
 def resume_strict_text_web_response(

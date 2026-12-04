@@ -6,6 +6,7 @@ gap this submilestone closes). Server-side session state is asserted through
 the same public v1 API.
 """
 
+import json
 import os
 import shutil
 import subprocess
@@ -55,7 +56,8 @@ def empty_live_env(tmp_path_factory):
     venv = root / "venv"
     _run([sys.executable, "-m", "venv", str(venv)], root)
     bin_dir = venv / ("Scripts" if os.name == "nt" else "bin")
-    _run([str(bin_dir / "pip"), "install", str(wheels[0])], root)
+    wheel_python = bin_dir / ("python.exe" if os.name == "nt" else "python")
+    _run([uv, "pip", "install", "--python", str(wheel_python), str(wheels[0])], root)
     entry = bin_dir / ("mnerys" + (".exe" if os.name == "nt" else ""))
     assert entry.is_file()
 
@@ -104,6 +106,7 @@ def _cli(empty_live_env, *args, timeout=120, check=True):
         env={
             "MNERYS_ENDPOINT": empty_live_env["endpoint"],
             "MNERYS_TOKEN": "test-token",
+            "MNERYS_SESSION_ID": "",
             "XDG_CONFIG_HOME": str(Path(empty_live_env["root"]) / "xdg-config"),
         },
         timeout=timeout, check=check,
@@ -139,3 +142,30 @@ def test_a_repeat_turn_reuses_the_created_session(empty_live_env):
     assert "Olá, CLI!" in second.stdout
     # With one session listed, the CLI reuses it instead of creating another.
     assert len(_listed_sessions(empty_live_env["endpoint"])) == 1
+
+
+def test_ambiguous_chat_leaves_existing_conversations_and_new_chat_untouched(empty_live_env):
+    if not _listed_sessions(empty_live_env["endpoint"]):
+        _cli(empty_live_env, "sessions", "new", "--name", "Existing plan")
+    new_chat = json.loads(_cli(empty_live_env, "sessions", "new", "--name", "Separate plan", "--json").stdout)
+    ids = {row["id"] for row in _listed_sessions(empty_live_env["endpoint"])}
+    assert len(ids) >= 2 and new_chat["id"] in ids
+
+    def turn_ids():
+        return {
+            session_id: json.loads(_cli(
+                empty_live_env, "turns", "list", "--session", session_id, "--json",
+            ).stdout)["turns"] for session_id in ids
+        }
+
+    before = turn_ids()
+    denied = _cli(empty_live_env, "chat", "Do not dispatch", check=False)
+    assert denied.returncode == 2 and "Use --session ID" in denied.stderr
+    assert turn_ids() == before
+    resumed = _cli(empty_live_env, "chat", "Send to this chat", "--session", new_chat["id"])
+    assert "Olá, CLI!" in resumed.stdout
+    after = turn_ids()
+    assert len(after[new_chat["id"]]) == len(before[new_chat["id"]]) + 1
+    assert {sid: events for sid, events in after.items() if sid != new_chat["id"]} == {
+        sid: events for sid, events in before.items() if sid != new_chat["id"]
+    }

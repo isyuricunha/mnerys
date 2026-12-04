@@ -517,6 +517,63 @@ native calls), native calling, compact preview and the Web/CLI/TUI paths.
 MCP names are unchanged; the qwen3.8 carve-out is untouched (schemas are
 withheld for that router exactly as before).
 
+**Schema snapshot isolation.** Model and administrative MCP catalog reads
+receive independent copies of nested schemas. Replacing a server's catalog
+affects new reads without mutating earlier projections. This does not grant
+execution authority or preserve permissions after revocation. Full proactive
+refresh and in-flight lifecycle validation remain M5.5 work; see the
+[protocol tool-list notification contract](https://modelcontextprotocol.io/specification/2025-11-25/server/tools).
+
+**Complete MCP discovery.** All three transports collect the entire
+[tools/list page sequence](https://modelcontextprotocol.io/specification/2025-11-25/server/utilities/pagination)
+before publishing tools. Cyclic cursors, duplicate names and excessive
+catalogs fail discovery instead of exposing an incomplete tool list.
+
+**MCP catalog refresh.** A protocol `notifications/tools/list_changed`
+message from the current stdio, SSE or Streamable HTTP session invalidates the catalog and schedules
+a bounded discovery in a separate task. The previously advertised tools
+are hidden until a complete new list is available, and earlier resource
+bindings cannot execute on the new catalog. Newer notifications supersede
+an in-flight discovery; a disconnected session cannot publish a stale list.
+A failed refresh leaves the catalog unavailable until another notification
+or reconnect. The administrator's server list distinguishes catalog status
+from connection status and counts only tools present in the current catalog.
+Stored disable rules survive removal and apply again if a tool returns.
+Transport setup, notifications and teardown hold the same owning connection;
+tests use local MCP servers on all three transports.
+
+**Skill provenance.** Built-in procedures are maintained through
+trusted startup synchronization. Normal Web adds are labeled user-authored;
+agent adds are labeled learned. Generic skill edits cannot change the stored
+origin or teacher attribution or replace built-in content. The
+[Agent Skills format](https://agentskills.io/specification) is a content
+format; frontmatter is not proof of origin.
+
+**Skill test evidence.** Stored audits are bound to the instructions and
+applicability metadata of a specific skill revision, not its confidence or
+publication state. Edits hide stale evidence without erasing usage. Manual
+runs reject publication of a result if that content changed during the run;
+the test-job status marks the result stale. Batch passes, repair retries
+and publication use the saved content actually tested, and stale versions
+are excluded from batch publication and deduplication changes. Suggested
+post-pass edits do not inherit a passing audit.
+
+**Skill revision and restore.** Material edits retain up to 20 previous
+`SKILL.md` snapshots per skill, private to its owner. Use
+`GET /api/skills/{skill_id}/revisions` to list revisions and get the current
+revision ID, and `GET /api/skills/{skill_id}/revisions/{revision_id}` to preview
+one. Restore with `POST /api/skills/{skill_id}/revisions/{revision_id}/restore`
+and send `expected_current_revision`. The Skills card menu offers the same
+preview and an explicit **Restore as draft** action. A competing edit produces HTTP 409
+instead of being overwritten. Restore keeps the current owner, name, category
+and provenance, saves the existing Markdown in history, and leaves the
+restored content as a draft without inherited audit evidence.
+
+History is not an agent-readable skill reference and is not accepted from
+imported bundles. It covers Markdown only; attachment contents and the
+standard JSON backup export are unchanged. Preserve the skill directory in a
+filesystem backup to retain history across machines.
+
 **Residual limitations and M5.5 dependencies.** Skill scopes are owner +
 built-in today (project/session scopes arrive with M5.5's skill management);
 there is no hot reload, versioning, publication flow or marketplace; MCP tool

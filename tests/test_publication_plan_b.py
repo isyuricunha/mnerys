@@ -177,7 +177,7 @@ def test_browser_publication_behaviors():
     assert output == {'website': True, 'fonts': True, 'print': True, 'pwa': True}
 
 
-def test_service_worker_activation_purges_previous_asset_cache():
+def test_service_worker_activation_purges_only_previous_mnerys_asset_caches():
     result = subprocess.run(['node', '-e', r"""
 const fs = require('fs');
 const vm = require('vm');
@@ -188,10 +188,10 @@ const source = fs.readFileSync('static/sw.js', 'utf8');
 const current = source.match(/const CACHE_NAME = '([^']+)'/)[1];
 vm.runInNewContext(source, {
   self: { addEventListener: (event, callback) => handlers[event] = callback, clients: { claim: () => Promise.resolve() } },
-  caches: { keys: async () => ['previous-cache', current], delete: async key => { removed.push(key); return true; } },
+  caches: { keys: async () => ['mnerys-v0-fixture', 'unrelated-app', 'odysseus-v659-notes-reference', current], delete: async key => { removed.push(key); return true; } },
 });
 handlers.activate({ waitUntil: promise => pending = promise });
 pending.then(() => process.stdout.write(JSON.stringify(removed))).catch(error => { console.error(error); process.exit(1); });
 """], cwd=ROOT, text=True, capture_output=True, timeout=10)
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == ['previous-cache']
+    assert json.loads(result.stdout) == ['mnerys-v0-fixture']

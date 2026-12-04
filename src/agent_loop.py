@@ -21351,6 +21351,7 @@ async def stream_agent_loop(
             history_session=history_session,
             external_untrusted_context_seen=external_untrusted_context_seen,
             delegated_credential=delegated_credential,
+            yolo_enabled=yolo_enabled,
             workspace=workspace,
             client_runtime_context=client_runtime_context,
             external_tool_schemas=external_tool_schemas,

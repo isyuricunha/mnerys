@@ -14,6 +14,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 from core import database as core_database
@@ -73,13 +74,14 @@ class FakeManager:
                        cwd=None):
         from core.database import utcnow_naive
 
+        incarnation = uuid4().hex
         db = core_database.SessionLocal()
         try:
             db.add(DbSession(
                 id=session_id, name=name, endpoint_url=endpoint_url,
                 model=model, owner=owner, endpoint_id=endpoint_id,
                 headers=dict(headers or {}), cwd=cwd or None,
-                revision=0, incarnation_id=uuid4().hex,
+                revision=0, incarnation_id=incarnation,
                 created_at=utcnow_naive(), updated_at=utcnow_naive(),
             ))
             db.commit()
@@ -88,7 +90,7 @@ class FakeManager:
         session = SimpleNamespace(
             id=session_id, name=name, endpoint_url=endpoint_url, model=model,
             owner=owner, endpoint_id=endpoint_id, headers=dict(headers or {}),
-            incarnation_id=uuid4().hex, incognito=False,
+            incarnation_id=incarnation, revision=0, incognito=False,
             thinking_mode="off", cwd=cwd or None,
         )
         self.sessions[session_id] = session
@@ -144,6 +146,7 @@ class FakePendingApproval:
             "approval_id": self.approval_id,
             "session_id": self.session_id,
             "question": "Allow this task to continue?",
+            "action": {"tool": "manage_notes", "effects": ["write"], "content": "fixture content"},
             "options": [{"label": "Allow", "value": "approve"}],
         }
 
@@ -408,9 +411,11 @@ def test_session_approvals_listing_and_records_gate(v1_app, client):
     _auth(client)
     session_id = client.post("/api/v1/sessions", json={"name": "approvals"}).json()["id"]
     with sessionmaker(bind=engine, expire_on_commit=False)() as db:
+        current = db.get(DbSession, session_id)
+        assert current and current.incarnation_id
         db.add(GatewayApproval(
             approval_id="a" * 43, owner=OWNER, session_id=session_id,
-            incarnation_id="epoch-a", turn_id="t1", tool_name="manage_notes",
+            incarnation_id=current.incarnation_id, turn_id="t1", tool_name="manage_notes",
             operation_digest="d" * 64, resource_identity=None,
             effective_authority=None, status="pending",
         ))
@@ -433,7 +438,7 @@ def test_session_approvals_listing_and_records_gate(v1_app, client):
     v1_app.state.gateway_turn_records = records
 
 
-def test_approval_preview_is_owner_checked_and_never_consumes(client, v1_app):
+def test_approval_preview_is_owner_checked_and_never_consumes(client, v1_app, monkeypatch):
     engine = v1_app.state.test_engine
     _seed_endpoint(engine, _endpoint_row())
     _auth(client)
@@ -446,6 +451,20 @@ def test_approval_preview_is_owner_checked_and_never_consumes(client, v1_app):
     )
     assert preview.status_code == 200, preview.text
     assert preview.json()["approval_id"] == approval_id
+    assert preview.json()["decision_allowed_here"] is False
+    with monkeypatch.context() as patch:
+        patch.setattr(gateway_api, "principal_for_chat_request", lambda _req: Principal(OWNER, "browser"))
+        interactive = client.get(f"/api/v1/approvals/{approval_id}", params={"session_id": session_id})
+        assert interactive.status_code == 200 and interactive.json()["decision_allowed_here"] is True
+    assert approval_id in store.pending
+    summary = client.get(f"/api/v1/approvals/{approval_id}",
+                         params={"session_id": session_id, "summary": "true"})
+    assert summary.status_code == 200
+    assert summary.json() == {
+        "approval_id": approval_id, "session_id": session_id,
+        "action": {"tool": preview.json()["action"].get("tool"),
+                   "effects": preview.json()["action"].get("effects", [])},
+    }
     foreign_owner = FakePendingApproval(approval_id, OTHER, session_id)
     store.pending[approval_id] = foreign_owner
     assert client.get(
@@ -491,33 +510,186 @@ def test_update_session_name_and_model_preference(v1_app, client, monkeypatch):
     assert client.patch("/api/v1/sessions/foreign-1", json={"name": "x"}).status_code == 404
 
 
-def test_session_listing_prefers_the_database_and_merges_the_cache(
-    v1_app, client,
+def test_session_listing_only_returns_persisted_visible_owner_rows(v1_app, client):
+    _seed_endpoint(v1_app.state.test_engine, _endpoint_row())
+    _auth(client)
+    created_id = client.post("/api/v1/sessions", json={"name": "db row"}).json()["id"]
+    with core_database.SessionLocal.begin() as db:
+        for sid, name, owner, archived in (
+            ("old-1", "Older conversation", OWNER, False),
+            ("ghost-1", "Nobody", OWNER, False),
+            ("private-aux", "[Task] Skills Audit", OWNER, False),
+            ("archived-1", "Archived conversation", OWNER, True),
+            ("legacy-1", "Unclaimed legacy conversation", None, False),
+            ("foreign-1", "Someone else's conversation", OTHER, False),
+        ):
+            db.add(DbSession(id=sid, name=name, model="m1", owner=owner, archived=archived,
+                             endpoint_url="http://127.0.0.1:9/v1", incarnation_id=sid))
+    for sid in ("cache-only", "archived-1", "private-aux", "foreign-1"):
+        # A stale worker view cannot restore old visibility or ownership.
+        v1_app.state.session_manager.sessions[sid] = SimpleNamespace(
+            id=sid, owner=OWNER, name="Stale cache", model="m1",
+        )
+
+    response = client.get("/api/v1/sessions")
+    assert response.status_code == 200
+    assert {item["id"] for item in response.json()["sessions"]} == {created_id, "old-1"}
+    assert response.headers["Cache-Control"] == "private, no-store"
+
+
+def test_session_listing_unavailable_does_not_misreport_a_partial_or_empty_list(
+    v1_app, client, monkeypatch,
 ):
+    _auth(client)
+    v1_app.state.session_manager.sessions["stale"] = SimpleNamespace(
+        id="stale", owner=OWNER, name="Stale private row", model="m1",
+    )
+
+    def unavailable():
+        raise OperationalError("simulated unavailable storage", {}, OSError("fixture"))
+
+    monkeypatch.setattr(core_database, "SessionLocal", unavailable)
+    response = client.get("/api/v1/sessions")
+    assert response.status_code == 503
+    assert response.json() == {"detail": "The saved conversation list is temporarily unavailable"}
+    assert "private row" not in response.text
+
+
+def test_rejected_combined_settings_update_does_not_rename_session(v1_app, client):
     engine = v1_app.state.test_engine
     _seed_endpoint(engine, _endpoint_row())
     _auth(client)
-    created_id = client.post("/api/v1/sessions", json={"name": "db row"}).json()["id"]
-    with sessionmaker(bind=engine, expire_on_commit=False)() as db:
-        db.add(DbSession(
-            id="old-1", name="Older conversation", endpoint_url="http://127.0.0.1:9/v1",
-            model="m1", owner=OWNER, revision=0, incarnation_id="epoch-o",
+    initial = client.post("/api/v1/sessions", json={"name": "before"}).json()
+    url = f"/api/v1/sessions/{initial['id']}"
+    rejected = client.patch(url, json={"name": "must-not-stick", "reasoning_effort": "invalid"})
+    assert rejected.status_code == 400
+    assert client.get(url).json()["session"]["name"] == "before"
+
+
+def test_combined_settings_commit_once_and_stale_client_reads_latest_revision(v1_app, client):
+    engine = v1_app.state.test_engine
+    _seed_endpoint(engine, _endpoint_row())
+    _auth(client)
+    initial = client.post("/api/v1/sessions", json={"name": "original"}).json()
+    url = f"/api/v1/sessions/{initial['id']}"
+    assert client.get(url).json()["session"]["revision"] == 0
+
+    updated = client.patch(url, json={"name": "new", "reasoning_effort": "high", "expected_revision": 0})
+    assert updated.status_code == 200 and updated.json()["revision"] == 1
+    assert updated.json()["reasoning_effort"] == "high"
+    stale = client.patch(url, json={"name": "not saved", "expected_revision": 0})
+    assert stale.status_code == 409
+
+    # A second process can update storage while this application's cache is old.
+    with engine.begin() as db:
+        db.execute(DbSession.__table__.update().where(DbSession.id == initial["id"]).values(
+            revision=2, name="from other client",
         ))
-        db.add(DbSession(
-            id="ghost-1", name="Nobody", endpoint_url="http://127.0.0.1:9/v1",
-            model="m1", owner=OWNER, revision=0, incarnation_id="epoch-g",
-        ))
-        db.commit()
-    manager_session = SimpleNamespace(
-        id="cached-1", owner=OWNER, name="Cached", model="m1",
-    )
-    v1_app.state.session_manager.sessions["cached-1"] = manager_session
-    listed = client.get("/api/v1/sessions").json()["sessions"]
-    ids = [item["id"] for item in listed]
-    assert created_id in ids
-    assert "old-1" in ids
-    assert "cached-1" in ids
-    # Hidden incognito-purge names stay invisible.
-    assert "ghost-1" not in ids
-    foreign = client.get("/api/v1/sessions").json()
-    assert all(item["id"] != "foreign-1" for item in foreign["sessions"])
+    detail = client.get(url).json()["session"]
+    assert (detail["revision"], detail["name"], detail["reasoning_effort"]) == (2, "from other client", "high")
+
+
+def test_two_clients_cannot_apply_settings_at_same_revision(v1_app, client):
+    from concurrent.futures import ThreadPoolExecutor
+
+    _seed_endpoint(v1_app.state.test_engine, _endpoint_row())
+    _auth(client)
+    session_id = client.post("/api/v1/sessions", json={"name": "original"}).json()["id"]
+    url = f"/api/v1/sessions/{session_id}"
+
+    def save(name):
+        return client.patch(url, json={"name": name, "expected_revision": 0})
+
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        responses = list(threads.map(save, ("client one", "client two")))
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    successful = next(response.json() for response in responses if response.status_code == 200)
+    current = client.get(url).json()["session"]
+    assert (current["name"], current["revision"]) == (successful["name"], 1)
+
+
+def test_model_selection_prefers_exact_registered_id_and_refuses_ambiguous_short_name(v1_app, client, monkeypatch):
+    _seed_endpoint(v1_app.state.test_engine, _endpoint_row())
+    _auth(client)
+    from src import llm_core
+    monkeypatch.setattr(llm_core, "list_model_ids",
+                        lambda *_a, **_k: ["vendor-one/shared", "vendor-two/shared", "vendor-two/unique"])
+    created = client.post("/api/v1/sessions", json={"name": "Exact", "model": "vendor-two/shared"})
+    assert created.status_code == 201
+    assert created.json()["model"] == "vendor-two/shared"
+    path = f"/api/v1/sessions/{created.json()['id']}"
+    ambiguous = client.patch(path, json={"model": "shared"})
+    assert ambiguous.status_code == 400
+    assert client.get(path + "/settings").json()["model"] == "vendor-two/shared"
+    unique = client.patch(path, json={"model": "unique"})
+    assert unique.status_code == 200 and unique.json()["model"] == "vendor-two/unique"
+
+
+def test_model_only_edit_does_not_change_current_registered_endpoint(v1_app, client, monkeypatch):
+    engine = v1_app.state.test_engine
+    _seed_endpoint(engine, _endpoint_row(endpoint_id="ep-original"))
+    _seed_endpoint(engine, _endpoint_row(endpoint_id="ep-other"))
+    _auth(client)
+    from src import llm_core
+    checked = []
+
+    def known_models(*_a, endpoint_id=None, **_kw):
+        checked.append(endpoint_id)
+        return ["fixture/chat", "fixture/fast"]
+
+    monkeypatch.setattr(llm_core, "list_model_ids", known_models)
+    session = client.post("/api/v1/sessions", json={"endpoint_id": "ep-original", "model": "fixture/chat"}).json()
+    uri = f"/api/v1/sessions/{session['id']}"
+    first = client.patch(uri, json={"model": "fixture/fast"})
+    assert first.status_code == 200 and first.json()["endpoint_id"] == "ep-original"
+    second = client.patch(uri, json={"model": "fixture/fast", "endpoint_id": "ep-other"})
+    assert second.status_code == 200 and second.json()["endpoint_id"] == "ep-other"
+    assert checked == ["ep-original", "ep-original", "ep-other"]
+
+
+
+def test_export_does_not_disclose_foreign_or_oversized_conversations(v1_app, client, monkeypatch):
+    from src import gateway_session_export
+
+    _auth(client)
+    manager = v1_app.state.session_manager
+    manager.create_session(session_id="foreign-export", name="Private", model="fixture",
+                           endpoint_url="http://127.0.0.1:9/v1", owner=OTHER)
+    denied = client.get("/api/v1/sessions/foreign-export/export")
+    missing = client.get("/api/v1/sessions/nonexistent-export/export")
+    assert denied.status_code == missing.status_code == 404
+    assert denied.json() == missing.json() == {"detail": "Conversation not found"}
+    manager.create_session(session_id="owned-export", name="Allowed", model="fixture",
+                           endpoint_url="http://127.0.0.1:9/v1", owner=OWNER)
+    empty = client.get("/api/v1/sessions/owned-export/export")
+    assert empty.status_code == 200 and empty.json()["messages"] == []
+    with core_database.SessionLocal.begin() as db:
+        db.add(DbChatMessage(id="export-buffer", session_id="owned-export", role="user", content="a" * 200))
+    monkeypatch.setattr(gateway_session_export, "_MAX_EXPORT_BYTES", 120)
+    too_big = client.get("/api/v1/sessions/owned-export/export")
+    assert too_big.status_code == 413 and "aaa" not in too_big.text
+
+
+
+def test_settings_and_history_reads_need_no_session_hydration(v1_app, client, monkeypatch):
+    _auth(client)
+    manager = v1_app.state.session_manager
+    manager.create_session(session_id="read-only-meta", name="Owned", model="fixture",
+                           endpoint_url="http://127.0.0.1:9/v1", owner=OWNER)
+    with core_database.SessionLocal.begin() as db:
+        db.add_all([
+            DbChatMessage(id="discard-corrupt", session_id="read-only-meta", role="assistant",
+                          content="Should not display", meta_data='{"hidden":'),
+            DbChatMessage(id="good-history", session_id="read-only-meta", role="assistant",
+                          content="Saved response", meta_data='{}'),
+        ])
+    def do_not_hydrate(_session_id):
+        pytest.fail("A saved-session read must not hydrate the runtime")
+
+    monkeypatch.setattr(manager, "get_session", do_not_hydrate)
+    settings = client.get("/api/v1/sessions/read-only-meta/settings")
+    assert settings.status_code == 200 and settings.json()["name"] == "Owned"
+    page = client.get("/api/v1/sessions/read-only-meta")
+    assert page.status_code == 200 and page.headers["Cache-Control"] == "private, no-store"
+    assert page.json()["history"] == [{"role": "assistant", "content": "Saved response", "metadata": {}}]
+    assert page.json()["total"] == 2

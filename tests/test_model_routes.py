@@ -1803,6 +1803,34 @@ def test_api_models_returns_only_pinned_proxy_models_without_refresh_probe(monke
     assert json.loads(row.cached_models) == ["cached-model", "other-model"]
 
 
+def test_api_models_exposes_only_resolved_reasoning_levels_for_each_endpoint(monkeypatch):
+    from src import model_reasoning_levels
+
+    base_url = "https://provider.example/v1"
+    row = _route_ep(
+        "provider", base_url, cached_models=["known-model", "unknown-model"],
+        pinned_models=["known-model", "unknown-model"], endpoint_kind="proxy",
+        api_key="fake-key", refresh_mode="manual",
+    )
+    monkeypatch.setattr(model_routes, "ModelEndpoint", _RouteModelEndpoint)
+    monkeypatch.setattr(model_routes, "SessionLocal", lambda: _RouteDb([row]))
+    monkeypatch.setattr(model_routes, "_auth_disabled", lambda: True)
+    monkeypatch.setattr(model_routes, "build_chat_url", lambda base: f"{base}/chat/completions")
+    monkeypatch.setattr(threading, "Thread", _NoopThread)
+
+    def levels(model, endpoint_url):
+        assert endpoint_url == base_url + "/chat/completions"
+        return ["low", "high"] if model == "known-model" else []
+
+    monkeypatch.setattr(model_reasoning_levels, "supported_reasoning_levels", levels)
+    router = model_routes.setup_model_routes(model_discovery=None)
+    endpoint = _route_endpoint(router, "/api/models")(_route_request())["items"][0]
+
+    assert endpoint["models_metadata"] == {
+        "known-model": {"supported_reasoning_levels": ["low", "high"]},
+    }
+
+
 def test_api_models_openrouter_uses_pinned_models_not_hidden(monkeypatch):
     row = _route_ep(
         "openrouter",
@@ -2198,3 +2226,82 @@ def test_manual_refresh_timeout_keeps_cached_models_and_warns(monkeypatch):
     assert db.commits == 0
     assert response.headers["X-Model-Refresh-Status"] == "failed"
     assert "kept cached models" in response.headers["X-Model-Refresh-Warning"]
+
+
+def test_private_setup_does_not_reuse_shared_endpoint_or_change_global_default(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from src import auth_helpers
+    from core.database import ModelEndpoint
+
+    engine = create_engine("sqlite://")
+    ModelEndpoint.__table__.create(bind=engine)
+    factory = sessionmaker(bind=engine)
+    base = "https://setup.invalid/v1"
+    with factory.begin() as db:
+        db.add(ModelEndpoint(id="shared", name="Existing shared", base_url=base,
+                             cached_models='["old"]', is_enabled=True))
+    _patch_create_deps(monkeypatch, None, settings={})
+    monkeypatch.setattr(model_routes, "ModelEndpoint", ModelEndpoint)
+    monkeypatch.setattr(model_routes, "SessionLocal", factory)
+    monkeypatch.setattr(auth_helpers, "get_current_user", lambda _: "alice")
+    monkeypatch.setattr(model_routes, "_probe_endpoint", lambda *a, **kw: ["embed-fixture", "current-model"])
+    monkeypatch.setattr(model_routes, "_save_settings",
+                        lambda _: pytest.fail("Private endpoint must not set the global default"))
+    create = _get_route("/api/model-endpoints", "POST")
+    try:
+        result = create(_PinnedFakeRequest(), base_url=base, **_create_form_kwargs(
+            shared="false", require_models="true", api_key="fixture-key",
+        ))
+        assert result["setup_chat_model"] == "current-model"
+        with factory() as db:
+            original = db.get(ModelEndpoint, "shared")
+            created = db.get(ModelEndpoint, result["id"])
+            assert original.api_key is None and original.owner is None
+            assert created.owner == "alice" and created.id != original.id
+            assert created.api_key == "fixture-key"
+    finally:
+        engine.dispose()
+
+
+def test_private_setup_without_owner_fails_before_resolving_provider(monkeypatch):
+    _patch_create_deps(monkeypatch, None)
+    monkeypatch.setattr(endpoint_resolver, "resolve_url",
+                        lambda _: pytest.fail("No private setup probe without an owner"))
+    create = _get_route("/api/model-endpoints", "POST")
+    with pytest.raises(HTTPException) as exc:
+        create(_PinnedFakeRequest(), base_url="https://setup.invalid/v1",
+               **_create_form_kwargs(shared="false"))
+    assert exc.value.status_code == 403
+
+
+def test_explicit_setup_never_turns_failed_fresh_probe_into_cached_success(monkeypatch):
+    existing = _make_endpoint(
+        base_url="https://setup.invalid/v1",
+        api_key=None, cached_models='["old-model"]',
+    )
+    db = _PinnedFakeDb([existing])
+    _patch_create_deps(monkeypatch, db)
+    monkeypatch.setattr(model_routes, "_probe_endpoint", lambda *a, **kw: [])
+    create = _get_route("/api/model-endpoints", "POST")
+    with pytest.raises(HTTPException) as exc:
+        create(_PinnedFakeRequest(), base_url="https://setup.invalid/v1",
+               **_create_form_kwargs(require_models="true", api_key="failed-key-fixture"))
+    assert exc.value.status_code == 400
+    assert existing.api_key is None
+    assert existing.cached_models == '["old-model"]'
+
+
+def test_setup_does_not_offer_pins_or_embeddings_as_verified_chat_model(monkeypatch):
+    existing = _make_endpoint(
+        base_url="https://setup.invalid/v1",
+        cached_models='["old-model"]', pinned_models='["stale-chat-pin"]',
+    )
+    db = _PinnedFakeDb([existing])
+    _patch_create_deps(monkeypatch, db)
+    monkeypatch.setattr(model_routes, "_probe_endpoint", lambda *a, **kw: ["embed-current"])
+    create = _get_route("/api/model-endpoints", "POST")
+    result = create(_PinnedFakeRequest(), base_url="https://setup.invalid/v1",
+                    **_create_form_kwargs(require_models="true"))
+    assert result["existing"] is True
+    assert result["setup_chat_model"] is None

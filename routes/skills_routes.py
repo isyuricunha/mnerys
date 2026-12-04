@@ -15,8 +15,9 @@ import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from services.memory.skills import SkillsManager
-from src.auth_helpers import get_current_user
+from services.memory.skills import SkillsManager, _approval_policy
+from src.agent_runtime.authority import require_user_approval_request
+from src.auth_helpers import effective_user, get_current_user, is_delegated_credential
 from services.skills import evaluation as _evaluation
 from services.skills import agent_runner as _agent_runner
 from services.skills import audit_workflow as _audit_workflow
@@ -70,6 +71,10 @@ class SkillAddRequest(BaseModel):
 
 class SkillImportUrlRequest(BaseModel):
     url: str = Field(..., min_length=8, max_length=2000)
+
+
+class SkillRestoreRevisionRequest(BaseModel):
+    expected_current_revision: str = Field(..., pattern=r"^[a-f0-9]{64}$")
 
 
 class SkillUpdateRequest(BaseModel):
@@ -292,6 +297,14 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
     def _owner(request: Request) -> Optional[str]:
         return get_current_user(request)
 
+    def _require_manual_skill_writer(request: Request):
+        # Use the real account for reading its approval setting, not for
+        # lending the account's authority to a delegated transport.
+        if not _approval_policy(effective_user(request))[0]:
+            if is_delegated_credential(request):
+                raise HTTPException(403, "Manual skill changes require the owner in Web Skills")
+            require_user_approval_request(request)
+
     def _verify_owner(skill: dict, user: Optional[str]):
         if user is None:
             return
@@ -459,6 +472,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
     async def import_skill_from_url(request: Request, body: SkillImportUrlRequest):
         """Install a SKILL.md bundle from a public GitHub URL (skills.sh links supported)."""
         require_admin(request)
+        _require_manual_skill_writer(request)
         user = _owner(request)
         from services.memory.skill_importer import (
             SkillImportError,
@@ -487,6 +501,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
 
     @router.post("/add")
     async def add_skill(request: Request, body: SkillAddRequest):
+        _require_manual_skill_writer(request)
         user = _owner(request)
         entry = skills_manager.add_skill(
             # New shape
@@ -504,8 +519,9 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             status=body.status,
             version=body.version,
             confidence=body.confidence,
-            source=body.source,
-            teacher_model=body.teacher_model,
+            # Keep the request fields for older clients, but provenance is
+            # assigned by the server, never from editable skill content.
+            source="user",
             session_id=body.session_id,
             owner=user,
             # Old shape (manager translates)
@@ -567,6 +583,36 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             if sk.get("name") == skill_id or sk.get("id") == skill_id:
                 return sk
         raise HTTPException(404, "Skill not found")
+
+    @router.get("/{skill_id}/revisions")
+    async def list_skill_revisions(request: Request, skill_id: str):
+        result = skills_manager.skill_revisions(skill_id, owner=_owner(request))
+        if result is None:
+            raise HTTPException(404, "Skill not found")
+        return result
+
+    @router.get("/{skill_id}/revisions/{revision_id}")
+    async def preview_skill_revision(request: Request, skill_id: str, revision_id: str):
+        result = skills_manager.read_skill_revision(skill_id, revision_id, owner=_owner(request))
+        if result is None:
+            raise HTTPException(404, "Skill revision not found")
+        return result
+
+    @router.post("/{skill_id}/revisions/{revision_id}/restore")
+    async def restore_skill_revision(
+        request: Request, skill_id: str, revision_id: str, body: SkillRestoreRevisionRequest,
+    ):
+        from services.memory.skill_history import RevisionConflict
+
+        try:
+            result = skills_manager.restore_skill_revision(
+                skill_id, revision_id, body.expected_current_revision, owner=_owner(request),
+            )
+        except RevisionConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        if result is None:
+            raise HTTPException(404, "Skill revision not found")
+        return result
 
     @router.get("/{skill_id}/markdown")
     async def get_skill_markdown(request: Request, skill_id: str):
@@ -775,6 +821,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
     async def save_skill_markdown(request: Request, skill_id: str):
         """Replace SKILL.md with new raw content. Parses + validates first."""
         from services.memory.skill_format import Skill
+        _require_manual_skill_writer(request)
         user = _owner(request)
         body = await request.json()
         new_content = body.get("markdown")
@@ -806,9 +853,6 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
             "fallback_for_toolsets": sk.fallback_for_toolsets,
             "status": sk.status,
             "confidence": sk.confidence,
-            "source": sk.source,
-            "teacher_model": sk.teacher_model,
-            "owner": sk.owner,
             "when_to_use": sk.when_to_use,
             "procedure": sk.procedure,
             "pitfalls": sk.pitfalls,
@@ -826,6 +870,7 @@ def setup_skills_routes(skills_manager: SkillsManager) -> APIRouter:
 
     @router.put("/{skill_id}")
     async def update_skill(request: Request, skill_id: str, body: SkillUpdateRequest):
+        _require_manual_skill_writer(request)
         user = _owner(request)
         skills = skills_manager.load(owner=user)
         match = next((s for s in skills if s.get("name") == skill_id or s.get("id") == skill_id), None)

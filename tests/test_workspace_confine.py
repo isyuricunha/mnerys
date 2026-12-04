@@ -319,7 +319,8 @@ async def test_python_virtual_workspace_path_works_for_tmp_workspace(ws, admin):
 @pytest.mark.asyncio
 async def test_get_workspace_tool(ws, admin):
     _, r = await execute_tool_block(_block("get_workspace", ""), owner="a", workspace=ws)
-    assert r["exit_code"] == 0 and r["output"].startswith("/workspace") and "not sandboxed" in r["output"]
+    assert r["exit_code"] == 0 and r["output"].splitlines()[0] == "/workspace"
+    assert "required filesystem/process containment" in r["output"]
     assert ws not in r["output"]
     _, r = await execute_tool_block(_block("get_workspace", ""), owner="a")  # none active
     assert r["exit_code"] == 0 and "No workspace" in r["output"]

@@ -353,3 +353,40 @@ def test_audit_explanation_survives_reload_and_is_replaced(tmp_path):
     assert SkillsManager(str(tmp_path)).load(owner="bob") == []
     manager.set_audit("release-checklist", "pass", owner="alice")
     assert manager.load(owner="alice")[0]["audit_summary"] == ""
+
+
+def test_audit_pass_expires_when_procedure_changes(tmp_path):
+    from services.memory.skills import activation_eligible
+
+    sm = SkillsManager(str(tmp_path))
+    sm.add_skill(name="fixture-proof", owner="alice", status="published",
+                 procedure=["Read the old fixture"])
+    sm.set_audit("fixture-proof", "pass", owner="alice")
+    assert sm.update_skill("fixture-proof", {"confidence": 0.99}, owner="alice")
+    assert sm.load(owner="alice")[0]["audit_verdict"] == "pass"
+    assert sm.update_skill("fixture-proof", {"procedure": ["Read the new fixture"]}, owner="alice")
+    saved = SkillsManager(str(tmp_path)).load(owner="alice")[0]
+    assert saved["audit_verdict"] is None and saved["audit_stale"]
+    assert not activation_eligible(saved, auto_approve=True, min_confidence=0)
+
+
+def test_audit_completion_does_not_attest_content_edited_mid_run(tmp_path):
+    sm = SkillsManager(str(tmp_path))
+    sm.add_skill(name="fixture-proof", owner="alice", procedure=["Read the old fixture"])
+    evaluated = sm.read_skill_md("fixture-proof", owner="alice")
+    assert sm.update_skill("fixture-proof", {"procedure": ["Read the new fixture"]}, owner="alice")
+    assert sm.set_audit("fixture-proof", "pass", owner="alice", tested_markdown=evaluated) is False
+    assert sm.load(owner="alice")[0]["audit_verdict"] is None
+    current = sm.read_skill_md("fixture-proof", owner="alice")
+    assert sm.set_audit("fixture-proof", "pass", owner="alice", tested_markdown=current)
+    assert sm.load(owner="alice")[0]["audit_verdict"] == "pass"
+
+
+def test_legacy_audit_remains_valid_until_first_content_edit(tmp_path):
+    sm = SkillsManager(str(tmp_path))
+    sm.add_skill(name="fixture-proof", owner="alice", procedure=["Read the old fixture"])
+    sm._save_usage({"alice::fixture-proof": {"audit_verdict": "pass", "audit_version": 2, "uses": 7}})
+    assert sm.load(owner="alice")[0]["audit_verdict"] == "pass"
+    assert sm.update_skill("fixture-proof", {"description": "Changed scope"}, owner="alice")
+    saved = sm.load(owner="alice")[0]
+    assert saved["uses"] == 7 and saved["audit_stale"] and saved["audit_verdict"] is None

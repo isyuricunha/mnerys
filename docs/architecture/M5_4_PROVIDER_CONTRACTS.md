@@ -108,7 +108,11 @@ dimension (never double-charged), never double-counts reasoning tokens, and
 returns UNKNOWN (never a misleading zero) for missing usage/prices.
 `GET /api/v1/models/metadata` (+ override list/set/remove + controlled
 refresh) exposes the sanitized owner-scoped projection with freshness
-provenance. Evidence: `tests/test_model_metadata_resolution.py` (18
+provenance. The GET is a private, uncached response over persisted overrides
+and local metadata snapshots. An optional endpoint string is only a catalog
+hint, not authorization to make a remote call. Missing facts stay unknown;
+explicit catalog refresh and registered session capabilities are separate.
+Evidence: `tests/test_model_metadata_resolution.py` (18
 deterministic tests) + the model (75) and provider (222) suites.
 
 
@@ -128,11 +132,70 @@ non-ChatGPT reasoning models get documented levels from models.dev's
 charge, missing usage stays unknown, provider-reported cost wins. Evidence:
 `tests/test_native_reasoning_contract.py` (14) + the affected round (1213).
 
-## Remaining M5.4 work (subsequent increments)
+## M5.4 implementation and remaining live evidence
 
-Multi-account pools/rotation, provider health/cooldown scheduling and safe
-fallback (distinct from rotation; never blind retry of side-effecting
-operations), models.dev metadata cache with TTL/ETag + provenance + per-model
-overrides, pricing/context resolution UI, reasoning-effort configuration UI,
-Claude Code/Codex login-flow integration under permitted terms, and the hosted
-two-independent-provider acceptance (an authorized second provider).
+The subsequent increments added the owner-scoped
+[account pool and fallback contract](PROVIDER_ACCOUNT_POOLS.md), the
+bounded models.dev cache and per-field provenance, and
+[native reasoning and usage accounting](NATIVE_REASONING.md).
+The Gateway, Web, CLI and TUI use the same account reasoning preference
+and route-bound model limits. Unknown limits and usage are not treated
+as unlimited, free or zero.
+
+These are verified local contracts, not proof of provider availability or
+billing. Cooldowns are advisory for configured fallback chains and
+in-memory health is not durable policy. The public account observations
+view is separate from the internal selection pool. Signed-in Web and
+installed CLI can read the same recent observations from the exact
+account lifetime bound at Gateway admission, with process-local opaque
+labels and no provider URLs, credentials, other owners' activity or raw
+failure bodies. Unattributed requests do not create public observations.
+This is not a quota check or a provider probe. Provider quotas and cache behavior
+still need evidence from actual supported accounts. The official login
+flow boundaries remain the same; no integration or authorization is
+inferred from having a subscription.
+
+The open acceptance gate is a tested pair of independently authorized
+providers, an available local-compatible fallback where applicable, and
+confirmed usage, cache, reasoning effort and credential isolation across
+the versions used for those runs.
+
+### Running the live tool matrix across independent providers
+
+Use `scripts/dev/live_provider_acceptance.py` with
+`MNERYS_LIVE_ACCEPTANCE=1` and `MNERYS_LIVE_REQUIRE_INDEPENDENT=1`.
+Inject the following variables from the operator's authorized secret store;
+do not paste real values into a command line, report, or commit.
+
+| Target | HTTPS endpoint variable | Model variable | API key variable |
+| --- | --- | --- | --- |
+| Chat Completions | `MNERYS_LIVE_BASE_URL` (base URL) | `MNERYS_LIVE_CHAT_MODEL` | `MNERYS_LIVE_CHAT_API_KEY` |
+| Anthropic Messages | `MNERYS_LIVE_MESSAGES_URL` (full `/messages` URL) | `MNERYS_LIVE_MESSAGES_MODEL` | `MNERYS_LIVE_MESSAGES_API_KEY` |
+
+The independent configuration refuses the same host or credential for both
+targets. Different hosts and keys alone do **not** prove independent upstreams:
+verify the provider and account separately before counting the result. The
+legacy M5.2 shared `MNERYS_LIVE_MODEL` and `MNERYS_LIVE_API_KEY` are accepted
+only on one HTTPS origin and never in independent mode.
+The existing adapters still construct wire headers in one place; see the
+[OpenAI Chat Completions reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+and [Claude API authentication and versioning](https://platform.claude.com/docs/en/api/overview)
+for provider requirements.
+
+The diagnostic emits typed tool outcomes without endpoints, models,
+credentials, arbitrary tool output, or provider error text. It uses disposable
+storage, ignores an inherited database DSN, disables MCP for its turns, and
+approves only matching synthetic Edit/Patch proposals. Check the matrix and
+the on-disk effect booleans; an exit code of zero does not prove that every
+probe passed. This is the tool-matrix portion of M5.4, not evidence for
+production deployment, provider independence, or the remaining acceptance
+checks. Offline configuration tests do not run inference.
+
+### Catalog refresh failure behavior
+
+The fixed models.dev URL is read without redirects or credentials supplied by
+the application. Refresh requests ask for an uncompressed response and enforce
+the 16 MiB body cap during streaming. Conditional GET uses a validated ETag;
+a 304 refreshes an existing snapshot's timestamp without replacing its catalog.
+Invalid responses and failed writes leave the last valid catalog available
+with stale provenance. See [HTTP conditional request semantics](https://www.rfc-editor.org/rfc/rfc9110.html#name-if-none-match).

@@ -17,8 +17,8 @@ import chatRenderer from './chatRenderer.js?v=20260914metricssummary1';
 import spinnerModule from './spinner.js';
 import themeModule from './theme.js?v=20260911organsrain1';
 import documentModule from './document.js?v=20260916docctx2';
-import workspaceModule from './workspace.js';
-import settingsModule from './settings.js?v=20260912writingstyle3';
+import workspaceModule from './workspace.js?v=20261203workspacereview1';
+import settingsModule from './settings.js?v=20261203provideractivity1';
 import cookbookModule from './cookbook.js';
 import { EVAL_PROMPTS } from './compare/index.js?v=20260909mobilepaneaddscroll1';
 import { PROVIDER_DEVICE_FLOWS, formatDeviceFlowError, runProviderDeviceFlow } from './providerDeviceFlow.js';
@@ -306,7 +306,7 @@ async function _persistMsg(role, content, metadata) {
   }).catch(() => {});
 }
 
-function slashReply(text) {
+function slashReply(text, {persist = true} = {}) {
   _hideWelcomeScreen();
   const chatBox = document.getElementById('chat-history');
   const div = document.createElement('div');
@@ -334,7 +334,7 @@ function slashReply(text) {
   div.appendChild(_slashFooter(div));
   chatBox.appendChild(div);
   uiModule.scrollHistory();
-  _persistMsg('assistant', body.textContent, { source: 'slash' });
+  if (persist) _persistMsg('assistant', body.textContent, { source: 'slash' });
   return { el: div, body };
 }
 
@@ -682,6 +682,7 @@ async function connectDetectedSetupEndpoint(detected) {
     if (detected.api_key) fd.append('api_key', detected.api_key);
     if (detected.name) fd.append('name', detected.name);
     fd.append('require_models', 'true');
+    fd.append('shared', 'false');
     if (!isLocal) fd.append('skip_probe', 'true');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 30000);
@@ -701,14 +702,16 @@ async function connectDetectedSetupEndpoint(detected) {
     if (count > 0) {
       setupSpinner.destroy();
       spinnerDiv.remove();
-      await typewriterReply(`Found ${count} model${count > 1 ? 's' : ''} on ${providerLabel}. Starting a chat...`);
+      await typewriterReply(`${count} model${count > 1 ? 's' : ''} available on ${providerLabel}. Generation has not been tested.`);
       if (modelsModule) await modelsModule.refreshModels(true);
-      const firstModel = data.models[0];
-      const chatUrl = setupChatUrlForEndpoint(detected);
-      if (sessionModule) {
-        await sessionModule.createDirectChat(chatUrl, firstModel, data.id);
+      const chatModel = data.setup_chat_model;
+      if (sessionModule && typeof chatModel === 'string' && data.models.includes(chatModel)) {
+        const chatUrl = setupChatUrlForEndpoint({...detected, base_url: data.base_url || detected.base_url});
+        await sessionModule.createDirectChat(chatUrl, chatModel, data.id);
+        await typewriterReply("Send a message to try the selected model. Type /tour for a walkthrough.");
+      } else {
+        await typewriterReply("Endpoint saved. Select a chat-capable model when you are ready.");
       }
-      await typewriterReply("You're all set. Type /tour for a walkthrough, or /setup endpoint to add another endpoint or key.");
       _clearSetupGuideMessages();
       return;
     }
@@ -1266,19 +1269,23 @@ async function _cmdToggleDoc(args, ctx) {
 async function _cmdWorkspace(args, ctx) {
   const sub = (args[0] || '').toLowerCase();
   const rest = args.slice(1).join(' ').trim();
-  const cur = workspaceModule.getWorkspace();
+  const reply = text => slashReply(text, {persist: false});
   if (!sub || sub === 'show' || sub === 'status' || sub === 'info') {
-    slashReply(cur ? `Workspace: <code>${uiModule.esc(cur)}</code>` : 'No workspace set. Configure a backend default or use <code>/workspace &lt;path&gt;</code> / <code>/workspace pick</code>.');
+    await workspaceModule.refreshWorkspace();
+    const cur = workspaceModule.getWorkspace();
+    reply(cur ? `Workspace: <code>${uiModule.esc(cur)}</code>` : 'No workspace set. Configure a backend default or use <code>/workspace &lt;path&gt;</code> / <code>/workspace pick</code>.');
     return true;
   }
   const setWorkspace = (path) => {
-    if (!path) { slashReply('Usage: <code>/workspace &lt;path&gt;</code>'); return true; }
+    if (!path) { reply('Usage: <code>/workspace &lt;path&gt;</code>'); return true; }
     // Validate server-side before persisting so the pill never claims a
     // workspace the backend will refuse to bind (typo, file path, deleted
     // folder, sensitive dir, filesystem root).
-    workspaceModule.vetAndSetWorkspace(path).then(({ ok, path: resolvedPath }) => {
-      if (ok) slashReply(`Workspace set: <code>${uiModule.esc(resolvedPath)}</code>`);
-      else slashReply(`Not a usable workspace folder on the Mnerys backend: <code>${uiModule.esc(path)}</code>. If Mnerys is running in Docker, use the container path, usually <code>/app</code>, or use <code>/workspace pick</code>.`);
+    workspaceModule.vetAndSetWorkspace(path).then(result => {
+      const { ok, path: resolvedPath } = result;
+      if (ok) reply(`Workspace set: <code>${uiModule.esc(resolvedPath)}</code>`);
+      else if (result.reason === 'invalid') reply(`Not a usable workspace folder on the Mnerys backend: <code>${uiModule.esc(path)}</code>. If Mnerys is running in Docker, use the container path, usually <code>/app</code>, or use <code>/workspace pick</code>.`);
+      else reply(workspaceModule.workspaceFailureMessage(result.reason));
     });
     return true;
   };
@@ -1286,8 +1293,8 @@ async function _cmdWorkspace(args, ctx) {
     return setWorkspace(rest);
   }
   if (sub === 'clear' || sub === 'off' || sub === 'none' || sub === 'unset') {
-    workspaceModule.clearWorkspace();
-    slashReply('Workspace cleared.');
+    const result = await workspaceModule.clearWorkspace();
+    reply(result.ok ? 'Workspace cleared.' : workspaceModule.workspaceFailureMessage(result.reason));
     return true;
   }
   if (sub === 'pick' || sub === 'browse' || sub === 'open') {

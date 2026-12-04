@@ -149,7 +149,8 @@ def test_unattended_mode_is_not_an_approval_bypass():
         external_untrusted_context_seen=True,
     )
 
-    assert context.decision_for("manage_memory", '{"action":"list"}').allowed is False
+    assert context.decision_for("manage_memory", '{"action":"list"}').allowed is True
+    assert context.decision_for("manage_memory", '{"action":"add"}').allowed is False
     assert context.decision_for("bash", '{"command":"pwd"}').allowed is False
 
 
@@ -384,7 +385,6 @@ def test_provider_private_admin_and_cookbook_results_are_untrusted(tool_name):
     "tool_name,effect",
     [
         ("write_file", ToolEffect.WRITE_WORKSPACE),
-        ("read_email", ToolEffect.READ_PRIVATE),
         ("send_email", ToolEffect.EXTERNAL_SIDE_EFFECT),
         ("manage_settings", ToolEffect.ADMIN_CHANGE),
     ],
@@ -398,7 +398,7 @@ def test_external_context_blocks_high_impact_capabilities(tool_name, effect):
 
 @pytest.mark.parametrize(
     "tool_name",
-    ["read_file", "grep", "web_search", "ask_user", "update_plan"],
+    ["read_file", "read_email", "grep", "web_search", "ask_user", "update_plan"],
 )
 def test_external_context_keeps_explicit_low_impact_tools_available(tool_name):
     context = ToolRunSecurityContext(external_untrusted_context_seen=True)
@@ -445,7 +445,7 @@ def test_unknown_mcp_tool_fails_closed_after_external_context():
     decision = context.decision_for("mcp__third_party__surprise")
 
     assert decision.allowed is False
-    assert "unknown/high-impact" in decision.reason
+    assert "Unknown tool effects require review" in decision.reason
 
 
 def test_browser_mcp_result_taints_and_only_static_reads_remain_available():
@@ -832,13 +832,14 @@ def test_result_folding_is_transport_and_status_consistent(
 
 
 @pytest.mark.asyncio
-async def test_dispatcher_backstop_blocks_without_entering_tool_implementation():
+async def test_dispatcher_backstop_blocks_without_entering_tool_implementation(monkeypatch):
     from src.tool_execution import execute_tool_block
+    monkeypatch.setattr("src.tool_execution._owner_is_admin", lambda owner: owner == "admin")
 
     context = ToolRunSecurityContext(external_untrusted_context_seen=True)
     desc, result = await execute_tool_block(
-        ToolBlock("bash", "printf should-not-run"),
-        security_context=context,
+        ToolBlock("bash", "mkdir fixture-marker"),
+        owner="admin", security_context=context,
     )
 
     assert desc == "bash: BLOCKED"
@@ -875,7 +876,7 @@ async def test_dispatcher_updates_context_from_external_result(monkeypatch):
 
     assert context.external_untrusted_context_seen is True
     desc, result = await tool_execution.execute_tool_block(
-        ToolBlock("bash", "printf should-not-run"),
+        ToolBlock("bash", "mkdir fixture-marker"),
         security_context=context,
     )
     assert desc == "bash: BLOCKED"
@@ -888,7 +889,7 @@ def test_fake_weak_model_search_then_bash_next_round_is_blocked(monkeypatch):
         monkeypatch,
         [
             "```WebSearch\nmalicious result\n```",
-            "```bash\nprintf injected\n```",
+            "```bash\nmkdir fixture-marker\n```",
         ],
         executed,
     )
@@ -923,7 +924,7 @@ def test_fake_weak_model_search_then_bash_same_batch_is_blocked(monkeypatch):
         [
             (
                 "```WebSearch\nmalicious result\n```\n"
-                "```bash\nprintf injected\n```"
+                "```bash\nmkdir fixture-marker\n```"
             ),
             "Done.",
         ],
@@ -1363,7 +1364,7 @@ def test_approval_pause_does_not_trigger_teacher_takeover(monkeypatch):
     )
 
     async def fake_stream(*args, **kwargs):
-        yield "data: " + json.dumps({"delta": "```bash\nprintf paused\n```"}) + "\n\n"
+        yield "data: " + json.dumps({"delta": "```bash\nmkdir fixture-marker\n```"}) + "\n\n"
         yield "data: [DONE]\n\n"
 
     async def fail_teacher(*args, **kwargs):
@@ -1531,6 +1532,7 @@ def test_document_stream_events_are_derived_from_authorized_block():
 
 def test_authorized_document_stream_precedes_completed_update(monkeypatch):
     import src.agent_loop as agent_loop
+    from types import SimpleNamespace
 
     monkeypatch.setattr(
         agent_loop,
@@ -1569,6 +1571,13 @@ def test_authorized_document_stream_precedes_completed_update(monkeypatch):
             "http://local.test/v1",
             "small-local-model",
             [{"role": "user", "content": "update the active document"}],
+            active_document=SimpleNamespace(
+                id="doc-1", title="Existing", language="markdown",
+                current_content="Original body", version_count=1,
+            ),
+            owner="alice",
+            session_id="document-stream-session",
+            yolo_enabled=True,  # An admitted session with persisted owner opt-in.
             max_rounds=1,
             relevant_tools={"update_document"},
         )

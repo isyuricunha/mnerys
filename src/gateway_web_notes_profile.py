@@ -21,7 +21,7 @@ _MESSAGE_FIELDS = _BASE_FIELDS | {"message"}
 _DECISION_FIELDS = _BASE_FIELDS | {
     "tool_approval_id", "tool_approval_decision", "message",
 }
-_DECISIONS = frozenset({"approve", "approve_task", "deny"})
+_DECISIONS = frozenset({"allow_once", "approve", "approve_task", "deny"})
 
 
 def select_restricted_notes_web_input(

@@ -84,6 +84,12 @@ On an authorized machine, check the private preview endpoint using:
 python3 scripts/check_native_preview.py --base-url "http://<TAILSCALE_HOST>:<PREVIEW_PORT>"
 ```
 
+The check connects directly to the selected preview and refuses redirects.
+Add `--expect-source <full Git commit>` to confirm the exact revision
+reported by that process. A successful unauthenticated smoke check
+confirms health, the login page, and that readiness requires authorization;
+it does not check readiness as a signed-in operator or run inference.
+
 The script checks health, branding on the login screen, and auth enforcement. It neither prints secrets nor needs credentials. Separately verify application readiness using the authenticated endpoint or a trusted local internal check. Do not turn off authentication to make an unauthenticated readiness probe work.
 
 User-service health is available using:
@@ -97,6 +103,30 @@ systemctl --user is-active "$EDGE_UNIT"
 
 The preview login page was actually rendered in a headless Chromium browser at **desktop and mobile viewports** without displaying personal conversation data. Full authenticated chat/agent workflows and Tailscale connectivity from the owner's separate client device have **not** yet been end-to-end tested.
 
+### Isolated native installation check
+
+On Linux AMD64 with Python 3.11 and `uv` available, the native acceptance
+test can be run from a new virtual environment with no inherited
+site packages:
+
+```bash
+python3.11 -m venv /path/to/isolated-venv
+uv pip install --python /path/to/isolated-venv/bin/python --requirement requirements.txt
+uv pip check --python /path/to/isolated-venv/bin/python
+/path/to/isolated-venv/bin/python -m pytest -q tests/test_mnerys_cli_live_gateway.py -k fresh_native_app
+```
+
+The test builds and installs the client wheel separately, uses a temporary
+home, starts the native app on loopback, and connects through the normal
+login and chat-token flow. Loopback simulated providers supply an opt-in Web text turn and an
+ordinary Web composer turn with Web Core recovery enabled. The CLI
+checks the original completed replies after restoring the archive into a
+new data directory. The same restore also verifies owner-only profile
+memory, rejects chat-token reads of it, and leaves the original bank
+unchanged when the restored copy is opted out and forgotten. The test does not require live
+credentials, change a preview service, or exercise Docker, ARM or a freshly
+provisioned OS. This is a local check, not a deployment step.
+
 ## Deployment policy: validation and rollback
 
 **Decision:** Use a native **deploy with validation and rollback**. A brief, controlled interruption when restarting the application is acceptable; prioritize data integrity, repeatability and reliable recovery. The private Tailscale gateway and its fixed port remain configured independently of application releases.
@@ -104,11 +134,11 @@ The preview login page was actually rendered in a headless Chromium browser at *
 **Implemented native deployment workflow:**
 
 1. Prepare a candidate release from a **clean `main` checkout** using a fixed Git revision and a separate Python 3.12 virtual environment. The running version stays active during preparation.
-2. Validate the candidate with selected regression tests and JavaScript syntax checks. This avoids starting duplicate agents, schedulers or background workers against live state.
+2. Validate the candidate with selected regression tests and JavaScript syntax checks. This avoids starting duplicate agents, schedulers or background workers against live state. Keep the old scheduler stopped before changing versions against the same database, especially when upgrading from a build that does not record task-run ownership.
 3. Check for database-sensitive source changes and **refuse migration-risk revisions** without a separately reviewed migration and recovery plan.
 4. Take a **private, restricted snapshot** of persistent files and remaining SQLite databases (via the SQLite online backup API). For a PostgreSQL-backed preview, also create and verify a PostgreSQL 17 custom-format archive with the private backup helper **before** promotion. Keep previous releases.
 5. Update the native `systemd` service and private source revision, then perform a **short, controlled restart**.
-6. Verify the live revision, health, login, protected readiness route, and actual database/data-directory readiness via a trusted local check.
+6. Verify health, login, protected readiness and the expected Git source ID from the target's own `/api/version` response, without trusting redirects or other version fields. A trusted local check verifies database and data-directory readiness separately.
 7. If the candidate fails and database schemas are unchanged, automatically restore the previous application code and service configuration, restart, and validate recovery. **Never automatically overwrite the live data** from a snapshot. If the schema unexpectedly changes, stop the app for manual recovery instead of running incompatible old code.
 8. Keep the Tailscale gateway, its **private fixed high port**, and independent dependencies unchanged.
 

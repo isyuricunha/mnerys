@@ -19,6 +19,7 @@ loads while a user migrates them to disk.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -28,6 +29,7 @@ from typing import Dict, Iterable, List, Optional
 from src.path_confinement import confine
 
 from .skill_format import Skill, slugify
+from . import skill_history
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +75,21 @@ def _approval_policy(owner: Optional[str]) -> tuple[bool, float]:
     except (TypeError, ValueError):
         minimum = default_minimum
     return bool(prefs.get("auto_approve_skills", True)), max(0.0, min(1.0, minimum))
+
+
+_AUDIT_CONTENT_FIELDS = (
+    "name", "description", "version", "category", "tags", "platforms",
+    "requires_toolsets", "fallback_for_toolsets", "when_to_use", "procedure",
+    "pitfalls", "verification", "body_extra",
+)
+
+
+def _audit_content_digest(skill: Skill) -> str:
+    """Bind a result to applicable instructions, not confidence or status."""
+    payload = {field: getattr(skill, field) for field in _AUDIT_CONTENT_FIELDS}
+    return hashlib.sha256(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8"),
+    ).hexdigest()
 
 
 def activation_eligible(skill: Dict, *, auto_approve: bool, min_confidence: float) -> bool:
@@ -176,15 +193,22 @@ class SkillsManager:
                   saved_tool_calls: Optional[int] = None,
                   baseline_verdict: Optional[str] = None,
                   usefulness: Optional[float] = None,
-                  audit_summary: Optional[str] = None) -> None:
-        """Record the last test/audit result for a skill in the usage sidecar
-        (so it surfaces in load() without touching SKILL.md). Drives the
-        'verified' check + teacher mark on the card."""
+                  audit_summary: Optional[str] = None,
+                  tested_markdown: Optional[str] = None) -> bool:
+        """Record an audit for the tested version, not later edits."""
         import time as _t
+
+        current = self.read_skill_md(name, owner=owner)
+        if not current:
+            return False
+        digest = _audit_content_digest(Skill.from_markdown(current))
+        if tested_markdown is not None and _audit_content_digest(Skill.from_markdown(tested_markdown)) != digest:
+            return False
         usage = self._load_usage()
         key = self._usage_key(name, owner)
         e = usage.setdefault(key, {"uses": 0, "last_used": None})
         e["audit_verdict"] = verdict
+        e["audit_content_digest"] = digest
         # Replace, rather than retain, the explanation from a previous run.
         e["audit_summary"] = str(audit_summary or "")[:2000]
         # Version 2 fixes audit-arm isolation and separates functional success
@@ -215,6 +239,7 @@ class SkillsManager:
                 e.pop("usefulness", None)
         e["audited_at"] = _t.time()
         self._save_usage(usage)
+        return True
 
     def set_necessity(self, name: str, necessary: bool,
                       redundant_with=None, reason: str = "",
@@ -312,24 +337,28 @@ class SkillsManager:
             u = self._usage_entry(usage, sk.name, sk.owner)
             d["uses"] = int(u.get("uses", 0))
             d["last_used"] = u.get("last_used")
-            audit_verdict = u.get("audit_verdict")
+            digest = u.get("audit_content_digest")
+            audit_stale = bool(digest and digest != _audit_content_digest(sk))
+            d["audit_stale"] = audit_stale
+            audit = {} if audit_stale else u
+            audit_verdict = audit.get("audit_verdict")
             try:
-                audit_version = int(u.get("audit_version") or 0)
+                audit_version = int(audit.get("audit_version") or 0)
             except (TypeError, ValueError):
                 audit_version = 0
             if audit_verdict == "inconclusive" and audit_version < 2:
                 audit_verdict = None
             d["audit_verdict"] = audit_verdict
-            d["audit_summary"] = u.get("audit_summary", "") if audit_verdict else ""
+            d["audit_summary"] = audit.get("audit_summary", "") if audit_verdict else ""
             d["audit_version"] = audit_version
-            d["audit_by_teacher"] = bool(u.get("audit_by_teacher"))
-            d["audit_worker_model"] = u.get("audit_worker_model")
-            d["audit_teacher_model"] = u.get("audit_teacher_model")
-            d["audited_at"] = u.get("audited_at") if audit_verdict else None
-            d["saved_turns"] = u.get("saved_turns")
-            d["saved_tool_calls"] = u.get("saved_tool_calls")
-            d["baseline_verdict"] = u.get("baseline_verdict")
-            d["usefulness"] = u.get("usefulness")
+            d["audit_by_teacher"] = bool(audit.get("audit_by_teacher"))
+            d["audit_worker_model"] = audit.get("audit_worker_model")
+            d["audit_teacher_model"] = audit.get("audit_teacher_model")
+            d["audited_at"] = audit.get("audited_at") if audit_verdict else None
+            d["saved_turns"] = audit.get("saved_turns")
+            d["saved_tool_calls"] = audit.get("saved_tool_calls")
+            d["baseline_verdict"] = audit.get("baseline_verdict")
+            d["usefulness"] = audit.get("usefulness")
             d["necessity"] = u.get("necessity")
             out.append(d)
             seen_names.add(sk.name)
@@ -418,6 +447,8 @@ class SkillsManager:
         status: str = "draft",
         version: str = "1.0.0",
     ) -> Dict:
+        if source == "builtin":
+            raise ValueError("Built-in skill provenance requires trusted startup synchronization")
         # Normalize name
         nm = slugify(name or title or description or "skill")
 
@@ -509,12 +540,17 @@ class SkillsManager:
             nm = f"{base}-{i}"
             i += 1
 
+        validated = []
+        for rel, content in files.items():
+            safe = _safe_relpath(rel)
+            if any(part.casefold() == skill_history.HISTORY_NAME for part in safe.split("/")):
+                raise SkillImportError("bundle contains a reserved skill history path")
+            validated.append((safe, content))
         skill_dir = self._skill_dir(cat, nm)
         os.makedirs(skill_dir, exist_ok=True)
 
         # Preserve bundle layout (templates/, references/, etc.) under the skill dir.
-        for rel, content in files.items():
-            safe = _safe_relpath(rel)
+        for safe, content in validated:
             dest = os.path.join(skill_dir, safe)
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             atomic_write_text(dest, content)
@@ -531,7 +567,89 @@ class SkillsManager:
         sk.path = self._skill_file(cat, nm)
         return sk.to_dict()
 
+    def _find_owned_skill(self, name: str, owner: Optional[str]):
+        for path in self._iter_skill_files():
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    markdown = handle.read()
+                skill = Skill.from_markdown(markdown, path=path)
+            except Exception:
+                # Match the normal skill reader: one malformed file must
+                # not block reads or writes to a different owner's skill.
+                continue
+            if skill.name == name and (skill.owner or "") == (owner or "") and skill.source != "builtin":
+                return path, skill, markdown
+        return None
+
+    def skill_revisions(self, name: str, owner: Optional[str] = None) -> Optional[dict]:
+        current = self._find_owned_skill(name, owner)
+        if current is None:
+            return None
+        path, _, markdown = current
+        return {
+            "current_revision": skill_history.revision_id(markdown),
+            "revisions": [
+                {key: row[key] for key in ("id", "at", "version")}
+                for row in skill_history.read(path)
+            ],
+        }
+
+    def read_skill_revision(self, name: str, revision: str, owner: Optional[str] = None) -> Optional[dict]:
+        current = self._find_owned_skill(name, owner)
+        if current is None:
+            return None
+        return next((row for row in skill_history.read(current[0]) if row["id"] == revision), None)
+
+    def _content_transaction(self, operation, *args, **kwargs):
+        from core.atomic_io import store_transaction
+
+        lock_path = os.path.join(self.skills_root, "_content")
+        return store_transaction(lambda: lock_path)(operation)(*args, **kwargs)
+
+    def restore_skill_revision(
+        self, name: str, revision: str, expected_current: str, owner: Optional[str] = None,
+    ) -> Optional[dict]:
+        return self._content_transaction(
+            self._restore_skill_revision, name, revision, expected_current, owner,
+        )
+
+    def _restore_skill_revision(self, name, revision, expected_current, owner):
+        current = self._find_owned_skill(name, owner)
+        if current is None:
+            return None
+        path, skill, markdown = current
+        previous_version = skill.version
+        if skill_history.revision_id(markdown) != expected_current:
+            raise skill_history.RevisionConflict("Skill changed; review the current revision before restoring")
+        previous = next((row for row in skill_history.read(path) if row["id"] == revision), None)
+        if previous is None:
+            return None
+        restored = Skill.from_markdown(previous["markdown"])
+        for field in _AUDIT_CONTENT_FIELDS:
+            if field not in {"name", "category"}:
+                setattr(skill, field, getattr(restored, field))
+        # Restoration is a deliberate change, not a new approval. Preserve
+        # owner, slug, category, origin, and usage, but never inherit evidence.
+        skill.status = "draft"
+        skill_history.remember(path, markdown, previous_version)
+        usage = self._load_usage()
+        entry = self._usage_entry(usage, skill.name, skill.owner)
+        if entry:
+            for field in tuple(entry):
+                if (field.startswith("audit_") or field in {
+                    "audited_at", "saved_turns", "saved_tool_calls", "baseline_verdict",
+                    "usefulness", "necessity",
+                }):
+                    entry.pop(field, None)
+            self._save_usage(usage)
+        self._write_skill(skill)
+        return {"name": skill.name, "status": skill.status,
+                "current_revision": skill_history.revision_id(skill.to_markdown())}
+
     def update_skill(self, skill_id: str, updates: Dict, owner: Optional[str] = None) -> bool:
+        return self._content_transaction(self._update_skill, skill_id, updates, owner)
+
+    def _update_skill(self, skill_id: str, updates: Dict, owner: Optional[str]) -> bool:
         """`skill_id` is the slug name. Allows updating any field plus
         renames if `name` changes (file is moved on disk).
 
@@ -543,68 +661,80 @@ class SkillsManager:
         owner explicitly. This prevents a caller with one owner from
         mutating a file owned by another user that happens to share
         the same slug across category directories. The `owner` key in
-        `updates` is also ignored — ownership is not an editable field
-        via this path; rename or admin tooling is required for that.
+        `updates` is also ignored. Owner, source and teacher provenance
+        cannot be changed by editing a skill; they describe its origin.
         """
-        for path in self._iter_skill_files():
-            sk = self._read_skill(path)
-            if not sk or sk.name != skill_id:
-                continue
-            if (sk.owner or "") != (owner or ""):
-                continue
+        owned = self._find_owned_skill(skill_id, owner)
+        if not owned:
+            return False
+        path, sk, previous_markdown = owned
+        old_dir = os.path.dirname(path)
+        previous_digest = _audit_content_digest(sk)
+        previous_version = sk.version
 
-            old_dir = os.path.dirname(path)
+        scalar_keys = (
+            "description", "version", "category", "status", "confidence",
+            "when_to_use",
+            "body_extra",
+        )
+        for k in scalar_keys:
+            if k in updates:
+                setattr(sk, k, updates[k])
+        list_keys = ("tags", "procedure", "pitfalls", "verification",
+                     "platforms", "requires_toolsets", "fallback_for_toolsets")
+        for k in list_keys:
+            if k in updates:
+                setattr(sk, k, list(updates[k] or []))
 
-            scalar_keys = (
-                "description", "version", "category", "status", "confidence",
-                "source", "teacher_model", "when_to_use",
-                "body_extra",
-            )
-            for k in scalar_keys:
-                if k in updates:
-                    setattr(sk, k, updates[k])
-            list_keys = ("tags", "procedure", "pitfalls", "verification",
-                         "platforms", "requires_toolsets", "fallback_for_toolsets")
-            for k in list_keys:
-                if k in updates:
-                    setattr(sk, k, list(updates[k] or []))
+        # Old-schema field aliases
+        if "title" in updates and "description" not in updates:
+            sk.description = updates["title"]
+        if "problem" in updates and "when_to_use" not in updates:
+            sk.when_to_use = updates["problem"]
+        if "solution" in updates and "body_extra" not in updates and not sk.procedure:
+            sk.body_extra = updates["solution"]
+        if "steps" in updates and "procedure" not in updates:
+            sk.procedure = list(updates["steps"] or [])
 
-            # Old-schema field aliases
-            if "title" in updates and "description" not in updates:
-                sk.description = updates["title"]
-            if "problem" in updates and "when_to_use" not in updates:
-                sk.when_to_use = updates["problem"]
-            if "solution" in updates and "body_extra" not in updates and not sk.procedure:
-                sk.body_extra = updates["solution"]
-            if "steps" in updates and "procedure" not in updates:
-                sk.procedure = list(updates["steps"] or [])
+        # Rename
+        new_name = slugify(updates.get("name") or sk.name)
+        if new_name != sk.name:
+            sk.name = new_name
 
-            # Rename
-            new_name = slugify(updates.get("name") or sk.name)
-            if new_name != sk.name:
-                sk.name = new_name
+        new_path = self._skill_file(sk.category, sk.name)
+        if new_path != path and os.path.isdir(os.path.dirname(new_path)):
+            logger.warning("Skill rename target already exists")
+            return False
 
-            # Write to potentially new path
-            new_path = self._skill_file(sk.category, sk.name)
-            if new_path != path:
-                # Move the whole skill directory if rename or recategorize
-                new_dir = os.path.dirname(new_path)
-                if os.path.isdir(new_dir):
-                    logger.warning(f"Skill rename target exists: {new_dir}")
-                    return False
-                os.makedirs(os.path.dirname(new_dir), exist_ok=True)
-                os.rename(old_dir, new_dir)
-                # Also rename usage key
-                usage = self._load_usage()
-                old_usage_key = self._usage_key(skill_id, sk.owner)
-                if old_usage_key in usage:
-                    usage[self._usage_key(sk.name, sk.owner)] = usage.pop(old_usage_key)
-                    self._save_usage(usage)
-            self._write_skill(sk)
-            return True
-        return False
+        if _audit_content_digest(sk) != previous_digest:
+            skill_history.remember(path, previous_markdown, previous_version)
+            # Preserve pre-digest results until the first content edit.
+            # Bind such a result to the old instructions before replacing
+            # the file, so it cannot become a pass for the new revision.
+            usage = self._load_usage()
+            audit = self._usage_entry(usage, skill_id, sk.owner)
+            if audit.get("audit_verdict") and not audit.get("audit_content_digest"):
+                audit["audit_content_digest"] = previous_digest
+                self._save_usage(usage)
+
+        if new_path != path:
+            # Move the whole skill directory, including its private history.
+            new_dir = os.path.dirname(new_path)
+            os.makedirs(os.path.dirname(new_dir), exist_ok=True)
+            os.rename(old_dir, new_dir)
+            # Also rename usage key
+            usage = self._load_usage()
+            old_usage_key = self._usage_key(skill_id, sk.owner)
+            if old_usage_key in usage:
+                usage[self._usage_key(sk.name, sk.owner)] = usage.pop(old_usage_key)
+                self._save_usage(usage)
+        self._write_skill(sk)
+        return True
 
     def delete_skill(self, skill_id: str, owner: Optional[str] = None) -> bool:
+        return self._content_transaction(self._delete_skill, skill_id, owner)
+
+    def _delete_skill(self, skill_id: str, owner: Optional[str]) -> bool:
         for path in self._iter_skill_files():
             sk = self._read_skill(path)
             if not sk or sk.name != skill_id:
@@ -686,7 +816,7 @@ class SkillsManager:
                 target = confine(os.path.dirname(path), ref_path, allow_root=False)
             except (ValueError, OSError):
                 return None
-            if not os.path.isfile(target):
+            if os.path.basename(target).casefold() == skill_history.HISTORY_NAME or not os.path.isfile(target):
                 return None
             try:
                 with open(target, encoding="utf-8") as f:
@@ -719,13 +849,10 @@ class SkillsManager:
         out = []
         for s in self.load(owner=owner):
             status = s.get("status")
-            # Published + None (pre-status legacy) always included.
-            # Drafts only if the teacher wrote them.
+            # Pre-status records retain legacy handling; no draft enters
+            # the model-facing index solely because a teacher authored it.
             if status not in ("published", None):
-                if status == "draft" and s.get("source") == "teacher-escalation":
-                    pass  # let it through
-                else:
-                    continue
+                continue
             # A stale published record must not remain injectable after an
             # audit has recorded a failure. Inconclusive is not a failure.
             audit_verdict = str(s.get("audit_verdict") or "").lower()

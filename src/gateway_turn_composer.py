@@ -16,9 +16,10 @@ The Web production tool cutover is not enabled.
 This is not a remote client entry point.
 """
 
+import asyncio
 from collections.abc import Mapping
 from contextlib import aclosing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import json
 import logging
 import os
@@ -34,6 +35,7 @@ from src.tool_approvals import (
 )
 from src.agent_runtime.resources import NativeBackendResource
 from src.agent_runtime.authority import ExactOperation
+from src.gateway_agent_profile_context import AdmittedProfileContext
 from src.gateway_admission import AdmittedSession, AdmissionDenied, require_admitted_session
 from src.gateway_chat_context import assemble_chat_context
 from src.gateway_context_admission import owner_for_admitted_context
@@ -47,6 +49,7 @@ from src.gateway_turn_capabilities import classify_admitted_turn_capabilities
 from src.gateway_tool_intent import select_admitted_tool_intent
 from src.gateway_routed_contract import resolve_admitted_routed_contract
 from src.gateway_agent_execution import stream_admitted_agent_turn
+from src.gateway_image_input import GatewayImageInput
 from src.gateway_attachment_context import (
     validate_text_attachment_ids, resolve_admitted_attachments,
 )
@@ -86,6 +89,8 @@ class TextTurnRequest:
     message: str
     # Untrusted ID selectors; resolved by the owner-scoped server upload port.
     attachment_ids: tuple[str, ...] = ()
+    # Adapter-issued after owner, format, and exact vision route checks.
+    sealed_image: GatewayImageInput | None = None
 
 
 @dataclass(frozen=True)
@@ -151,6 +156,10 @@ class TrustedTextTurnSettings:
     # plan/compare modifiers. The adapter owns parsing/normalization; these
     # are never deserialized from raw request fields by the composer.
     preset_id: str | None = None
+    # One exact server-issued approval callback, never deserialized from input.
+    telegram_decision: Any = field(default=None, repr=False)
+    profile_context: AdmittedProfileContext | None = field(default=None, repr=False)
+    recall_profile_memory: bool = False
     thinking_mode: str | None = None
     reasoning_effort: str | None = None
     temperature: float | None = None
@@ -244,6 +253,7 @@ async def stream_composed_text_turn(
         raise AdmissionDenied(403, "Invalid server agent runtime")
     continuation = isinstance(request, ToolApprovalTurnRequest)
     attachment_ids = ()
+    image = None
     if continuation:
         if (
             type(request.approval_id) is not str or not request.approval_id
@@ -254,8 +264,29 @@ async def stream_composed_text_turn(
         raise AdmissionDenied(403, "Invalid direct text turn")
     else:
         attachment_ids = validate_text_attachment_ids(request.attachment_ids)
+        image = request.sealed_image
     if not isinstance(settings, TrustedTextTurnSettings):
         raise AdmissionDenied(403, "Invalid trusted turn settings")
+    if image is not None:
+        if (
+            not isinstance(image, GatewayImageInput) or persistence is None or attachment_ids
+            or settings.interaction_mode != "chat" or settings.allow_tool_preprocessing
+            or settings.offered_tools or settings.enable_web or settings.enable_rag or settings.enable_memory
+            or settings.profile_context is not None or settings.enable_model_fallback or settings.incognito
+            or settings.workspace is not None or settings.active_document_id is not None
+            or settings.active_email is not None or settings.preset_id is not None
+            or settings.search_context is not None
+        ):
+            raise AdmissionDenied(403, "Images require one direct, read-only vision route")
+        image.ensure_current_route(admission, session)
+    if settings.profile_context is not None:
+        if (
+            not isinstance(settings.profile_context, AdmittedProfileContext)
+            or continuation or settings.incognito or getattr(session, "incognito", False)
+            or settings.enable_model_fallback
+            or "manage_memory" in (settings.offered_tools or ())
+        ):
+            raise AdmissionDenied(403, "Unsupported private profile turn configuration")
     if (
         type(settings.interaction_mode) is not str
         or settings.interaction_mode not in {"chat", "agent"}
@@ -416,6 +447,14 @@ async def stream_composed_text_turn(
     native_tool_persistence = bool(
         persistence is not None and settings.persist_verified_native_tools
     )
+    if settings.telegram_decision is not None and (
+        not continuation or not native_tool_persistence
+        or settings.offered_tools != frozenset({"manage_notes"})
+        or settings.max_tool_calls != 1 or persistence.before_approval_consume is None
+        or settings.incognito or settings.compare_mode or settings.plan_mode
+        or settings.active_document_id is not None or settings.workspace is not None
+    ):
+        raise AdmissionDenied(403, "Telegram approvals require the fenced native Notes continuation")
     if settings.persist_verified_native_tools and (
         not native_tool_persistence
         or not settings.offered_tools
@@ -442,22 +481,29 @@ async def stream_composed_text_turn(
         raise AdmissionDenied(403, "Trusted approval store is required")
     pending = None
     decision = None
+    telegram_review = (
+        {"session": session, "telegram_decision": settings.telegram_decision}
+        if settings.telegram_decision is not None else {}
+    )
     document_bound = False
     filesystem_bound = False
     if continuation:
         pending, decision = inspect_admitted_tool_approval(
             admission, request.approval_id, request.decision,
-            plan_mode=False, internal_tool_request=False, store=store,
+            plan_mode=False, internal_tool_request=False, store=store, **telegram_review,
         )
+        origin_receipt = None
         if native_tool_persistence:
             # The origin was persisted on the previous (paused) turn. Never
             # write a second user message for the approval button. Reject
             # missing/stale receipts before consuming even a denial.
-            require_persisted_native_review_origin(session, pending)
+            origin_receipt = require_persisted_native_review_origin(session, pending)
         if decision == "deny":
+            if origin_receipt is not None and persistence.before_approval_consume is not None:
+                persistence.before_approval_consume(pending, origin_receipt, decision)
             resolution = consume_admitted_tool_approval(
                 admission, request.approval_id, decision,
-                plan_mode=False, internal_tool_request=False, store=store,
+                plan_mode=False, internal_tool_request=False, store=store, **telegram_review,
             )
             yield _approval_decision_frame(resolution, native_tool_events)
             yield 'data: ' + json.dumps({"type": "final_response", "content": "The action was denied."}) + '\n\n'
@@ -615,7 +661,7 @@ async def stream_composed_text_turn(
         # button label or the restored retrieval query.
         original_authority = authority_for_admitted_turn(
             admission, message, workspace=workspace, history=[], policy=policy,
-            internal_tool_request=False, exact_approval=ExactToolApproval(pending),
+            internal_tool_request=False, exact_approval=ExactToolApproval(pending), **telegram_review,
         )
         try:
             operation = ExactOperation.normalize(pending.tool_name, pending.content)
@@ -678,7 +724,11 @@ async def stream_composed_text_turn(
         allow_attachment_preprocessing=bool(attachment_ids),
         use_web=settings.enable_web,
         use_rag=settings.enable_rag,
-        no_memory=not settings.enable_memory,
+        no_memory=not (settings.enable_memory or (
+            settings.profile_context is not None and settings.recall_profile_memory
+        )),
+        profile_context=settings.profile_context,
+        profile_admission=admission,
         incognito=settings.incognito,
         search_context=settings.search_context,
         compare_mode=settings.compare_mode,
@@ -686,7 +736,7 @@ async def stream_composed_text_turn(
         allow_tool_preprocessing=settings.allow_tool_preprocessing,
         # Validate uploaded text *after* asynchronous preprocessing and
         # before any irreversible user write; ordinary plain text is unchanged.
-        persist_user_message=persistence is not None and not attachment_ids and not continuation,
+        persist_user_message=persistence is not None and not attachment_ids and image is None and not continuation,
         interaction_mode=settings.interaction_mode if persistence is not None else None,
         require_text_user_content=persistence is not None,
         on_user_message_persisted=(
@@ -747,6 +797,7 @@ async def stream_composed_text_turn(
             ports.append_user_message(
                 session, chat_handler, safe_user,
                 incognito=False, interaction_mode="chat", auto_escalated=False,
+                **({"profile_scoped": True} if settings.profile_context is not None else {}),
             )
             on_confirmed_user_append()
 
@@ -754,7 +805,27 @@ async def stream_composed_text_turn(
     # Restore only the sealed originating input for a non-persisted turn.
     # An already stored copy is not appended again. The control choice is
     # never user text and never enters authority construction.
-    if attachment_text is not None:
+    if image is not None:
+        if context.auto_opened_docs or context.uploaded_files:
+            raise AdmissionDenied(409, "Unexpected image context preparation")
+        # Do not send media, URLs or attachment identifiers through general
+        # preprocessing. Only the sealed upload is decoded for this turn.
+        image_parts = await asyncio.to_thread(
+            image.parts, message, upload_handler=upload_handler, ports=ports,
+        )
+        image.ensure_current_route(admission, session)
+        user_write_cursor = snapshot_session_receipts(session)
+        safe_user = replace(
+            context.preprocessed, enhanced_message=message, user_content=message,
+            text_for_context=message, attachment_meta=[image.history_reference()],
+        )
+        ports.append_user_message(
+            session, chat_handler, safe_user, incognito=False,
+            interaction_mode="chat", auto_escalated=False,
+        )
+        on_confirmed_user_append()
+        model_messages.append({"role": "user", "content": image_parts})
+    elif attachment_text is not None:
         # Content extracted from an upload is data, never the user's request.
         # The existing preface sees only the original request, not the file.
         model_messages.append(untrusted_context_message(
@@ -768,6 +839,11 @@ async def stream_composed_text_turn(
     )):
         model_messages.append({"role": "user", "content": context.preprocessed.user_content})
 
+    if settings.profile_context is not None:
+        # The non-persisting direct path appends the active request after
+        # assembling history; budget again with that real request present.
+        model_messages = ports.trim(model_messages, context.context_length)
+
     authority = authority_for_admitted_turn(
         admission, message,
         workspace=workspace,
@@ -777,6 +853,7 @@ async def stream_composed_text_turn(
         active_document=active_document is not None,
         internal_tool_request=False,
         exact_approval=ExactToolApproval(pending) if pending is not None else None,
+        **telegram_review,
     )
 
     if tools_enabled:
@@ -878,12 +955,14 @@ async def stream_composed_text_turn(
         # yielding the decision and handing off to the existing Agent Loop.
         resolution = consume_admitted_tool_approval(
             admission, request.approval_id, decision,
-            plan_mode=False, internal_tool_request=False, store=store,
+            plan_mode=False, internal_tool_request=False, store=store, **telegram_review,
         )
         if resolution.pending is not pending:
             raise AdmissionDenied(409, "Approval changed while preparing its continuation")
         yield _approval_decision_frame(resolution, native_tool_events)
 
+    if image is not None:
+        image.ensure_current_route(admission, session)
     async with aclosing(stream_admitted_agent_turn(
         admission, session, turns,
         context_owner=owner,

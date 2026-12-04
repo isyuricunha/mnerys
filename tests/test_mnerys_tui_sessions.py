@@ -8,6 +8,7 @@ Everything shown comes from the Gateway mock; nothing is fabricated.
 import json
 
 import httpx
+import pytest
 from textual.app import App
 from textual.widgets import Input, Static
 
@@ -22,7 +23,7 @@ def _ok(body, status=200):
 
 
 def _session_gateway() -> tuple[AsyncGatewayClient, dict]:
-    state: dict = {"created": [], "patched": [], "details": []}
+    state: dict = {"created": [], "patched": [], "details": [], "limits": []}
 
     def handler(request):
         path = request.url.path
@@ -38,16 +39,32 @@ def _session_gateway() -> tuple[AsyncGatewayClient, dict]:
             return _ok({"id": "s3", "session_id": "s3", "name": body["name"], "model": "vendor/new"}, 201)
         if path == "/api/v1/models":
             return _ok({"models": [
-                {"id": "m1", "host": "a"},
-                {"id": "vendor/big", "host": "b"},
-                {"id": "vendor/new", "host": "c"},
+                {"id": "m1", "host": "a", "endpoint_id": "route-a"},
+                {"id": "vendor/big", "host": "b", "endpoint_id": "route-b"},
+                {"id": "vendor/new", "host": "same-host", "endpoint_id": "route-c"},
+                {"id": "vendor/new", "host": "same-host", "endpoint_id": "route-d"},
+                {"id": "missing-endpoint"},
             ]})
         if path.startswith("/api/v1/sessions/s") and method == "PATCH":
             body = json.loads(request.content)
             state["patched"].append((path.rsplit("/", 1)[-1], body))
-            skill = path.rsplit("/", 1)[-1]
-            return _ok({"id": skill, "name": "n", "model": body.get("model", "m1")})
-        if path.startswith("/api/v1/sessions/s"):
+            session_id = path.rsplit("/", 1)[-1]
+            return _ok({"id": session_id, "name": "n", "model": body["model"],
+                        "endpoint_id": body["endpoint_id"], "revision": body["expected_revision"] + 1})
+        if path == "/api/v1/sessions/s1/settings" and method == "GET":
+            return _ok({"id": "s1", "model": "m1", "endpoint_id": "route-a", "revision": 4})
+        if path.startswith("/api/v1/sessions/s") and path.endswith("/limits") and method == "GET":
+            session_id = path.split("/")[-2]
+            state["limits"].append(session_id)
+            return _ok({
+                "session_id": session_id,
+                "model": {"s1": "m1", "s2": "vendor/big", "s3": "vendor/new"}.get(session_id),
+                "context_length": 32768 if session_id == "s2" else 8192,
+                "max_output_tokens": 4096,
+                "context_source": "provider",
+                "max_output_source": "provider",
+            })
+        if path.startswith("/api/v1/sessions/s") and method == "GET":
             session_id = path.rsplit("/", 1)[-1]
             state["details"].append(session_id)
             models = {
@@ -203,7 +220,9 @@ async def test_open_switches_to_the_selected_session():
         sessions_screen.list_view.index = 1
         await pilot.press("enter")
         await _settle(pilot, "model vendor/big")
+        await _settle(pilot, "context 32,768 (provider)")
         assert state["details"][-1] == "s2"
+        assert state["limits"][-1] == "s2"
         chat = next(
             s for s in pilot.app.screen_stack
             if isinstance(s, ChatScreen)
@@ -240,7 +259,58 @@ async def test_model_change_is_server_validated_and_updates_the_header():
         model_screen = next(
             s for s in app.screen_stack if type(s).__name__ == "ModelScreen"
         )
-        model_screen.list_view.index = 2
+        await _settle(pilot, "route-d")
+        assert "route-c" in await _settle(pilot, "route-d")
+        assert len(model_screen.list_view.children) == 4
+        model_screen.list_view.index = 3
         await pilot.press("enter")
         await _settle(pilot, "model vendor/new")
-        assert state["patched"][-1] == ("s1", {"model": "vendor/new"})
+        assert state["patched"][-1] == ("s1", {
+            "model": "vendor/new", "endpoint_id": "route-d", "expected_revision": 4,
+        })
+
+async def test_late_limits_for_same_model_on_old_route_are_discarded():
+    import asyncio
+    from types import SimpleNamespace
+
+    old_started, old_finish = asyncio.Event(), asyncio.Event()
+    calls = 0
+
+    async def fetch_limits(_session):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            old_started.set()
+            await old_finish.wait()
+            return {"session_id": "s1", "model": "same-model", "endpoint_id": "old-route",
+                    "revision": 1, "context_length": 100}
+        return {"session_id": "s1", "model": "same-model", "endpoint_id": "new-route",
+                "revision": 2, "context_length": 200}
+
+    screen = ChatScreen(SimpleNamespace(model_limits=fetch_limits), "s1")
+    screen._update_header = lambda: None
+    screen.session_model, screen.session_endpoint_id, screen.session_revision = "same-model", "old-route", 1
+    old = asyncio.create_task(screen._refresh_model_limits())
+    try:
+        await asyncio.wait_for(old_started.wait(), timeout=1)
+        screen.session_endpoint_id, screen.session_revision = "new-route", 2
+        await screen._refresh_model_limits()
+    finally:
+        old_finish.set()
+        await asyncio.wait_for(old, timeout=1)
+    assert screen.model_limits["context_length"] == 200
+
+
+@pytest.mark.parametrize("endpoint,revision", [("different-route", 9), ("same-route", 8)])
+async def test_limits_for_unreviewed_saved_route_not_displayed(endpoint, revision):
+    from types import SimpleNamespace
+
+    async def fetch_limits(_id):
+        return {"session_id": "s1", "model": "same-model", "endpoint_id": endpoint,
+                "revision": revision, "context_length": 200}
+
+    screen = ChatScreen(SimpleNamespace(model_limits=fetch_limits), "s1")
+    screen._update_header = lambda: None
+    screen.session_model, screen.session_endpoint_id, screen.session_revision = "same-model", "same-route", 9
+    await screen._refresh_model_limits()
+    assert screen.model_limits is None

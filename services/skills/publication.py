@@ -9,23 +9,10 @@ from .dependencies import AuditDependencies
 logger = logging.getLogger(__name__)
 
 def auto_publish_policy(owner) -> tuple[bool, float]:
-    """Return (auto_publish_enabled, minimum_confidence) for audit finalization."""
-    try:
-        from routes.prefs_routes import _load_for_user
-        prefs = _load_for_user(owner) or {}
-    except Exception:
-        prefs = {}
-    try:
-        from src.settings import get_setting
-        default_min = get_setting("skill_autosave_min_confidence", 0.85)
-    except Exception:
-        default_min = 0.85
-    enabled = bool(prefs.get("auto_approve_skills", True))
-    try:
-        min_conf = float(prefs.get("skill_min_confidence", default_min))
-    except (TypeError, ValueError):
-        min_conf = 0.85
-    return enabled, max(0.0, min(1.0, min_conf))
+    """Use the same approval setting as activation and model-authored edits."""
+    from services.memory.skills import _approval_policy
+
+    return _approval_policy(owner)
 
 
 def duplicate_blocker(skills_manager, name: str, owner) -> Optional[str]:
@@ -119,8 +106,9 @@ def finalize_batch(skills_manager, results: list[dict], owner, log, *, deps: Aud
     processed = {str(r.get("skill")) for r in results if r.get("skill")}
     protected = {
         str(r.get("skill")) for r in results
-        if r.get("skill") and r.get("result") == "approval_required"
+        if r.get("skill") and r.get("result") in {"approval_required", "stale"}
     }
+    protected.update(str(s["name"]) for s in current if s.get("name") and s.get("audit_stale"))
 
     def tokens(sk: dict) -> set[str]:
         text = " ".join([
@@ -328,8 +316,10 @@ def finalize_status(skills_manager, name: str, owner, verdict: str,
 def apply_markdown(skills_manager, name: str, md: str, owner) -> bool:
     """Parse + persist an edited SKILL.md. Returns True on success."""
     try:
-        from services.memory.skill_format import Skill, slugify
+        from services.memory.skill_format import Skill
         sk = Skill.from_markdown(md)
+        if not auto_publish_policy(owner)[0]:
+            sk.status = "draft"
         # Pin the identity: the audit's fixer is now allowed to edit frontmatter
         # (tags/category/when_to_use/description), but it must NEVER rename the
         # skill — a changed `name` would move the dir and orphan the usage/audit

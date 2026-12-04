@@ -72,3 +72,23 @@ export MNERYS_M21_PG_TEST_DSN="postgresql+psycopg2://mnerys_m21_test:${secret}@1
 python -m pytest -q \
   tests/test_mnerys_gateway_text_sqlite_integration.py \
   tests/test_mnerys_gateway_document_approvals.py
+
+# Restore Gateway SQL and then rehearse a stopped application across its
+# PostgreSQL database plus local data directory. Give each test an isolated
+# source/target database pair. Never restore into its source.
+for fixture in mnerys_m7_src mnerys_m7_dst mnerys_m7_app_src mnerys_m7_app_dst mnerys_m7_migration; do
+  printf "CREATE ROLE %s LOGIN PASSWORD '%s';\n" "$fixture" "$secret" | \
+    docker exec -i "$name" psql -U mnerys_test -d postgres -v ON_ERROR_STOP=1 -q >/dev/null
+  docker exec "$name" psql -U mnerys_test -d postgres -v ON_ERROR_STOP=1 -q \
+    -c "CREATE DATABASE ${fixture} OWNER ${fixture}" >/dev/null
+done
+export MNERYS_M7_PG_SOURCE_URL="postgresql+psycopg2://mnerys_m7_src:${secret}@127.0.0.1:${port}/mnerys_m7_src"
+export MNERYS_M7_PG_TARGET_URL="postgresql+psycopg2://mnerys_m7_dst:${secret}@127.0.0.1:${port}/mnerys_m7_dst"
+export MNERYS_M7_PG_APP_SOURCE_URL="postgresql+psycopg2://mnerys_m7_app_src:${secret}@127.0.0.1:${port}/mnerys_m7_app_src"
+export MNERYS_M7_PG_APP_TARGET_URL="postgresql+psycopg2://mnerys_m7_app_dst:${secret}@127.0.0.1:${port}/mnerys_m7_app_dst"
+export MNERYS_M7_PG_MIGRATION_URL="postgresql+psycopg2://mnerys_m7_migration:${secret}@127.0.0.1:${port}/mnerys_m7_migration"
+export MNERYS_M7_PG_CI_CONTAINER="$name"
+python -m pytest -q \
+  tests/test_mnerys_pg17_restore_drill.py \
+  tests/test_mnerys_pg17_native_recovery.py \
+  tests/test_mnerys_sqlite_pg17_transition.py

@@ -6,6 +6,7 @@ entry point. Nothing here touches the preview or any real server.
 """
 
 import email
+from email.message import Message
 import os
 import re
 import shutil
@@ -80,21 +81,24 @@ def test_remote_only_install_brings_no_server_stack(tmp_path, built_distribution
     """The CLI wheel must not drag the web/db/scheduler stack along."""
     wheel, _sdist = built_distributions
     bin_dir = _fresh_venv(tmp_path)
-    pip = bin_dir / ("pip" + (".exe" if os.name == "nt" else ""))
-    _run([str(pip), "install", str(wheel)], tmp_path)
-    site = bin_dir.parent / "lib"
-    site_packages = next(site.glob("python*/site-packages"))
+    exe = bin_dir / ("python.exe" if os.name == "nt" else "python")
+    uv = shutil.which("uv")
+    assert uv is not None  # The wheel build already requires uv.
+    _run([uv, "pip", "install", "--python", str(exe), str(wheel)], tmp_path)
+    site_packages = Path(_run(
+        [str(exe), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], tmp_path,
+    ).stdout.strip())
     installed = {p.name for p in site_packages.iterdir() if p.is_dir()}
     assert "mnerys_cli" in installed
     assert "httpx" in installed
     for weapon in ("fastapi", "uvicorn", "sqlalchemy", "pydantic"):
         assert weapon not in installed, f"server dependency leaked: {weapon}"
     # The installed module must not import the repository tree.
-    exe = "python" + (".exe" if os.name == "nt" else "")
     probe = _run(
-        [str(bin_dir / exe), "-c",
-         ("import mnerys_cli.cli as c; import sys; "
-          "assert not any('ella-repos' in p for p in sys.path), sys.path")],
+        [str(exe), "-c",
+         ("import mnerys_cli.client, mnerys_cli.async_client; "
+          "from pathlib import Path; import sys; "
+          "assert Path(mnerys_cli.client.__file__).is_relative_to(sys.prefix)")],
         tmp_path,
     )
     assert probe.returncode == 0, probe.stderr
@@ -115,17 +119,16 @@ def test_clean_uninstall_removes_the_console_script(tmp_path, built_distribution
 # ---------------------------------------------------------------------------
 
 
-def _wheel_core_metadata(wheel: Path) -> tuple[str, str]:
+def _wheel_core_metadata(wheel: Path) -> Message:
     with zipfile.ZipFile(wheel) as archive:
         metadata_name = next(
             name for name in archive.namelist()
             if name.endswith(".dist-info/METADATA")
         )
-        message = email.message_from_bytes(archive.read(metadata_name))
-    return message["Name"], message["Version"]
+        return email.message_from_bytes(archive.read(metadata_name))
 
 
-def _sdist_pkginfo_version(sdist: Path) -> str:
+def _sdist_pkginfo(sdist: Path) -> Message:
     with tarfile.open(sdist) as archive:
         member = next(
             entry for entry in archive.getmembers()
@@ -135,15 +138,16 @@ def _sdist_pkginfo_version(sdist: Path) -> str:
         )
         reader = archive.extractfile(member)
         assert reader is not None
-        message = email.message_from_bytes(reader.read())
-    return message["Version"]
+        return email.message_from_bytes(reader.read())
 
 
 def test_wheel_and_sdist_metadata_agree(built_distributions):
     wheel, sdist = built_distributions
-    name, wheel_version = _wheel_core_metadata(wheel)
-    assert name == "mnerys-cli"
-    assert wheel_version == _sdist_pkginfo_version(sdist)
+    wheel_metadata = _wheel_core_metadata(wheel)
+    sdist_metadata = _sdist_pkginfo(sdist)
+    assert wheel_metadata["Name"] == sdist_metadata["Name"] == "mnerys-cli"
+    assert wheel_metadata["Version"] == sdist_metadata["Version"]
+    assert wheel_metadata["Requires-Python"] == sdist_metadata["Requires-Python"] == ">=3.11"
 
 
 def test_repository_tree_builds_are_identifiable_development_builds(
@@ -156,7 +160,7 @@ def test_repository_tree_builds_are_identifiable_development_builds(
     tags must stay green).
     """
     _wheel, sdist = built_distributions
-    version = _sdist_pkginfo_version(sdist)
+    version = _sdist_pkginfo(sdist)["Version"]
     exact_tag = _git_exact_tag()
     if exact_tag is not None:
         # At a release tag the build carries the exact version (without the
@@ -203,9 +207,11 @@ def test_sdist_rebuilds_the_same_version_without_git(built_distributions, tmp_pa
     out = tmp_path / "rebuilt"
     _run([uv, "build", "--wheel", "--out-dir", str(out)], project)
     (rebuilt_wheel,) = out.glob("*.whl")
-    name, rebuilt_version = _wheel_core_metadata(rebuilt_wheel)
-    assert name == "mnerys-cli"
-    assert rebuilt_version == _sdist_pkginfo_version(sdist)
+    rebuilt = _wheel_core_metadata(rebuilt_wheel)
+    source = _sdist_pkginfo(sdist)
+    assert rebuilt["Name"] == source["Name"] == "mnerys-cli"
+    assert rebuilt["Version"] == source["Version"]
+    assert rebuilt["Requires-Python"] == source["Requires-Python"] == ">=3.11"
 
 
 def test_reinstall_preserves_profiles_and_tokens(built_distributions, tmp_path):
@@ -234,7 +240,7 @@ def test_reinstall_preserves_profiles_and_tokens(built_distributions, tmp_path):
                 os.environ.pop(key, None)
             else:
                 os.environ[key] = value
-    token_path = creds / "default.token"
+    token_path = next((creds / "v2").glob("*.token"))
     assert token_path.read_text(encoding="utf-8") == "tok-upgrade-check"
 
     _run(
@@ -295,8 +301,10 @@ def test_tui_boots_from_the_installed_wheel(built_distributions, tmp_path):
     """The installed wheel's TUI runs headless, independent of the repo."""
     wheel, _sdist = built_distributions
     bin_dir = _fresh_venv(tmp_path)
-    pip = bin_dir / ("pip" + (".exe" if os.name == "nt" else ""))
-    _run([str(pip), "install", str(wheel), "textual>=8.2.8,<9"], tmp_path)
+    exe = bin_dir / ("python.exe" if os.name == "nt" else "python")
+    uv = shutil.which("uv")
+    assert uv is not None  # The wheel build already requires uv.
+    _run([uv, "pip", "install", "--python", str(exe), f"mnerys-cli[tui] @ {wheel.as_uri()}"], tmp_path)
     probe = tmp_path / "tui_probe.py"
     probe.write_text(
         """\
@@ -345,9 +353,8 @@ asyncio.run(main())
 """,
         encoding="utf-8",
     )
-    exe = "python" + (".exe" if os.name == "nt" else "")
     result = _run(
-        [str(bin_dir / exe), str(probe)], tmp_path,
+        [str(exe), str(probe)], tmp_path,
         env={"MNERYS_ENDPOINT": "", "MNERYS_TOKEN": ""},
     )
     assert result.returncode == 0, f"stderr: {result.stderr[-2000:]!r}"

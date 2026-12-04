@@ -1,0 +1,117 @@
+"""A terminal link requires the Gateway to confirm the requested workflow."""
+
+import json
+
+import httpx
+import pytest
+
+from mnerys_cli import commands
+from mnerys_cli.cli import main
+from mnerys_cli.client import GatewayClient
+
+
+@pytest.mark.parametrize(
+    "payload, link_allowed",
+    [
+        ({"runs": [], "has_more": False, "workflow_id": "garden"}, True),
+        ({"runs": [], "has_more": False}, False),
+        ({"runs": [], "has_more": False, "workflow_id": "kitchen"}, False),
+    ],
+    ids=("exact-workflow", "older-gateway", "different-workflow"),
+)
+def test_workflow_link_requires_current_exact_read_receipt(monkeypatch, tmp_path, capsys, payload, link_allowed):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid/mnerys")
+    monkeypatch.setenv("MNERYS_TOKEN", "fixture-workflow-token")
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200, json=payload)
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token, **kwargs: GatewayClient(
+        endpoint, token, transport=httpx.MockTransport(respond), **kwargs,
+    ))
+    result = main(["workflows", "link", "garden", "--json"])
+    assert (result == 0) is link_allowed
+    output = capsys.readouterr()
+    if link_allowed:
+        assert json.loads(output.out) == {"url": "https://fixture.invalid/mnerys/workflows/garden/runs"}
+        assert output.err == ""
+    else:
+        assert output.out == ""
+    assert "fixture-workflow-token" not in output.out + output.err
+    assert len(requests) == 1 and requests[0].method == "GET"
+    assert requests[0].url.path == "/mnerys/api/v1/workflows/garden/runs"
+    assert dict(requests[0].url.params) == {"limit": "1"}
+    if "workflow_id" not in payload:
+        assert main(["workflows", "runs", "garden", "--json"]) == 0
+        assert json.loads(capsys.readouterr().out) == payload
+
+
+@pytest.mark.parametrize("fields", [
+    {"schedule_state": {"status": "active", "next_run": None}},
+    {"workflow_id": "kitchen", "schedule_state": {"status": "paused", "next_run": None}},
+    {"workflow_id": "garden", "schedule_state": {"status": "paused", "next_run": "2090-12-03T21:06:00Z"}},
+    {"workflow_id": "garden", "schedule_state": {"status": "active", "next_run": "2090-13-03T21:06:00Z"}},
+    {"workflow_id": "garden", "schedule_state": {"status": "active"}},
+])
+def test_workflow_cli_refuses_unconfirmed_schedule_state(monkeypatch, tmp_path, capsys, fields):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("MNERYS_TOKEN", "fixture-workflow-token")
+
+    def respond(_request):
+        return httpx.Response(200, json={"runs": [], "has_more": False} | fields)
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token, **kwargs: GatewayClient(
+        endpoint, token, transport=httpx.MockTransport(respond), **kwargs,
+    ))
+    assert main(["workflows", "runs", "garden", "--json"]) != 0
+    actual = capsys.readouterr()
+    assert actual.out == ""
+    assert "invalid workflow view" in actual.err
+
+
+@pytest.mark.parametrize("payload,valid", [
+    ({"workflows": [], "has_more": False}, False),
+    ({"workflows": [], "has_more": False, "status_filter": "active"}, False),
+    ({"workflows": [{"id": "garden", "status": "active"}], "has_more": False, "status_filter": "paused"}, False),
+    ({"workflows": [], "has_more": False, "status_filter": "paused"}, True),
+])
+def test_workflow_status_filter_requires_server_confirmation(payload, valid):
+    def respond(request):
+        assert request.method == "GET"
+        assert dict(request.url.params) == {"limit": "1", "status": "paused"}
+        return httpx.Response(200, json=payload)
+
+    from mnerys_cli.errors import MnerysCliError
+
+    with GatewayClient("https://fixture.invalid", "fixture", transport=httpx.MockTransport(respond)) as gateway:
+        if valid:
+            assert gateway.workflow_view("list", status_filter="paused", limit=1) == payload
+        else:
+            with pytest.raises(MnerysCliError, match="invalid workflow view"):
+                gateway.workflow_view("list", status_filter="paused", limit=1)
+
+
+@pytest.mark.parametrize("state, pending, valid", (
+    ("queued", True, True), ("running", True, True), ("aborted", True, False),
+    ("queued", False, False), ("queued", "true", False), ("queued", 1, False),
+))
+def test_workflow_history_cli_requires_a_valid_pending_receipt(state, pending, valid):
+    from mnerys_cli.errors import MnerysCliError
+
+    def respond(_request):
+        return httpx.Response(200, json={
+            "runs": [{"id": "run-1", "status": state, "stop_requested": pending}],
+            "has_more": False, "workflow_id": "garden",
+        })
+
+    with GatewayClient("https://fixture.invalid", "fixture", transport=httpx.MockTransport(respond)) as gateway:
+        if valid:
+            result = gateway.workflow_view("runs", workflow_id="garden", limit=1)
+            assert result["runs"][0]["stop_requested"] is True
+        else:
+            with pytest.raises(MnerysCliError, match="invalid workflow view"):
+                gateway.workflow_view("runs", workflow_id="garden", limit=1)

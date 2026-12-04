@@ -27,7 +27,7 @@ class WebComposePorts(FakePorts):
 
     def append_user_message(
         self, session, _handler, preprocessed, *,
-        incognito, interaction_mode, auto_escalated,
+        incognito, interaction_mode, auto_escalated, profile_scoped=False,
     ):
         assert incognito is False
         self.operations.append(("save_user", interaction_mode))
@@ -262,3 +262,18 @@ async def test_plain_composition_still_requires_nonempty_message(web_build):
     composition, _a, _s, _p = build(message="   ")
     with pytest.raises(AdmissionDenied, match="Invalid composed Web turn inputs"):
         await GatewayTurns(TurnService()).compose_web_turn(composition)
+
+
+@pytest.mark.asyncio
+async def test_private_profile_does_not_offer_the_account_memory_tool(web_build, tmp_path, monkeypatch):
+    from src.agent_profiles import AgentProfileStore
+    from src.gateway_agent_profile_context import load_admitted_profile_context
+
+    build, admission, session, _ports = web_build
+    monkeypatch.setattr("src.constants.DATA_DIR", str(tmp_path))
+    AgentProfileStore(tmp_path).put("alice", "empty", "Empty", {})
+    profile = load_admitted_profile_context(admission, session, session.id, profile_id="empty")
+    composition, *_ = build(profile_context=profile, message="List my saved memories")
+    prepared = await GatewayTurns(TurnService()).compose_web_turn(composition)
+    assert prepared.tool_policy.blocks("manage_memory")
+    assert "manage_memory" in prepared.disabled_tools

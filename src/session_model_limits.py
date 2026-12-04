@@ -122,7 +122,13 @@ def _fetch_provider_limits(base: str, api_key: str, model: str) -> dict:
             headers["x-api-key"] = api_key
     import httpx
     try:
-        with httpx.Client(timeout=3.0, follow_redirects=False) as client:
+        probe = httpx.Client(timeout=3.0, follow_redirects=False)
+    except ImportError:
+        # A configured transport such as SOCKS can need an optional package.
+        # Do not bypass the proxy or turn an optional metadata read into a 500.
+        return {}
+    try:
+        with probe as client:
             with client.stream("GET", url, headers=headers) as response:
                 if response.status_code != 200:
                     return {}

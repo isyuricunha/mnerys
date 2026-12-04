@@ -4,13 +4,13 @@
 // ============================================
 import Storage from './js/storage.js';
 import uiModule from './js/ui.js?v=20260916largetoolscroll1';
-import workspaceModule from './js/workspace.js';
+import workspaceModule from './js/workspace.js?v=20261203workspacereview1';
 import fileHandlerModule from './js/fileHandler.js?v=20260909mobileattachmentedit1';
 import modelsModule from './js/models.js';
 import ragModule from './js/rag.js';
 import presetsModule from './js/presets.js?v=20260908personaname1';
 import searchModule from './js/search.js';
-import chatModule from './js/chat.js?v=20260917toolttft1';
+import chatModule from './js/chat.js?v=20261203workspacereview1';
 import compareModule from './js/compare/index.js?v=20260909mobilepaneaddscroll1';
 import documentModule from './js/document.js?v=20260916docctx2';
 import searchChatModule from './js/search-chat.js';
@@ -34,11 +34,11 @@ import voiceRecorderModule from './js/voiceRecorder.js';
 import censorModule from './js/censor.js';
 import galleryModule from './js/gallery.js?v=20260910promptcopy1';
 import { UI_VIS_DEFAULT_OFF, resolveVisibility } from './js/ui_visibility.js?v=20260829chatstyle12';
-import tasksModule from './js/tasks.js?v=20260914taskmodel1';
+import tasksModule from './js/tasks.js?v=20261203workerstop1';
 import calendarModule from './js/calendar.js?v=20260914emailsource11';
 import notesModule from './js/notes.js?v=20260911notesselectioncancel1';
 import adminModule from './js/admin.js?v=20260929csssplit';
-import settingsModule from './js/settings.js?v=20260912writingstyle3';
+import settingsModule from './js/settings.js?v=20261203provideractivity1';
 // Eagerly bind unified minimize/restore behavior across all tool modals.
 import './js/modalManager.js';
 import './js/chipScroll.js?v=20260903calendarchips1';
@@ -2162,7 +2162,7 @@ function initializeEventListeners() {
     // restore it to its wrapper on close.
     const ownerWrap = menu.parentElement;
     const pickerWrap = el('model-picker-wrap');
-    let _vvReposition = null;
+    let _vvReposition = null, closeTimer = 0;
     // Pin the menu's bottom 8px above the chevron (viewport-relative, since it's
     // portaled to <body>). Only cap height + show a scrollbar when the list is
     // genuinely taller than the room above the button.
@@ -2196,7 +2196,9 @@ function initializeEventListeners() {
         closeOverflowMenu();
         return;
       }
-      // Re-opening while a fold-in is mid-animation: cancel it cleanly.
+      // Re-opening while a fold-in is mid-animation: cancel its teardown.
+      clearTimeout(closeTimer);
+      closeTimer = 0;
       menu.classList.remove('closing');
       menu.classList.remove('hidden');
       plusBtn.classList.add('expanded');
@@ -2227,7 +2229,8 @@ function initializeEventListeners() {
       plusBtn.classList.remove('expanded');
       if (pickerWrap) pickerWrap.style.visibility = '';
       // Keep closing nearly immediate so the tools button feels direct.
-      setTimeout(() => {
+      closeTimer = setTimeout(() => {
+        closeTimer = 0;
         menu.classList.add('hidden');
         menu.classList.remove('closing');
         if (ownerWrap) ownerWrap.appendChild(menu);  // restore from <body> portal

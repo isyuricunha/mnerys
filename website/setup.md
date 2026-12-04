@@ -2,60 +2,43 @@
 layout: default
 ---
 
-# Odysseus Setup Guide
+# Install Mnerys
 
-This page keeps the detailed install, deployment, troubleshooting, and configuration notes out of the front README.
+Start with the [Mnerys installation guide](https://github.com/isyuricunha/mnerys/blob/main/docs/deployment/INSTALLATION_PROFILES.md)
+to choose the lightweight CLI/TUI, the native server, or Docker Compose.
+The detailed platform and troubleshooting notes below the Docker
+quickstart were inherited from Odysseus and are reference material, not
+a current Mnerys compatibility matrix.
 
 ## Quick Start
 
-> **Branch note:** `dev` is the default branch and contains the latest development changes, but it may be unstable. For the more stable curated branch, use [`main`](https://github.com/odysseus-dev/odysseus/tree/main).
+### Docker Compose
 
-Defaults work out of the box: clone, run, then configure models/search/email
-inside **Settings**. Only edit `.env` for deployment-level overrides like
-`APP_BIND`, `APP_PORT`, `AUTH_ENABLED`, `DATABASE_URL`, or a pre-seeded admin password.
+Clone [Mnerys](https://github.com/isyuricunha/mnerys) and follow the
+installation guide to configure a private `.env` with an administrator
+name and password. Leave authentication enabled and don't forward the
+loopback port to the public internet.
 
-On first setup, Odysseus creates an admin account (`admin` unless
-`ODYSSEUS_ADMIN_USER` is set) and prints a temporary password in the terminal.
-For Docker installs, the same line is in `docker compose logs odysseus`.
-Use that for the first login, then change it in **Settings**.
-
-Contributing? See [CONTRIBUTING.md](https://github.com/odysseus-dev/odysseus/blob/dev/CONTRIBUTING.md) for setup, testing, and pull request guidelines.
-
-### Docker (recommended)
-```bash
-git clone https://github.com/odysseus-dev/odysseus.git
-cd odysseus
-cp .env.example .env       # optional, but recommended for explicit defaults
-docker compose up -d --build
-```
-To include optional extras in the image (PDF viewer, Office extraction; includes AGPL PyMuPDF), build with `docker compose build --build-arg INSTALL_OPTIONAL=true` before `up`.
-
-**Official Docker images.** The compose files reference the official multi-arch image `ghcr.io/odysseus-dev/odysseus`, which CI (the `ci / docker publish` workflow) publishes on every push to `main` and `dev`. When the image is reachable, Compose pulls it instead of building — so the same files work on hosts without a build toolchain (Portainer stacks, Coolify, etc.). `--build` forces a local build regardless.
-
-Tag scheme:
-
-| Tag | Meaning |
-| --- | --- |
-| `:latest`, `:X.Y.Z` | Latest curated build from `main`. **Mutable** — re-pushed on every push to `main`, even without a version bump. |
-| `:X.Y.Z-<sha>` | Immutable build pin (e.g. `1.0.2-7c8070f`). One tag, one build, forever. **Use this in production.** |
-| `:dev`, `:X.Y.Z-dev.<sha>` | Rolling `dev` branch builds; the `<sha>` form is also immutable. |
-
-For production, pin the immutable tag by overriding the image in `.env` (or the stack's environment variables):
+To build and run the checked-out source:
 
 ```bash
-ODYSSEUS_IMAGE=ghcr.io/odysseus-dev/odysseus:1.0.2-7c8070f
+ODYSSEUS_IMAGE=mnerys:local docker compose up -d --build
 ```
 
-Browse current tags at <https://github.com/odysseus-dev/odysseus/pkgs/container/odysseus>. (Until this package is made public and linked to the repo by an org owner, pulls fall back to the local build automatically — that fallback is intentional.)
+The default is a rolling Mnerys release image:
+`ghcr.io/isyuricunha/mnerys:v0`. For a repeatable install, choose the
+digest for the intended version from the
+[Mnerys GHCR package](https://github.com/isyuricunha/mnerys/pkgs/container/mnerys),
+set `ODYSSEUS_IMAGE` to it, and use `docker compose up -d --no-build`.
+The tag's AMD64/ARM64 manifests are not a guarantee that every host or
+GPU configuration works.
 
-Open `http://localhost:7000` when the containers are healthy. Docker Compose
-binds the web UI to `127.0.0.1` by default. If the port is taken, set
-`APP_PORT=7001` in `.env` and recreate the container. Set `APP_BIND=0.0.0.0`
-only when you intentionally want LAN/reverse-proxy access.
+Open <http://127.0.0.1:7011> and sign in. If the host port is taken,
+change `APP_PORT` in your private `.env`. Keep `APP_BIND` on loopback.
+Set `APP_BIND=0.0.0.0` only when you intentionally want LAN/reverse-proxy
+access and have planned authentication and network access.
 
-> **On Apple Silicon (M-series) Macs:** Docker can't reach the Metal GPU, so
-> Cookbook serves local models on CPU only. For GPU-accelerated model serving,
-> run natively instead — see [Apple Silicon](#apple-silicon) below.
+## Inherited Odysseus reference
 
 ### Native Linux / macOS
 ```bash

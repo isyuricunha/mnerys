@@ -10,9 +10,11 @@ incrementally as the server yields it.
 import json
 from collections.abc import AsyncIterator
 from typing import Any, Self
+from urllib.parse import quote
 
 import httpx
 
+from mnerys_cli.client import GatewayClient
 from mnerys_cli.errors import AuthError, MnerysCliError
 
 
@@ -137,9 +139,25 @@ class AsyncGatewayClient:
         )
         return response.json()
 
-    async def sessions(self) -> list[dict]:
-        response = await self._request("GET", "/api/v1/sessions")
-        return (response.json() or {}).get("sessions", [])
+    async def search_sessions(self, query: str, *, limit: int, archived: bool = False) -> dict:
+        response = await self._request(
+            "POST", "/api/v1/sessions/search", json_body=GatewayClient._search_body(query, limit, archived),
+        )
+        return GatewayClient._require_search_page(response, limit, archived)
+
+    async def sessions(self, *, archived: bool = False) -> list[dict]:
+        params = {"archived": "true"} if archived else None
+        response = await self._request("GET", "/api/v1/sessions", params=params)
+        return GatewayClient._require_session_list(response)
+
+    async def set_session_archived(
+        self, session_id: str, *, archived: bool, expected_revision: int | None,
+    ) -> dict:
+        path = "/api/v1/sessions/" + quote(session_id, safe="") + "/archive"
+        response = await self._request("POST", path, json_body={
+            "archived": archived, "expected_revision": expected_revision,
+        })
+        return GatewayClient._require_archive_receipt(response, session_id, archived, expected_revision)
 
     async def create_session(
         self, *, name: str = "", endpoint_id: str | None = None,
@@ -162,9 +180,14 @@ class AsyncGatewayClient:
         )
         return response.json()
 
+    async def session_settings(self, session_id: str) -> dict:
+        path = "/api/v1/sessions/" + quote(session_id, safe="") + "/settings"
+        return GatewayClient._require_session_settings(await self._request("GET", path), session_id)
+
     async def update_session(
         self, session_id: str, *, name: str | None = None,
         model: str | None = None, endpoint_id: str | None = None,
+        expected_revision: int | None = None,
     ) -> dict:
         body: dict[str, Any] = {}
         if name is not None:
@@ -173,10 +196,11 @@ class AsyncGatewayClient:
             body["model"] = model
         if endpoint_id is not None:
             body["endpoint_id"] = endpoint_id
-        response = await self._request(
-            "PATCH", f"/api/v1/sessions/{session_id}", json_body=body,
-        )
-        return response.json()
+        if expected_revision is not None:
+            body["expected_revision"] = expected_revision
+        path = "/api/v1/sessions/" + quote(session_id, safe="")
+        response = await self._request("PATCH", path, json_body=body)
+        return GatewayClient._require_session_settings(response, session_id)
 
     async def session_approvals(self, session_id: str) -> list[dict]:
         response = await self._request(
@@ -205,30 +229,28 @@ class AsyncGatewayClient:
 
     async def model_limits(self, session_id: str) -> dict:
         """Provider/model limits for one admitted Gateway session."""
-        response = await self._request(
-            "GET", f"/api/v1/sessions/{session_id}/limits",
-        )
-        return response.json()
+        response = await self._request("GET", GatewayClient._model_limits_path(session_id))
+        return GatewayClient._require_model_limits(response, session_id)
 
     async def reasoning(self) -> dict:
-        return (await self._request("GET", "/api/v1/reasoning")).json()
+        response = await self._request("GET", "/api/v1/reasoning")
+        return GatewayClient._require_reasoning_preference(response)
 
     async def set_reasoning(self, effort: str) -> dict:
-        return (await self._request(
-            "PUT", "/api/v1/reasoning", json_body={"effort": effort},
-        )).json()
+        response = await self._request("PUT", "/api/v1/reasoning", json_body={"effort": effort})
+        return GatewayClient._require_reasoning_preference(response, requested=effort)
 
     async def models(self) -> list[dict]:
         response = await self._request("GET", "/api/v1/models")
-        return (response.json() or {}).get("models", [])
+        return GatewayClient._require_model_catalog(response)
 
     async def agents(self) -> list[dict]:
         response = await self._request("GET", "/api/v1/agents")
-        return (response.json() or {}).get("agents", [])
+        return GatewayClient._require_advertised_inventory(response, "agents")
 
     async def tools(self) -> list[str]:
         response = await self._request("GET", "/api/v1/tools")
-        return (response.json() or {}).get("tools", [])
+        return GatewayClient._require_advertised_inventory(response, "tools")
 
     # ------------------------------------------------------------------
 

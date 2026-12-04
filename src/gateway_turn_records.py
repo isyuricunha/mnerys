@@ -25,8 +25,18 @@ class TurnRecordError(RuntimeError):
     """Orchestration error: ownership, state or sequencing violation."""
 
 
+class TurnAlreadyAdmitted(TurnRecordError):
+    """This authoritative turn ID already reserved execution."""
+
+
+def _as_utc_naive(value: datetime) -> datetime:
+    # These ledger columns are TIMESTAMP WITHOUT TIME ZONE. Use an explicit
+    # UTC instant rather than letting PostgreSQL apply its session timezone.
+    return value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value
+
+
 def _utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return _as_utc_naive(datetime.now(timezone.utc))
 
 
 def _safe_payload(payload: dict) -> str:
@@ -67,11 +77,14 @@ class SqlTurnRecords:
         policy_version: str | None = None,
         cancellation_token: str | None = None,
         reject_existing: bool = False,
+        project_new: Callable[[Any], None] | None = None,
     ) -> str:
         """Create one turn record, or return the matching existing one.
 
         An idempotency-key retry with the same turn ID reuses the stored
-        record; the same key with a different turn ID is a conflict.
+        record; the same key with a different turn ID is a conflict. An
+        internal transport can project routing metadata into the same SQL
+        transaction. Its projection must not perform external work.
         """
         self._require_id(owner, session_id, turn_id)
         if idempotency_key is not None:
@@ -80,7 +93,7 @@ class SqlTurnRecords:
             existing = db.get(self.turn_model, turn_id)
             if existing is not None:
                 if reject_existing:
-                    raise TurnRecordError("Turn request was already admitted")
+                    raise TurnAlreadyAdmitted("Turn request was already admitted")
                 if existing.owner != owner or existing.session_id != session_id:
                     raise TurnRecordError("Turn record belongs to another owner/session")
                 if idempotency_key is not None and existing.idempotency_key != idempotency_key:
@@ -104,11 +117,14 @@ class SqlTurnRecords:
             db.add(row)
             from sqlalchemy.exc import IntegrityError
             try:
+                if project_new is not None:
+                    db.flush()
+                    project_new(db)
                 db.commit()
             except IntegrityError as exc:
                 db.rollback()
                 if reject_existing and db.get(self.turn_model, turn_id) is not None:
-                    raise TurnRecordError("Turn request was already admitted") from exc
+                    raise TurnAlreadyAdmitted("Turn request was already admitted") from exc
                 raise
             return turn_id
 
@@ -243,6 +259,7 @@ class SqlTurnRecords:
 
         if not isinstance(before, datetime) or type(batch) is not int or not 1 <= batch <= 1000:
             raise TurnRecordError("Invalid restart reconciliation bound")
+        before = _as_utc_naive(before)
         count = 0
         with self.session_factory() as db:
             stale = db.query(self.turn_model).filter(
@@ -333,7 +350,7 @@ class SqlTurnRecords:
                 tool_name=tool_name, operation_digest=operation_digest,
                 resource_identity=resource_identity,
                 effective_authority=effective_authority,
-                status="pending", expires_at=expires_at,
+                status="pending", expires_at=_as_utc_naive(expires_at) if expires_at is not None else None,
             ))
             db.commit()
 
@@ -448,6 +465,158 @@ class SqlTurnRecords:
                 return None
             return self._turn_dict(row)
 
+    def read_owned_turn_session_reference(self, *, turn_id: str, owner: str) -> tuple[str, str] | None:
+        """Return only the session reference needed for a fenced list read."""
+        turn = self.turn_model
+        with self.session_factory() as db:
+            row = db.query(turn.session_id, turn.incarnation_id).filter(
+                turn.id == turn_id, turn.owner == owner,
+            ).first()
+        return (row.session_id, row.incarnation_id) if row else None
+
+    def list_current_session_turns(
+        self, *, session_id: str, owner: str, limit: int, incarnation_id: str | None = None,
+    ) -> list[dict] | None:
+        """List recent IDs for the exact current conversation lifetime only."""
+        from sqlalchemy import and_
+        from core.database import Session
+        from src.gateway_session_store import is_hidden_session_name
+
+        if type(limit) is not int or not 1 <= limit <= 100:
+            raise TurnRecordError("Invalid saved turn list limit")
+        turn = self.turn_model
+        with self.session_factory() as db:
+            query = db.query(
+                Session.name, turn.id, turn.status, turn.created_at,
+            ).select_from(Session).outerjoin(turn, and_(
+                turn.session_id == Session.id, turn.owner == Session.owner,
+                turn.incarnation_id == Session.incarnation_id,
+            )).filter(Session.id == session_id, Session.owner == owner)
+            if incarnation_id is not None:
+                query = query.filter(Session.incarnation_id == incarnation_id)
+            rows = query.order_by(turn.created_at.desc(), turn.id.desc()).limit(limit).all()
+        if not rows or is_hidden_session_name(rows[0].name) or (rows[0].name or "").startswith("[CMP] "):
+            return None
+        return [{
+            "turn_id": row.id, "status": row.status,
+            "created_at": _as_utc_naive(row.created_at).isoformat() + "Z" if row.created_at else None,
+        } for row in rows if row.id is not None]
+
+    def read_current_session_turn_view(
+        self, *, turn_id: str, owner: str, after_text: int | None = None,
+    ) -> dict | None:
+        """Project only visible text from the exact, still-owned session."""
+        from sqlalchemy import and_, case
+        from core.database import Session
+
+        turn, event = self.turn_model, self.event_model
+        if after_text is not None and (type(after_text) is not int or not 0 <= after_text <= 10_000_000):
+            raise TurnRecordError("Invalid text cursor")
+
+        def decode_payload(raw):
+            try:
+                parsed = json.loads(raw) if raw else None
+            except (TypeError, ValueError, RecursionError):
+                return {}
+            return parsed if isinstance(parsed, dict) else {}
+
+        def visible_text(raw):
+            text = decode_payload(raw).get("text")
+            return text if isinstance(text, str) else None
+
+        with self.session_factory() as db:
+            web_reference = turn.policy_version == "web-recovery-v1"
+            final = (
+                db.query(event.payload).filter(
+                    event.turn_id == turn.id,
+                    event.kind == case((web_reference, "turn.completed"), else_="message.final"),
+                )
+                .order_by(event.sequence.desc()).limit(1).correlate(turn).scalar_subquery()
+            )
+            query = db.query(
+                turn.status, turn.session_id, turn.incarnation_id,
+                web_reference.label("web_reference"),
+                case((turn.status == "completed", final), else_=None).label("payload"),
+            ).select_from(turn).join(Session, and_(
+                Session.id == turn.session_id, Session.owner == turn.owner,
+                Session.incarnation_id == turn.incarnation_id,
+            )).filter(turn.id == turn_id, turn.owner == owner)
+            if after_text is None:
+                rows = query.limit(1).all()
+            else:
+                rows = query.add_columns(event.sequence, event.payload.label("delta")).outerjoin(
+                    event, and_(turn.status == "running", event.turn_id == turn.id,
+                                event.kind == "message.delta", event.sequence > after_text),
+                ).order_by(event.sequence.asc()).limit(64).all()
+            if not rows:
+                return None
+            row = rows[0]
+            if row.web_reference:
+                text = self._read_web_assistant_receipt(
+                    db, owner=owner, session_id=row.session_id, incarnation_id=row.incarnation_id,
+                    receipt=decode_payload(row.payload).get("assistant_receipt"),
+                )
+            else:
+                text = visible_text(row.payload)
+        result = {"status": row.status, "text": text if text and text.strip() else None}
+        if after_text is not None:
+            preview, cursor, remaining = [], after_text, 16384
+            for item in rows:
+                if item.sequence is None:
+                    break
+                delta = visible_text(item.delta)
+                if delta and len(delta) > remaining and preview:
+                    break  # Leave this event for the next bounded page.
+                cursor = item.sequence
+                if delta:
+                    preview.append(delta if len(delta) <= remaining else delta[:remaining - 1] + "…")
+                    remaining -= len(preview[-1])
+            result.update(preview="".join(preview), next_after_text=cursor)
+        return result
+
+    @staticmethod
+    def _read_web_assistant_receipt(db, *, owner, session_id, incarnation_id, receipt) -> str | None:
+        """Resolve only the currently visible, exact original conversation row."""
+        from sqlalchemy import and_, func
+        from core.database import ChatMessage, Session
+        from src.gateway_session_export import visible_transcript_text
+        from src.gateway_session_store import SessionStoreError, is_hidden_session_name
+        from src.saved_history_visibility import displayable_history_metadata
+
+        if type(receipt) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", receipt):
+            return None
+        row = db.query(Session.name, ChatMessage.content, ChatMessage.meta_data).select_from(Session).join(
+            ChatMessage, and_(ChatMessage.session_id == Session.id,
+                              ChatMessage.id == receipt, ChatMessage.role == "assistant"),
+        ).filter(
+            Session.id == session_id, Session.owner == owner, Session.incarnation_id == incarnation_id,
+            func.length(ChatMessage.content) <= _MAX_PAYLOAD_CHARS,
+        ).first()
+        if row is None or is_hidden_session_name(row.name) or (row.name or "").startswith("[CMP] "):
+            return None
+        metadata = displayable_history_metadata(row.meta_data)
+        if metadata is None or any(metadata.get(flag) for flag in ("stopped", "failure", "failed")):
+            return None
+        try:
+            return visible_transcript_text(row.content)
+        except SessionStoreError:
+            return None
+
+    def read_completed_text(self, *, turn_id: str, owner: str) -> str | None:
+        """Return only the latest committed assistant text, never trace/events."""
+        with self.session_factory() as db:
+            turn = db.get(self.turn_model, turn_id)
+            if turn is None or turn.owner != owner or turn.status != "completed":
+                return None
+            row = db.query(self.event_model).filter(
+                self.event_model.turn_id == turn_id, self.event_model.kind == "message.final",
+            ).order_by(self.event_model.sequence.desc()).first()
+            if row is None:
+                return None
+            payload = json.loads(row.payload)
+            text = payload.get("text") if isinstance(payload, dict) else None
+            return text if isinstance(text, str) and text.strip() else None
+
     def iter_events(
         self,
         *,
@@ -479,6 +648,40 @@ class SqlTurnRecords:
                     "kind": row.kind,
                     "payload": json.loads(row.payload),
                 }
+
+    def list_current_session_approvals(
+        self, *, owner: str, session_id: str, incarnation_id: str | None = None, limit: int = 50,
+    ) -> list[dict] | None:
+        """Project bounded history for the exact current conversation without mutating it."""
+        from sqlalchemy import and_
+        from core.database import Session
+        from src.gateway_session_store import is_hidden_session_name
+
+        self._require_id_text("owner", owner)
+        self._require_id_text("session_id", session_id)
+        if type(limit) is not int or not 1 <= limit <= 200:
+            raise TurnRecordError("Invalid approval page limit")
+        approval = self.approval_model
+        with self.session_factory() as db:
+            query = db.query(Session.name, approval).select_from(Session).outerjoin(approval, and_(
+                approval.session_id == Session.id, approval.owner == Session.owner,
+                approval.incarnation_id == Session.incarnation_id,
+            )).filter(Session.id == session_id, Session.owner == owner, Session.incarnation_id != "")
+            if incarnation_id is not None:
+                query = query.filter(Session.incarnation_id == incarnation_id)
+            rows = query.order_by(approval.created_at.desc(), approval.approval_id.desc()).limit(limit).all()
+            if not rows or is_hidden_session_name(rows[0][0]) or (rows[0][0] or "").startswith("[CMP] "):
+                return None
+            now = _utcnow()
+            result = []
+            for _, row in rows:
+                if row is None:
+                    continue
+                item = self._approval_dict(row)
+                if row.status == "pending" and row.expires_at is not None and _as_utc_naive(row.expires_at) <= now:
+                    item["status"] = "expired"  # A read never settles or grants an approval.
+                result.append(item)
+        return result
 
     def list_session_approvals(
         self, *, owner: str, session_id: str, limit: int = 50,

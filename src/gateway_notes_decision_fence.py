@@ -223,7 +223,7 @@ class NotesDecisionFence:
     def reserve(
         self, *, owner: str, session_id: str, approval_id: str,
         action_digest: str, origin_user_receipt: str,
-        decision: Literal["approve", "approve_task", "deny"],
+        decision: Literal["allow_once", "approve", "approve_task", "deny"],
         now: float | None = None,
     ) -> bool:
         """Atomically reserve ONE decision; a lost process leaves no replay.
@@ -237,7 +237,7 @@ class NotesDecisionFence:
             action_digest, origin_user_receipt,
         )
         if type(decision) is not str or decision not in {
-            "approve", "approve_task", "deny",
+            "allow_once", "approve", "approve_task", "deny",
         }:
             raise ValueError("Invalid notes decision")
         current = _timestamp(now)

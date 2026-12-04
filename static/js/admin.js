@@ -2,7 +2,7 @@
 // Admin-only: users, endpoints, MCP, RAG, embeddings, tokens, webhooks, features
 
 import uiModule from './ui.js?v=20260916largetoolscroll1';
-import settingsModule from './settings.js?v=20260912writingstyle3';
+import settingsModule from './settings.js?v=20261203provideractivity1';
 import { providerLogo, providerLogoFromUrl } from './providers.js';
 import { sortModelObjects } from './modelSort.js';
 import { PROVIDER_DEVICE_FLOWS, formatDeviceFlowError, runProviderDeviceFlow } from './providerDeviceFlow.js';
@@ -3982,10 +3982,13 @@ function renderNotificationLogs() {
     const meta = document.createElement('div');
     meta.className = 'notification-log-meta';
     const date = note.timestamp ? new Date(note.timestamp) : null;
-    meta.textContent = date && !Number.isNaN(date.getTime())
-      ? date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
-      : '';
-    if (note.task_id) meta.textContent += meta.textContent ? ` · ${note.task_id}` : note.task_id;
+    if (date && !Number.isNaN(date.getTime())) {
+      const time = document.createElement('time');
+      time.dateTime = date.toISOString();
+      time.textContent = date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+      meta.append(time);
+    }
+    if (note.task_id) meta.append(meta.firstChild ? ` · ${note.task_id}` : note.task_id);
 
     entry.append(heading, meta);
     if (note.body) {

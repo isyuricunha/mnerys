@@ -17,6 +17,7 @@ from textual.widgets import Select, TextArea
 from mnerys_cli.errors import MnerysCliError
 from mnerys_cli.tui.events import TurnTracker
 from mnerys_cli.tui.pump import TurnPump
+from mnerys_cli.tui.search import SearchScreen, SearchSelection
 from mnerys_cli.tui.widgets import (
     AssistantMessage,
     SystemNotice,
@@ -27,6 +28,7 @@ from mnerys_cli.tui.widgets import (
 )
 
 logger = logging.getLogger("mnerys.tui.chat")
+_REASONING_LEVELS = ("auto", "off", "low", "medium", "high", "max")
 
 
 class ChatInput(TextArea):
@@ -59,28 +61,39 @@ class ChatScreen(Screen[None]):
 
     BINDINGS = [
         Binding("escape", "cancel_turn", "Cancel turn", priority=True, show=False),
+        Binding("ctrl+r", "refresh_reasoning", "Refresh reasoning", priority=True, show=False),
+        Binding("ctrl+f", "open_search", "Search saved messages", priority=True, show=False),
         Binding("ctrl+s", "open_sessions", "Sessions", priority=True, show=False),
         Binding("a", "approve", "Approve", priority=True, show=False),
         Binding("d", "deny", "Deny", priority=True, show=False),
     ]
 
 
-    def __init__(self, client, session_id: str, *, session_name: str = ""):
+    def __init__(
+        self, client, session_id: str, *, session_name: str = "",
+        search_preview: bool = False, initial_history: dict | None = None,
+    ):
         super().__init__()
         self.client = client
         self.session_id = session_id
         self.session_name = session_name
+        self._search_preview = search_preview
+        self._initial_history = initial_history
+        self._session_archived = False
         self.session_model: str | None = None
+        self.session_endpoint_id: str | None = None
+        self.session_revision: int | None = None
+        self._limits_request = 0
         self.model_limits: dict | None = None
         self.active_pump: TurnPump | None = None
         self.pending_approval_id: str | None = None
+        self._decision_allowed_here = False
         self._approval_bar = None
         self._sending = False
         self._active_message: AssistantMessage | None = None
         self._active_tracker: TurnTracker | None = None
-        self.reasoning_preference = "auto"
-        # Ignore Textual's mount-time Select.Changed event until Gateway GET completes.
-        self._loading_reasoning = True
+        self.reasoning_preference: str | None = None
+        self._reasoning_busy = False
 
     def compose(self):
         with Vertical():
@@ -89,74 +102,99 @@ class ChatScreen(Screen[None]):
             self.conversation = VerticalScroll(id="conversation")
             yield self.conversation
             yield Select(
-                [(label, value) for label, value in (
-                    ("Reasoning · Auto", "auto"),
-                    ("Reasoning · Off", "off"),
-                    ("Reasoning · Low", "low"),
-                    ("Reasoning · Medium", "medium"),
-                    ("Reasoning · High", "high"),
-                    ("Reasoning · Max", "max"),
-                )],
-                value="auto", allow_blank=False, id="reasoning-choice",
+                [(f"Reasoning · {value.title()}", value) for value in _REASONING_LEVELS],
+                allow_blank=True, prompt="Reasoning · not confirmed", id="reasoning-choice", disabled=True,
             )
             yield ChatInput(
                 id="composer", placeholder="Message the Gateway… (Enter sends, Alt+Enter newline)",
-                soft_wrap=True,
+                soft_wrap=True, disabled=self._session_archived or self._search_preview,
             )
 
     async def on_mount(self) -> None:
         self._update_header()
-        await self.reload_history()
-        await self._load_reasoning_preference()
+        detail, self._initial_history = self._initial_history, None
+        await self.reload_history(detail)
+        if self._begin_reasoning_io():
+            await self._load_reasoning_preference()
         # Keyboard-first: typing must land in the composer the moment the
         # conversation opens; the scroll list otherwise keeps the focus.
         await self._focus_composer()
 
     async def _focus_composer(self) -> None:
         composer = self.query_one(ChatInput)
-        composer.focus()
+        if not composer.disabled:
+            composer.focus()
+
+    def _render_reasoning_preference(self) -> None:
+        selector = self.query_one("#reasoning-choice", Select)
+        # Textual queues Changed even for programmatic assignments. Suppress
+        # it at the widget rather than letting a read become a write.
+        with selector.prevent(Select.Changed):
+            selector.value = self.reasoning_preference or Select.NULL
+        selector.disabled = self._reasoning_busy or self.reasoning_preference is None
+        if selector.disabled:
+            selector.expanded = False
+
+    def _begin_reasoning_io(self) -> bool:
+        if self._search_preview or self._reasoning_busy:
+            return False
+        self._reasoning_busy = True
+        self.reasoning_preference = None
+        self._render_reasoning_preference()
+        return True
+
+    def action_refresh_reasoning(self) -> None:
+        if self._begin_reasoning_io():
+            self.run_worker(self._load_reasoning_preference, group="account-reasoning")
 
     async def _load_reasoning_preference(self) -> None:
-        self._loading_reasoning = True
         try:
             response = await self.client.reasoning()
-            preference = str(response.get("effort") or "auto")
-            if preference not in {"auto", "off", "low", "medium", "high", "max"}:
-                preference = "auto"
-            self.reasoning_preference = preference
-            self.query_one("#reasoning-choice", Select).value = preference
+            effort = response.get("effort")
+            if effort not in _REASONING_LEVELS:
+                raise MnerysCliError("Gateway returned an invalid reasoning preference")
+            self.reasoning_preference = effort
         except MnerysCliError as exc:
             await self.conversation.mount(SystemNotice(
-                f"could not load reasoning preference: {safe_markup(str(exc))}",
+                f"could not load reasoning preference: {safe_markup(exc)}. Ctrl+R to check again.",
                 tone="error",
             ))
         finally:
-            self._loading_reasoning = False
+            self._reasoning_busy = False
+            self._render_reasoning_preference()
 
-    async def on_select_changed(self, event: Select.Changed) -> None:
-        if event.select.id != "reasoning-choice" or self._loading_reasoning:
+    def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id != "reasoning-choice" or self._search_preview or self._reasoning_busy:
             return
-        value = str(event.value)
-        if value not in {"auto", "off", "low", "medium", "high", "max"}:
+        value = event.value
+        if self.reasoning_preference is None or value not in _REASONING_LEVELS:
+            self._render_reasoning_preference()
             return
+        if value != self.reasoning_preference and self._begin_reasoning_io():
+            self.run_worker(self._save_reasoning_preference(value), group="account-reasoning")
+
+    async def _save_reasoning_preference(self, value: str) -> None:
         try:
             response = await self.client.set_reasoning(value)
-            self.reasoning_preference = str(response["effort"])
+            if response.get("effort") != value:
+                raise MnerysCliError("Gateway did not confirm the requested reasoning preference")
+            self.reasoning_preference = value
             await self.conversation.mount(SystemNotice(
-                f"Global reasoning: {self.reasoning_preference} (Chat, Utility, Research)",
+                f"Global reasoning: {value} (Chat, Utility, Research)",
             ))
         except MnerysCliError as exc:
-            self._loading_reasoning = True
-            self.query_one("#reasoning-choice", Select).value = self.reasoning_preference
-            self._loading_reasoning = False
             await self.conversation.mount(SystemNotice(
-                f"reasoning preference not saved: {safe_markup(str(exc))}",
+                f"reasoning preference not confirmed: {safe_markup(exc)}. Ctrl+R to check again.",
                 tone="error",
             ))
+        finally:
+            self._reasoning_busy = False
+            self._render_reasoning_preference()
 
     def _update_header(self) -> None:
         name = safe_markup(self.session_name or self.session_id)
         model = safe_markup(self.session_model or "default")
+        route = f" · route {safe_markup(self.session_endpoint_id)}" if self.session_endpoint_id else ""
         limits = self.model_limits or {}
         def fmt(field, source):
             value = limits.get(field)
@@ -172,52 +210,133 @@ class ChatScreen(Screen[None]):
             f"context {fmt('context_length', 'context_source')}"
             f" · max output {fmt('max_output_tokens', 'max_output_source')}"
         )
+        archived = " · archived · read-only" if self._session_archived else ""
+        if self._search_preview and not archived:
+            archived = " · read-only preview"
+        keys = "escape close preview" if self._search_preview else "ctrl+s sessions · ctrl+f search · ctrl+r reasoning"
         self.header.update(
-            f"[b]{name}[/]  [class='help-line']model {model} · "
-            f"{size} · ctrl+s sessions[/]"
+            f"[b]{name}[/]  [class='help-line']model {model}{route} · "
+            f"{size}{archived} · {keys}[/]"
         )
 
+    def _limit_route(self) -> tuple[str | None, str | None, int | None]:
+        return self.session_model, self.session_endpoint_id, self.session_revision
+
     async def _refresh_model_limits(self) -> None:
-        selected_model = self.session_model
+        self._limits_request += 1
+        attempt = self._limits_request
+        selected_route = self._limit_route()
         try:
             limits = await self.client.model_limits(self.session_id)
         except MnerysCliError:
             limits = None
-        if selected_model == self.session_model:
-            self.model_limits = limits
-            self._update_header()
+        if attempt != self._limits_request or selected_route != self._limit_route():
+            return
+        if not isinstance(limits, dict) or (
+            (self.session_endpoint_id is not None or self.session_revision is not None)
+            and (
+                limits.get("session_id") != self.session_id
+                or (limits.get("model"), limits.get("endpoint_id"), limits.get("revision")) != selected_route
+            )
+        ):
+            limits = None
+        self.model_limits = limits
+        self._update_header()
 
-    async def reload_history(self) -> None:
+    async def reload_history(self, detail: dict | None = None) -> None:
         """Load the persisted conversation from the Gateway (never local)."""
         await self.conversation.remove_children()
         try:
-            detail = await self.client.session_detail(self.session_id)
+            if detail is None:
+                detail = await self.client.session_detail(self.session_id)
         except MnerysCliError as exc:
             await self.conversation.mount(
                 SystemNotice(f"could not load history: {safe_markup(exc)}", tone="error"),
             )
             return
-        meta = detail.get("session") or {}
+        meta = detail.get("session") if isinstance(detail, dict) else None
+        if not isinstance(meta, dict) or (self._search_preview and meta.get("id") != self.session_id):
+            await self.conversation.mount(
+                SystemNotice("Could not confirm the selected conversation.", tone="error"),
+            )
+            return
+        if type(meta.get("archived")) is bool:
+            self._session_archived = meta["archived"]
+            self.query_one(ChatInput).disabled = self._session_archived or self._search_preview
         self.session_model = meta.get("model") or self.session_model
+        self.session_endpoint_id = meta.get("endpoint_id") or None
+        revision = meta.get("revision")
+        self.session_revision = revision if type(revision) is int and revision >= 0 else None
         await self._refresh_model_limits()
         for entry in detail.get("history", []):
             await self._mount_history_entry(entry)
         self.conversation.scroll_end(animate=False, force=True)
 
+    def action_open_search(self) -> None:
+        if not self._search_preview:
+            self.app.push_screen(SearchScreen(self.client), callback=self._on_search_picked)
+
+    async def _on_search_picked(self, selected: SearchSelection | None) -> None:
+        if selected is None:
+            await self._focus_composer()
+            return
+        if selected.archived:
+            preview = ChatScreen(self.client, selected.session_id, search_preview=True)
+            await self.app.push_screen(preview, callback=lambda _: self._focus_composer())
+            return
+        try:
+            opened = await self.client.session_detail(selected.session_id)
+        except MnerysCliError as exc:
+            await self.conversation.mount(SystemNotice(
+                f"Could not open search result: {safe_markup(exc)}", tone="error",
+            ))
+            await self._focus_composer()
+            return
+        meta = opened.get("session") if isinstance(opened, dict) else None
+        if not isinstance(meta, dict) or meta.get("id") != selected.session_id or meta.get("archived") is not False:
+            await self.conversation.mount(SystemNotice(
+                "The conversation is no longer in the active search scope.", tone="error",
+            ))
+            await self._focus_composer()
+            return
+        if selected.session_id == self.session_id and not self._session_archived:
+            await self._focus_composer()
+            return
+        if self._sending or self._tracker_is_live():
+            await self.conversation.mount(SystemNotice(
+                "Finish or cancel the active turn before switching conversations.", tone="pending",
+            ))
+            self.conversation.scroll_end(animate=False, force=True)
+            await self._focus_composer()
+            return
+        await self._replace_chat(selected.session_id, meta, initial_history=opened)
+
     async def action_open_sessions(self) -> None:
+        if self._search_preview:
+            return
         from mnerys_cli.tui.sessions import SessionsScreen
 
-        def on_model_changed(model: str) -> None:
+        def on_model_changed(model: str, endpoint_id: str, revision: int) -> None:
             self.session_model = model
+            self.session_endpoint_id = endpoint_id
+            self.session_revision = revision
             self.model_limits = None
             self._update_header()
             self.run_worker(
                 self._refresh_model_limits(), exclusive=False, exit_on_error=False,
             )
 
+        def on_archive_changed(session_id: str, archived: bool, revision: int | None) -> None:
+            if session_id != self.session_id:
+                return
+            self._session_archived = archived
+            self.session_revision = revision
+            self.query_one(ChatInput).disabled = archived
+            self._update_header()
+
         screen = SessionsScreen(
-            self.client, self.session_id, current_model=self.session_model,
-            on_model_changed=on_model_changed,
+            self.client, self.session_id, on_model_changed=on_model_changed,
+            on_archive_changed=on_archive_changed,
         )
         self.app.push_screen(screen, callback=self._on_session_picked)
 
@@ -230,11 +349,18 @@ class ChatScreen(Screen[None]):
         # Replace this conversation with the newly selected session.
         opened = await self.client.session_detail(selected)
         meta = opened.get("session") or {}
+        await self._replace_chat(selected, meta)
+
+    async def _replace_chat(self, selected: str, meta: dict, *, initial_history: dict | None = None) -> None:
         name = str(meta.get("name") or "")
         new_chat = ChatScreen(
-            self.client, selected, session_name=name,
+            self.client, selected, session_name=name, initial_history=initial_history,
         )
+        new_chat._session_archived = meta.get("archived") is True
         new_chat.session_model = meta.get("model") or None
+        new_chat.session_endpoint_id = meta.get("endpoint_id") or None
+        revision = meta.get("revision")
+        new_chat.session_revision = revision if type(revision) is int and revision >= 0 else None
         self.app.pop_screen()
         await self.app.push_screen(new_chat)
 
@@ -260,6 +386,13 @@ class ChatScreen(Screen[None]):
         the turn, so a second Enter during the create-then-mount window can
         never start a duplicate turn.
         """
+        if self._search_preview:
+            return
+        if self._session_archived:
+            await self.conversation.mount(SystemNotice(
+                "Restore this archived conversation before sending a message.", tone="pending",
+            ))
+            return
         if self._sending or self._tracker_is_live():
             await self.conversation.mount(SystemNotice(
                 "a turn is already streaming; cancel it first (escape)",
@@ -351,31 +484,43 @@ class ChatScreen(Screen[None]):
             ))
             return
         self.pending_approval_id = approval_id
+        self._decision_allowed_here = False
         bar = ApprovalBar(approval_id, "the Gateway needs a decision")
         self._approval_bar = bar
         await self.conversation.mount(bar)
         self.conversation.scroll_end(animate=False, force=True)
-        # Approve/deny bindings are screen-level; they only win while the
-        # text composer is not the focused widget, so the pending card
-        # takes the focus for the duration of the decision window.
-        bar.focus()
         try:
             payload = await self.client.approval_preview(approval_id, self.session_id)
-            if isinstance(payload, dict) and payload.get("question"):
-                bar.update(
-                    f"[b]Approval required[/b]  {safe_markup(payload['question'])}\n"
-                    "[class='help-line']a approve · d deny (decision recorded server-side)[/]",
-                )
         except MnerysCliError:
-            pass  # the pending state itself is still true; the card stays
+            payload = None
+        if self._approval_bar is not bar or self.pending_approval_id != approval_id:
+            return
+        valid = (
+            isinstance(payload, dict) and payload.get("approval_id") == approval_id
+            and payload.get("session_id") == self.session_id
+        )
+        question = payload.get("question") if valid else None
+        self._decision_allowed_here = valid and payload.get("decision_allowed_here") is True
+        bar.set_pending(
+            question if isinstance(question, str) and question else "The Gateway needs a decision.",
+            can_decide=self._decision_allowed_here,
+        )
+        if self._decision_allowed_here:
+            bar.focus()
 
     async def _clear_approval(self, *, outcome="decided by the Gateway") -> None:
         if self._approval_bar is not None:
             self._approval_bar.set_outcome(outcome)
         self.pending_approval_id = None
+        self._decision_allowed_here = False
         self._approval_bar = None
         # The decision window is over; typing returns to the composer.
         await self._focus_composer()
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action in {"approve", "deny"}:
+            return self._decision_allowed_here and self.focused is self._approval_bar
+        return super().check_action(action, parameters)
 
     async def action_approve(self) -> None:
         await self._decide("approve")
@@ -387,23 +532,30 @@ class ChatScreen(Screen[None]):
         """Submit one decision through the sealed server store."""
         approval_id = self.pending_approval_id
         bar = self._approval_bar
-        if not approval_id or bar is None:
+        if not approval_id or bar is None or not self._decision_allowed_here:
             return
-        self.pending_approval_id = None
+        self._decision_allowed_here = False
+        status = "denied" if decision == "deny" else "consumed"
         try:
-            result = await self.client.decide_approval(
-                approval_id, self.session_id, decision,
-            )
-        except MnerysCliError as exc:
-            bar.set_outcome(f"rejected by the Gateway: {safe_markup(exc)}")
-            return
-        bar.set_outcome(str(result.get("status") or result.get("decision") or "decided"))
-        self._approval_bar = None
+            result = await self.client.decide_approval(approval_id, self.session_id, decision)
+            if (
+                not isinstance(result, dict) or result.get("approval_id") != approval_id
+                or result.get("decision") != decision or result.get("status") != status
+            ):
+                raise MnerysCliError("Gateway did not confirm the exact decision")
+        except MnerysCliError:
+            status = "decision not confirmed; check the saved state in Web."
+        if self._approval_bar is bar:
+            bar.set_outcome(status)
+            await self._focus_composer()
 
     def _tracker_is_live(self) -> bool:
         return self.active_pump is not None and not self.active_pump._cancel_requested
 
     async def action_cancel_turn(self) -> None:
+        if self._search_preview:
+            self.dismiss(None)
+            return
         """Cancel the exact active turn; the server remains the authority.
 
         A silent no-op when nothing streams, so closing screens and help

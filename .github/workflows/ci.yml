@@ -195,14 +195,19 @@ jobs:
           cache: npm
       - run: npm ci
         if: steps.docs-check.outputs.docs_only != 'true'
-      # Browser binaries are keyed on the lockfile's Playwright version. On a
-      # hit, --with-deps still installs the system libraries but skips the
-      # browser downloads.
+      # Browser tests isolate HOME so they cannot read a real client profile.
+      # Use one runner-scoped installation directory independent of HOME.
+      - name: Set a shared Playwright browser directory
+        if: steps.docs-check.outputs.docs_only != 'true'
+        shell: bash
+        run: printf 'PLAYWRIGHT_BROWSERS_PATH=%s/mnerys-playwright\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      # Cache the browser build corresponding to the lockfile. --with-deps
+      # still installs system libraries when the browser cache is restored.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         if: steps.docs-check.outputs.docs_only != 'true'
         with:
-          path: ~/.cache/ms-playwright
-          key: ms-playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          path: ${{ runner.temp }}/mnerys-playwright
+          key: mnerys-playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - run: npx playwright install --with-deps chromium
         if: steps.docs-check.outputs.docs_only != 'true'
       - run: mkdir -p data  # sqlite DB lives at ./data/app.db
