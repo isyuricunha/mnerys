@@ -8,6 +8,7 @@ endpoint URLs and API keys are never accepted on this surface.
 """
 
 from collections.abc import Iterable
+from contextlib import contextmanager
 from typing import Any
 
 from sqlalchemy import select
@@ -56,6 +57,16 @@ def is_hidden_session_name(name: str | None) -> bool:
 def _db():
     """Open one session from the configured application factory."""
     return core_database.SessionLocal()
+
+
+@contextmanager
+def passive_session_read(unavailable_message: str):
+    """Fail owner-scoped database reads as unavailable, not empty or missing."""
+    try:
+        with _db() as db:
+            yield db
+    except SQLAlchemyError as exc:
+        raise SessionStoreError(unavailable_message, status_code=503) from exc
 
 
 def durable_session_ownership(session_id: str):
@@ -125,7 +136,7 @@ def archived_conversation_link(session_id: str, *, owner: str) -> dict:
 
 def read_session_settings(session_id: str, *, owner: str) -> dict:
     """Metadata-only lookup; never hydrate or touch the conversation."""
-    with _db() as db:
+    with passive_session_read("Conversation settings are temporarily unavailable") as db:
         parent = _read_session_metadata(db, session_id, owner)
         return {**_public_session_metadata(parent), "archived": parent.archived is True}
 
@@ -155,8 +166,7 @@ def session_history_page(
     from routes.chat_helpers import strip_tui_local_context
     from routes.history.history_routes import _history_display_content
 
-    db = _db()
-    try:
+    with passive_session_read("The saved conversation history is temporarily unavailable") as db:
         parent = _read_session_metadata(db, session_id, owner)
         from sqlalchemy import exists
         current_parent = exists().where(
@@ -192,8 +202,6 @@ def session_history_page(
             "has_more_before": page_offset > 0,
             "has_more_after": page_offset + len(rows) < total,
         }
-    finally:
-        db.close()
 
 
 def resolve_endpoint_row(owner: str, endpoint_id: str | None) -> ModelEndpoint:

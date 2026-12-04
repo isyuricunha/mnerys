@@ -5,9 +5,8 @@ import json
 
 from sqlalchemy import and_
 
-from core import database
 from core.database import ChatMessage, Session
-from src.gateway_session_store import SessionStoreError, is_hidden_session_name
+from src.gateway_session_store import SessionStoreError, is_hidden_session_name, passive_session_read
 from src.saved_history_visibility import displayable_history_metadata
 
 _EXPORT_ROLES = ("user", "assistant")
@@ -52,7 +51,7 @@ def read_session_export(session_id: str, *, owner: str | None, local_single_user
     from sqlalchemy import case, func
 
     size = func.length(ChatMessage.content)
-    with database.SessionLocal() as db:
+    with passive_session_read("The saved conversation export is temporarily unavailable") as db:
         query = db.query(
             Session.name, Session.model, ChatMessage.role, ChatMessage.meta_data,
             case((size <= _MAX_SOURCE_CHARS, ChatMessage.content), else_=None).label("content"),

@@ -13,7 +13,7 @@ from uuid import uuid4
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
@@ -553,6 +553,38 @@ def test_session_listing_unavailable_does_not_misreport_a_partial_or_empty_list(
     assert response.status_code == 503
     assert response.json() == {"detail": "The saved conversation list is temporarily unavailable"}
     assert "private row" not in response.text
+
+
+@pytest.mark.parametrize(("suffix", "detail"), [
+    ("", "The saved conversation history is temporarily unavailable"),
+    ("/settings", "Conversation settings are temporarily unavailable"),
+    ("/export", "The saved conversation export is temporarily unavailable"),
+])
+def test_passive_session_read_disambiguates_storage_failure_from_missing_session(
+    v1_app, client, suffix, detail,
+):
+    engine = v1_app.state.test_engine
+    _seed_endpoint(engine, _endpoint_row())
+    _auth(client)
+    initial = client.post("/api/v1/sessions", json={"name": "Original saved conversation"}).json()
+    url = f"/api/v1/sessions/{initial['id']}{suffix}"
+    missing = f"/api/v1/sessions/missing-fixture{suffix}"
+    assert client.get(url).status_code == 200
+    assert client.get(missing).status_code == 404
+
+    def unavailable(*_):
+        raise OperationalError("private fixture statement", {}, OSError("private fixture failure"))
+
+    event.listen(engine, "before_cursor_execute", unavailable)
+    try:
+        response = client.get(url)
+    finally:
+        event.remove(engine, "before_cursor_execute", unavailable)
+    assert response.status_code == 503
+    assert response.json() == {"detail": detail}
+    assert "private fixture" not in response.text
+    assert client.get(url).status_code == 200
+    assert client.get(missing).status_code == 404
 
 
 def test_rejected_combined_settings_update_does_not_rename_session(v1_app, client):
