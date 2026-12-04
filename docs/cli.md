@@ -173,13 +173,17 @@ the platform user configuration directory:
 The connector prompts for the API token (or reads it with
 `--token-stdin`); the token is stored in an owner-only file under `credentials/`
 with restrictive permissions and never appears in profiles JSON, command
-history, logs or output. `MNERYS_ENDPOINT`, `MNERYS_TOKEN` and
-`MNERYS_PROFILE` override profiles for automation; `--profile` selects a
-named profile. Tokens are never transmitted on the command line when the
-interactive prompt or stdin path is used.
+history, logs or output. When using a saved profile, `--profile` wins over
+`MNERYS_PROFILE`, then the last profile set with `connect` is used. An
+unknown selected profile fails without falling back. `MNERYS_ENDPOINT` and
+`MNERYS_TOKEN` are direct endpoint and credential overrides. Tokens are
+never transmitted on the command line when the interactive prompt or
+stdin path is used.
 
-Running `connect` again replaces the selected profile and does not affect
-server conversations, models or preferences. An empty token replaces the
+Running `connect` again replaces the profile named by its `--profile`
+option (by default, `default`; it does not use `MNERYS_PROFILE` to pick the
+write target). It does not affect server conversations, models or
+preferences. An empty token replaces the
 saved credential rather than sending a previous token to the new endpoint.
 Existing unambiguous legacy profiles keep working until reconfigured.
 

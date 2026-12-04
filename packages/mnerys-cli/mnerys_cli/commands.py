@@ -23,6 +23,7 @@ from mnerys_cli.config import (
     ConfigError as ProfileConfigError,
 )
 from mnerys_cli.config import (
+    active_profile_name,
     load_profiles,
     resolve_endpoint,
     resolve_endpoint_url,
@@ -87,7 +88,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         problems.append(str(exc))
         profiles = {"active": None, "profiles": {}}
     environment_override = bool(os.environ.get("MNERYS_ENDPOINT"))
-    profile = args.profile or profiles.get("active")
+    profile = active_profile_name(profiles, args.profile)
     label = "environment override" if environment_override else _terminal_text(str(profile or "(none)"))
     print(f"gateway profile: {label}")
     if not profile and not environment_override:

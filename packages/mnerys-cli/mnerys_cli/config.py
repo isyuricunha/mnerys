@@ -80,9 +80,7 @@ def _paths(root: Path | None) -> tuple[Path, Path]:
 
 
 def active_profile_name(profiles: dict, explicit: str | None) -> str | None:
-    if explicit:
-        return explicit
-    return profiles.get("active")
+    return explicit or os.environ.get("MNERYS_PROFILE") or profiles.get("active")
 
 
 def _endpoint_entry(profiles: dict, profile: str | None) -> tuple[str, str | None, dict | None]:
