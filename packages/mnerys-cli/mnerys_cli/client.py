@@ -28,6 +28,8 @@ _SAVED_TURN_STATES = frozenset({
 # Gateways can fall back to an exact, still in-process typed run with legacy states.
 _TURN_SNAPSHOT_STATES = _SAVED_TURN_STATES | {"done", "error", "stopped"}
 
+_TERMINAL_APPROVAL_STATES = frozenset({"consumed", "denied", "expired", "superseded"})
+
 _ACCOUNT_REASONING_LEVELS = frozenset({"auto", "off", "low", "medium", "high", "max"})
 _ACCOUNT_REASONING_ALIASES = {"": "auto", "default": "auto", "none": "off", "xhigh": "max", "ultra": "max"}
 
@@ -58,6 +60,7 @@ class GatewayClient:
     def _request(
         self, method: str, path: str, *, json_body=None, params=None,
         content: bytes | None = None, content_type: str | None = None, timeout: float | None = None,
+        allow_not_found: bool = False,
     ) -> httpx.Response:
         headers = self._headers()
         options: dict[str, Any] = {"json": json_body, "params": params}
@@ -76,7 +79,7 @@ class GatewayClient:
                 f"Gateway rejected the request ({response.status_code}). "
                 f"{detail or 'The token is missing, invalid or not authorized.'}",
             )
-        if response.status_code >= 400:
+        if response.status_code >= 400 and not (allow_not_found and response.status_code == 404):
             raise MnerysCliError(
                 f"Gateway error {response.status_code}: {_detail(response)}",
             )
@@ -590,9 +593,9 @@ class GatewayClient:
         try:
             payload = response.json()
             rows = payload.get("approvals") if isinstance(payload, dict) else None
-            if response.status_code != 200 or not isinstance(rows, list):
+            if response.status_code != 200 or not isinstance(rows, list) or len(rows) > 50:
                 raise ValueError
-        except ValueError:
+        except (ValueError, RecursionError):
             raise MnerysCliError("Gateway returned invalid approval history") from None
         fields = ("approval_id", "turn_id", "tool_name", "status", "decision", "created_at", "expires_at", "consumed_at")
         return [{name: row.get(name) for name in fields}
@@ -600,7 +603,27 @@ class GatewayClient:
 
     def approval_preview(self, session_id: str, approval_id: str) -> dict:
         path = "/api/v1/approvals/" + quote(approval_id, safe="")
-        response = self._request("GET", path, params={"session_id": session_id, "summary": "true"})
+        response = self._request(
+            "GET", path, params={"session_id": session_id, "summary": "true"}, allow_not_found=True,
+        )
+        if response.status_code == 404:
+            # Pending previews are ephemeral; durable history can confirm a
+            # terminal state but must never stand in for a pending preview.
+            matches = [row for row in self.session_approvals(session_id) if row["approval_id"] == approval_id]
+            if len(matches) != 1:
+                raise MnerysCliError("No current preview or matching terminal approval in this history")
+            row = matches[0]
+            status, tool_name, turn_id = row["status"], row["tool_name"], row["turn_id"]
+            if (
+                not isinstance(status, str) or status not in _TERMINAL_APPROVAL_STATES
+                or not isinstance(turn_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", turn_id)
+            ):
+                raise MnerysCliError("No current preview or matching terminal approval in this history")
+            return {
+                "approval_id": approval_id, "session_id": session_id, "status": status,
+                "tool_name": tool_name if isinstance(tool_name, str) else None,
+                "effects": [], "decision_channel": None,
+            }
         try:
             body = response.json()
             if (response.status_code != 200 or not isinstance(body, dict)

@@ -945,3 +945,26 @@ def test_real_browser_checks_web_cli_parity(live_env, script):
         capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_live_cli_approval_show_recovers_durable_superseded_review(live_env):
+    import json
+
+    import httpx
+
+    with httpx.Client(base_url=live_env["endpoint"], cookies={"odysseus_session": "owner-cookie"}) as owner:
+        seeded = owner.post("/__fixture__/saved-review")
+        assert seeded.status_code == 200
+        turn = seeded.json()["turn_id"]
+        history = json.loads(_cli(live_env, "approvals", "list", "--session", "session-1", "--json").stdout)
+        approval, = [row for row in history["approvals"] if row["turn_id"] == turn]
+        assert approval["status"] == "pending"
+        assert owner.post("/__fixture__/reconcile-saved-review").json() == {"interrupted": 1}
+        result = _cli(live_env, "approvals", "show", approval["approval_id"], "--session", "session-1")
+        assert result.stdout.splitlines() == [
+            f"{approval['approval_id']}  superseded  fixture_review",
+            "Read-only history. This approval can no longer be decided.",
+        ]
+        saved = json.loads(_cli(live_env, "approvals", "list", "--session", "session-1", "--json").stdout)
+        same, = [row for row in saved["approvals"] if row["turn_id"] == turn]
+        assert same == {**approval, "status": "superseded"}

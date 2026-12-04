@@ -521,7 +521,10 @@ def cmd_approvals(args: argparse.Namespace) -> int:
             print(_terminal_text("Effects: " + ", ".join(row["effects"])))
     if result.get("approvals") == []:
         print("No saved approvals.")
-    print("Read-only. Review the full action and decide as the interactive owner in Web.")
+    if args.view == "show" and result.get("decision_channel") is None:
+        print("Read-only history. This approval can no longer be decided.")
+    else:
+        print("Read-only. Review the full action and decide as the interactive owner in Web.")
     return 0
 
 

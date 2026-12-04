@@ -869,3 +869,65 @@ def test_structured_chat_uses_confirmed_events_without_a_status_request(events, 
                 "turn_id": "t1", "status": "completed", "text": expected,
             }
     assert called == [("GET", "/api/v1/turns/t1/events", {"after_seq": "0", "limit": "100"})]
+
+
+@pytest.mark.parametrize("status", ["expired", "consumed", "denied", "superseded"])
+def test_cli_approval_show_recovers_exact_terminal_history(status, monkeypatch, capsys, tmp_path):
+    from mnerys_cli.cli import main
+
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    calls = []
+
+    def respond(request):
+        calls.append((request.method, request.url.path))
+        if request.url.path == "/api/v1/approvals/review-1":
+            assert dict(request.url.params) == {"session_id": "chat-1", "summary": "true"}
+            return _ok_json({"detail": "Approval not found"}, 404)
+        assert request.url.path == "/api/v1/sessions/chat-1/approvals"
+        return _ok_json({"approvals": [
+            {"approval_id": "review-other", "status": "pending"},
+            {"approval_id": "review-1", "status": status, "turn_id": "turn-1", "tool_name": "note", "action": "private body"},
+        ]})
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token, **kwargs: GatewayClient(
+        endpoint, token, transport=_transport(respond), **kwargs,
+    ))
+    assert main(["approvals", "show", "review-1", "--session", "chat-1", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "approval_id": "review-1", "session_id": "chat-1", "status": status, "tool_name": "note",
+        "effects": [], "decision_channel": None,
+    }
+    assert calls == [("GET", "/api/v1/approvals/review-1"), ("GET", "/api/v1/sessions/chat-1/approvals")]
+
+
+@pytest.mark.parametrize("rows", [
+    [],
+    [{"approval_id": "review-other", "status": "expired"}],
+    [{"approval_id": "review-1", "status": "pending"}],
+    [{"approval_id": "review-1", "status": "expired"}, {"approval_id": "review-1", "status": "denied"}],
+])
+def test_cli_approval_show_does_not_report_an_unconfirmed_historical_match(rows):
+    def respond(request):
+        assert request.method == "GET"
+        if request.url.path == "/api/v1/approvals/review-1":
+            return _ok_json({"detail": "Approval not found"}, 404)
+        return _ok_json({"approvals": rows})
+
+    with GatewayClient("https://fixture.invalid", "tok", transport=_transport(respond)) as client:
+        with pytest.raises(MnerysCliError, match="No current preview or matching terminal approval"):
+            client.approval_preview("chat-1", "review-1")
+
+
+@pytest.mark.parametrize("status", [200, 401, 403, 503])
+def test_cli_approval_show_recovers_only_a_missing_preview(status):
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.path)
+        return _ok_json({"approval_id": "review-1", "session_id": "wrong-session", "action": {}}, status)
+
+    with GatewayClient("https://fixture.invalid", "tok", transport=_transport(respond)) as client:
+        with pytest.raises(MnerysCliError):
+            client.approval_preview("chat-1", "review-1")
+    assert calls == ["/api/v1/approvals/review-1"]
