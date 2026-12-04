@@ -147,12 +147,12 @@ export function handleUIControl(uiData) {
           if (fn) fn();
         }).catch(function(){});
       } else if (panel === 'gallery') {
-        import('./gallery.js?v=20261204defaultsave1').then(function(mod) {
+        import('./gallery.js?v=20261204prefnotice1').then(function(mod) {
           var fn = mod.openGallery || (mod.default && mod.default.openGallery);
           if (fn) fn();
         }).catch(function(){});
       } else if (panel === 'calendar') {
-        import('./calendar.js?v=20261204stopview1').then(function(mod) {
+        import('./calendar.js?v=20261204prefnotice1').then(function(mod) {
           var viewFn = mod.openCalendarView || (mod.default && mod.default.openCalendarView);
           var fn = mod.openCalendar || (mod.default && mod.default.openCalendar);
           if (viewFn && (uiData.view || uiData.target_date)) viewFn(uiData.view || 'month', uiData.target_date || '');
@@ -195,7 +195,7 @@ export function handleUIControl(uiData) {
         var ids = { memories: 'tool-memory-btn', skills: 'tool-skills-btn', settings: 'open-settings-btn' };
         var btn = document.getElementById(ids[panel]);
         if (panel === 'settings') {
-          import('./settings.js?v=20261204defaultsave1').then(function(mod) {
+          import('./settings.js?v=20261204prefnotice1').then(function(mod) {
             var fn = mod.open || (mod.default && mod.default.open);
             if (fn) fn();
             else if (btn) btn.click();
@@ -225,7 +225,7 @@ export function handleUIControl(uiData) {
       } catch (e) {
         console.warn('open_email_reply existing draft update failed:', e);
       }
-        import('./emailInbox.js?v=20261204stopview1').then(function(mod) {
+        import('./emailInbox.js?v=20261204prefnotice1').then(function(mod) {
         var fn = mod.openReplyDraft || (mod.default && mod.default.openReplyDraft);
         if (fn) fn(uiData.uid, uiData.folder || 'INBOX', uiData.mode || 'reply', uiData.body || '');
       }).catch(function(e) {
