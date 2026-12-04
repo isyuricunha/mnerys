@@ -395,11 +395,17 @@ watching for the saved status, and clears the preview on completion or
 stop. Neither mode promotes partial output into the saved reply.
 
 **F8** asks the Gateway to confirm the active conversation and shows its
-Web URL without opening a browser or copying it. Sign in as the same
-owner to follow the link. **F9** opens the saved conversation history
-without touching the current transcript or draft. Use Left or Right to
-read an older or newer page, and Escape to return. Long conversations
-open on the latest saved messages rather than the first page.
+Web URL and a manual CLI command to export that conversation as JSON.
+The TUI does not open a browser, copy the link, or run the command.
+Sign in as the same owner to follow the link. Run the export using
+the same Gateway configuration; the command includes the active named
+profile when one is in use and never includes the credential.
+
+**F9** opens the saved conversation history without touching the current
+transcript or draft. Use Left or Right to read an older or newer page,
+**F5** to refresh the page, and Escape to return. If messages were removed,
+the history panel can return to the last available page. Long conversations
+open on the latest confirmed saved messages rather than the first page.
 
 Opening or reloading a saved view does not start
 inference or accept a tool approval. Choose **Watch status** on the active Web page, or use
