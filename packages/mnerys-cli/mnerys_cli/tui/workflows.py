@@ -1,9 +1,12 @@
 """Owner-scoped workflow summaries from the same passive Gateway view as CLI."""
 
+from rich.text import Text
+
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Label
+from textual.widgets import Label, OptionList
+from textual.widgets.option_list import Option
 
 from mnerys_cli.errors import MnerysCliError
 from mnerys_cli.tui.widgets import strip_control
@@ -46,12 +49,11 @@ class WorkflowListScreen(ModalScreen[None]):
         with Vertical(id="workflow-list-panel"):
             yield Label("Saved workflows · read-only", markup=False)
             yield Label("", markup=False, id="workflow-list-notice")
-            with VerticalScroll(id="workflow-list-body", can_focus=True):
-                yield Label("", markup=False, id="workflow-list-rows")
-            yield Label("A active · P paused · R refresh · ↑↓ scroll · Esc close", markup=False)
+            yield OptionList(id="workflow-list-body")
+            yield Label("A active · P paused · R refresh · Enter run history · ↑↓ select · Esc close", markup=False)
 
     def on_mount(self) -> None:
-        self.query_one("#workflow-list-body", VerticalScroll).focus()
+        self.query_one("#workflow-list-body", OptionList).focus()
         self._request_list(self._status)
 
     def action_show_active(self) -> None:
@@ -68,13 +70,20 @@ class WorkflowListScreen(ModalScreen[None]):
         self.workers.cancel_group(self, self._WORKER_GROUP)
         self.dismiss(None)
 
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        if not self._leaving and not self._loading and event.option.id is not None:
+            self.app.push_screen(
+                WorkflowRunsScreen(self.client, event.option.id),
+                callback=lambda _: self.query_one("#workflow-list-body", OptionList).focus(),
+            )
+
     def _request_list(self, status: str) -> None:
         if self._leaving or (self._loading and status == self._status):
             return
         self._status = status
         self._loading = True
         self._generation += 1
-        self.query_one("#workflow-list-rows", Label).update("")
+        self.query_one("#workflow-list-body", OptionList).clear_options()
         self.query_one("#workflow-list-notice", Label).update(f"Loading {status} workflows…")
         self.run_worker(self._load_list(status, self._generation), group=self._WORKER_GROUP, exclusive=True)
 
@@ -96,7 +105,7 @@ class WorkflowListScreen(ModalScreen[None]):
         if not self._current(generation):
             return
         rows = page["workflows"]
-        lines = []
+        options = []
         for row in rows:
             identifier = " ".join(strip_control(row["id"]).split())
             name = " ".join(strip_control(row["name"] or identifier).split())
@@ -104,11 +113,111 @@ class WorkflowListScreen(ModalScreen[None]):
             if status == "active" and row["next_run"]:
                 next_run = " ".join(strip_control(row["next_run"]).split())
             line = f"{name} · {identifier}" if name != identifier else identifier
-            lines.append(f"{line} · next {next_run}" if next_run else line)
-        self.query_one("#workflow-list-rows", Label).update("\n".join(lines))
-        self.query_one("#workflow-list-body", VerticalScroll).scroll_home(animate=False)
+            prompt = Text(f"{line} · next {next_run}" if next_run else line)
+            options.append(Option(prompt, id=row["id"]))
+        listing = self.query_one("#workflow-list-body", OptionList)
+        listing.add_options(options)
+        if options:
+            listing.highlighted = 0
+        listing.scroll_home(animate=False)
         noun = "workflow" if len(rows) == 1 else "workflows"
         notice = f"Showing {len(rows)} {status} {noun}." if rows else f"No {status} workflows."
         if page["has_more"]:
             notice += " More matches exist; showing the most recent."
         self.query_one("#workflow-list-notice", Label).update(notice)
+
+class WorkflowRunsScreen(ModalScreen[None]):
+    """Read the confirmed run history for one selected workflow identity."""
+
+    BINDINGS = [
+        Binding("escape", "close", "Back", priority=True, show=False),
+        Binding("r", "refresh_runs", "Refresh runs", show=False),
+    ]
+    _LIMIT = 20
+    _WORKER_GROUP = "workflow-runs"
+    DEFAULT_CSS = """
+    WorkflowRunsScreen { align: center middle; }
+    WorkflowRunsScreen #workflow-runs-panel {
+        width: 90%;
+        max-width: 94;
+        height: 85%;
+        padding: 0 1;
+        border: round $primary;
+        background: $surface;
+    }
+    WorkflowRunsScreen #workflow-runs-body { height: 1fr; }
+    WorkflowRunsScreen Label { width: 1fr; height: auto; }
+    """
+
+    def __init__(self, client, workflow_id: str):
+        super().__init__()
+        self.client = client
+        self.workflow_id = workflow_id
+        self._loading = False
+        self._leaving = False
+
+    def compose(self):
+        with Vertical(id="workflow-runs-panel"):
+            yield Label(f"Saved runs · {_one_line(self.workflow_id)} · read-only", markup=False)
+            yield Label("", id="workflow-runs-notice", markup=False)
+            with VerticalScroll(id="workflow-runs-body", can_focus=True):
+                yield Label("", id="workflow-runs-rows", markup=False)
+            yield Label("↑↓ scroll · R refresh · Esc back", markup=False)
+
+    def on_mount(self) -> None:
+        self.query_one("#workflow-runs-body", VerticalScroll).focus()
+        self.action_refresh_runs()
+
+    def action_close(self) -> None:
+        self._leaving = True
+        self.workers.cancel_group(self, self._WORKER_GROUP)
+        self.dismiss(None)
+
+    def action_refresh_runs(self) -> None:
+        if self._loading or self._leaving:
+            return
+        self._loading = True
+        self.query_one("#workflow-runs-rows", Label).update("")
+        self.query_one("#workflow-runs-notice", Label).update("Loading saved runs…")
+        self.run_worker(self._load_runs(), group=self._WORKER_GROUP)
+
+    async def _load_runs(self) -> None:
+        try:
+            page = await self.client.workflow_runs(self.workflow_id, limit=self._LIMIT)
+        except MnerysCliError:
+            if not self._leaving and self.is_mounted:
+                self.query_one("#workflow-runs-notice", Label).update(
+                    "Could not confirm this workflow's saved runs. Press R to retry.",
+                )
+            return
+        finally:
+            self._loading = False
+        if self._leaving or not self.is_mounted:
+            return
+        rows = page["runs"]
+        lines = []
+        for row in rows:
+            status = row["status"]
+            fields = [_one_line(row["id"]), _one_line(status or "unknown status")]
+            if status == "queued":
+                fields.append(f"Queued: {_one_line(row.get('queued_at') or row['started_at'] or 'not recorded')}")
+            else:
+                fields.append(f"Started: {_one_line(row['started_at'] or 'not recorded')}")
+            if row["finished_at"]:
+                fields.append(f"Finished: {_one_line(row['finished_at'])}")
+            if row.get("stop_requested"):
+                fields.append("Stop requested; waiting for the worker.")
+            if row.get("worker_lease_expired"):
+                fields.append("Worker lease expired; outcome unconfirmed.")
+            lines.append(" · ".join(fields))
+        self.query_one("#workflow-runs-rows", Label).update("\n".join(lines))
+        self.query_one("#workflow-runs-body", VerticalScroll).scroll_home(animate=False)
+        noun = "run" if len(rows) == 1 else "runs"
+        notice = f"Showing {len(rows)} saved {noun}." if rows else "No saved runs for this workflow."
+        if page["has_more"]:
+            notice += " Older runs are not shown."
+        self.query_one("#workflow-runs-notice", Label).update(notice)
+
+
+def _one_line(value: str) -> str:
+    return " ".join(strip_control(value).split())

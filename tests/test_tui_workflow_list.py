@@ -3,11 +3,13 @@
 from datetime import datetime, timedelta
 
 import httpx
+import pytest
 from sqlalchemy.orm import sessionmaker
-from textual.widgets import Label
+from textual.widgets import Label, OptionList
 
-from core.database import ScheduledTask
+from core.database import ScheduledTask, TaskRun, TaskRunControl, TaskRunLease
 from mnerys_cli.async_client import AsyncGatewayClient
+from mnerys_cli.errors import MnerysCliError
 from mnerys_cli.tui.chat import ChatInput
 from src.gateway_workflow_views import GatewayWorkflowViews
 from tests.remote_gateway.v1_app_router import OWNER, build_v1_app
@@ -17,7 +19,8 @@ from tests.test_tui_archive_native import _screen_contains
 
 async def test_workflow_scope_filters_before_limit_and_never_changes_tasks(tmp_path, monkeypatch):
     app = build_v1_app(monkeypatch, tmp_path, seed_session_id="web-1")
-    ScheduledTask.__table__.create(app.state.test_engine, checkfirst=True)
+    for model in (ScheduledTask, TaskRun, TaskRunLease, TaskRunControl):
+        model.__table__.create(app.state.test_engine, checkfirst=True)
     factory = sessionmaker(bind=app.state.test_engine)
     app.state.gateway_workflow_views = GatewayWorkflowViews(factory)
     instant = datetime(2026, 12, 4, 10)
@@ -31,15 +34,20 @@ async def test_workflow_scope_filters_before_limit_and_never_changes_tasks(tmp_p
                                  created_at=instant + timedelta(seconds=number + 1)))
         db.add(ScheduledTask(id="foreign", name="Foreign workflow", owner="bob",
                              schedule="once", status="paused", created_at=instant))
+        db.flush()
+        db.add(TaskRun(id="queued-exact", task_id="paused", status="queued", started_at=instant))
+        db.add(TaskRun(id="foreign-run", task_id="foreign", status="success", started_at=instant))
 
     gateway = httpx.ASGITransport(app=app)
-    calls, substituted = [], False
+    calls, substituted, unconfirmed_run = [], False, True
 
     async def dispatch(request):
         calls.append((request.method, request.url.path, request.url.params.get("status")))
         if substituted and request.url.path == "/api/v1/workflows":
             # Legacy Gateway ignored the status filter.
             return httpx.Response(200, json={"workflows": [], "has_more": False})
+        if unconfirmed_run and request.url.path == "/api/v1/workflows/paused/runs":
+            return httpx.Response(200, json={"runs": [], "has_more": False})
         return await gateway.handle_async_request(request)
 
     async with AsyncGatewayClient("http://gateway.test", "tok",
@@ -52,16 +60,29 @@ async def test_workflow_scope_filters_before_limit_and_never_changes_tasks(tmp_p
             await pilot.press("f4")
             await _screen_contains(pilot, "Showing 20 active workflows.")
             await _screen_contains(pilot, "More matches exist")
-            content = tui.screen.query_one("#workflow-list-rows", Label)
-            assert "Active workflow 20 · active-20 · next 2026-12-04T10:00:00Z" in str(content.render())
+            workflow_screen = tui.screen
+            content = workflow_screen.query_one("#workflow-list-body", OptionList)
+            assert str(content.get_option_at_index(0).prompt) == (
+                "Active workflow 20 · active-20 · next 2026-12-04T10:00:00Z"
+            )
             substituted = True
             await pilot.press("p")
             await _screen_contains(pilot, "Could not confirm paused workflows.")
-            assert not str(content.render())
+            assert content.option_count == 0
             substituted = False
             await pilot.press("r")
             await _screen_contains(pilot, "Showing 1 paused workflow.")
-            assert str(content.render()) == "[b]Paused orchard[/b] · paused"
+            assert str(content.get_option_at_index(0).prompt) == "[b]Paused orchard[/b] · paused"
+            await pilot.press("enter")
+            await _screen_contains(pilot, "Could not confirm this workflow's saved runs.")
+            assert not str(tui.screen.query_one("#workflow-runs-rows", Label).render())
+            unconfirmed_run = False
+            await pilot.press("r")
+            await _screen_contains(pilot, "queued-exact · queued · Queued: 2026-12-04T10:00:00Z")
+            text = str(tui.screen.query_one("#workflow-runs-rows", Label).render())
+            assert "Started:" not in text and "foreign-run" not in text
+            await pilot.press("escape")
+            assert tui.screen is workflow_screen and content.has_focus and content.highlighted == 0
             await pilot.press("a")
             await _screen_contains(pilot, "Showing 20 active workflows.")
             await pilot.press("escape")
@@ -72,7 +93,26 @@ async def test_workflow_scope_filters_before_limit_and_never_changes_tasks(tmp_p
     assert [status for _, path, status in calls if path == "/api/v1/workflows"] == [
         "active", "paused", "paused", "active",
     ]
+    assert [path for _, path, _ in calls if path.endswith("/runs")] == ["/api/v1/workflows/paused/runs"] * 2
     assert all(method == "GET" for method, _, _ in calls)
     with factory() as db:
         assert db.query(ScheduledTask).count() == 23
         assert db.get(ScheduledTask, "paused").status == "paused"
+
+@pytest.mark.parametrize("response", [
+    {"workflow_id": "another-workflow", "runs": [], "has_more": False},
+    {"workflow_id": "selected", "runs": [{"id": "same"}, {"id": "same"}], "has_more": False},
+    {"workflow_id": "selected", "runs": [{"id": "one"}, {"id": "two"}, {"id": "three"}], "has_more": False},
+    {"workflow_id": "selected", "runs": [], "has_more": True},
+    {"workflow_id": "selected", "runs": [{"id": "one", "started_at": ["not text"]}], "has_more": False},
+])
+async def test_workflow_run_reader_rejects_unconfirmed_receipts(response):
+    def dispatch(request):
+        assert request.method == "GET"
+        assert request.url.path == "/api/v1/workflows/selected/runs"
+        assert request.url.params["limit"] == "2"
+        return httpx.Response(200, json=response)
+
+    async with AsyncGatewayClient("http://gateway.test", "tok", transport=httpx.MockTransport(dispatch)) as client:
+        with pytest.raises(MnerysCliError):
+            await client.workflow_runs("selected", limit=2)

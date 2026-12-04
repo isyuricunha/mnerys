@@ -18,7 +18,7 @@ from pathlib import Path
 import sys
 
 import httpx
-from textual.widgets import ListView, Select
+from textual.widgets import ListView, OptionList, Select
 from mnerys_cli.async_client import AsyncGatewayClient
 from mnerys_cli.tui.app import ConversationLinkScreen, MnerysTui
 from mnerys_cli.tui.chat import ChatInput, ChatScreen, SavedHistoryScreen
@@ -76,11 +76,22 @@ async def main():
             )
             await pilot.press("p")
             await wait_until(
-                lambda: any("Example reminder · reminder" in str(widget.render())
-                            for widget in app.screen.query("#workflow-list-rows")),
+                lambda: any("Showing 1 paused workflow." in str(widget.render())
+                            for widget in app.screen.query("#workflow-list-notice")),
                 "exact paused workflow owned by the signed-in account",
             )
-            assert "Hidden from Alice" not in str(app.screen.query_one("#workflow-list-rows").render())
+            workflow_screen = app.screen
+            workflows = workflow_screen.query_one("#workflow-list-body", OptionList)
+            assert workflows.option_count == 1
+            assert str(workflows.get_option_at_index(0).prompt) == "Example reminder · reminder"
+            await pilot.press("enter")
+            await wait_until(
+                lambda: any("fixture-run · success" in str(widget.render())
+                            for widget in app.screen.query("#workflow-runs-rows")),
+                "exact read-only history from the real Gateway",
+            )
+            await pilot.press("escape")
+            await wait_until(lambda: app.screen is workflow_screen and workflows.has_focus, "workflow list")
             await pilot.press("escape")
             await wait_until(lambda: app.screen is original and focused_chat(original), "composer after workflows")
             assert composer.text == "unsent packaged draft"
