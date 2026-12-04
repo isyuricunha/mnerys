@@ -308,16 +308,24 @@ class ModelScreen(ModalScreen[str]):
 
     async def on_mount(self) -> None:
         await self._populate_routes()
+        if self.list_view.index is None:
+            self.notice.update("No saved route is in the current list. Use the arrow keys to select a route.")
         self.list_view.focus()
 
     async def _populate_routes(self) -> None:
+        current_index = None
         for index, route in enumerate(self.routes):
-            marker = "▸" if (route.model, route.endpoint_id) == self.current else " "
+            is_current = (route.model, route.endpoint_id) == self.current
+            if is_current:
+                current_index = index
+            marker = "▸" if is_current else " "
             label = " · ".join(part for part in (route.host, route.endpoint_id) if part)
             await self.list_view.append(ListItem(
                 Label(f"{marker} {safe_markup(route.model)}  [class='help-line']{safe_markup(label)}[/]", markup=True),
                 id=f"model-{index}",
             ))
+        # A same-name model on a different endpoint is not the saved route.
+        self.list_view.index = current_index
 
     async def action_close(self) -> None:
         self.dismiss(None)
@@ -348,7 +356,11 @@ class ModelScreen(ModalScreen[str]):
         self.routes, self.revision = routes, revision
         self.current = settings.get("model"), settings.get("endpoint_id")
         await self._populate_routes()
-        self.notice.update("Routes refreshed. Select a route to make a change.")
+        self.notice.update(
+            "Routes refreshed. Select a different route to make a change."
+            if self.list_view.index is not None else
+            "Routes refreshed. No saved route is in the current list. Use the arrow keys to select a route."
+        )
         self._attempted = False
         self.list_view.disabled = False
         self.list_view.focus()
@@ -361,6 +373,9 @@ class ModelScreen(ModalScreen[str]):
             index = int(str(selected.id).removeprefix("model-"))
             route = self.routes[index]
         except (ValueError, IndexError):
+            return
+        if (route.model, route.endpoint_id) == self.current:
+            self.notice.update("Already saved. Select a different route to make a change.")
             return
         self._attempted = True
         self.list_view.disabled = True

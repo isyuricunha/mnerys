@@ -59,7 +59,8 @@ def _session_gateway() -> tuple[AsyncGatewayClient, dict]:
                         "endpoint_id": body["endpoint_id"], "revision": body["expected_revision"] + 1})
         if path == "/api/v1/sessions/s1/settings" and method == "GET":
             state["settings"].append(path)
-            return _ok({"id": "s1", "model": "m1", "endpoint_id": "route-a",
+            model, endpoint = state.get("saved_route", ("m1", "route-a"))
+            return _ok({"id": "s1", "model": model, "endpoint_id": endpoint,
                         "revision": state.get("revision", 4)})
         if path.startswith("/api/v1/sessions/s") and path.endswith("/limits") and method == "GET":
             session_id = path.split("/")[-2]
@@ -276,6 +277,40 @@ async def test_model_change_is_server_validated_and_updates_the_header():
         assert state["patched"][-1] == ("s1", {
             "model": "vendor/new", "endpoint_id": "route-d", "expected_revision": 4,
         })
+
+async def test_model_picker_highlights_exact_saved_route_and_never_guesses_a_replacement():
+    client, state = _session_gateway()
+    state["saved_route"] = ("vendor/new", "route-d")
+    app = _Harness(client)
+    async with app.run_test(size=(110, 36)) as pilot:
+        await _settle(pilot, "model m1")
+        draft = app.screen.query_one(ChatInput)
+        draft.text = "keep this draft"
+        await pilot.press("ctrl+s", "c")
+        await _settle(pilot, "route-d")
+        picker = app.screen
+        assert picker.list_view.highlighted_child.id == "model-3"
+        await pilot.press("enter")
+        await _settle(pilot, "Already saved")
+        assert not state["patched"]
+
+        # The saved endpoint is no longer in this account's visible catalog.
+        # A route with the same name is not the saved route.
+        state.update(route_disappeared=True, revision=5)
+        await pilot.press("r")
+        await _settle(pilot, "No saved route is in the current list")
+        assert picker.list_view.highlighted_child is None
+        await pilot.press("enter")
+        assert not state["patched"]
+        await pilot.press("down", "down", "down", "enter")
+        await _settle(pilot, "model vendor/new")
+        assert state["patched"] == [("s1", {
+            "model": "vendor/new", "endpoint_id": "route-c", "expected_revision": 5,
+        })]
+        await pilot.press("escape")
+        await pilot.pause()
+        assert draft.text == "keep this draft" and draft.has_focus
+
 
 async def test_failed_model_selection_requires_refresh_then_explicit_new_choice():
     client, state = _session_gateway()
