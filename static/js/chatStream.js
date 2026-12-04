@@ -7,7 +7,7 @@ import Storage from './storage.js';
 import themeModule from './theme.js?v=20260911organsrain1';
 import markdownModule from './markdown.js';
 import sessionModule from './sessions.js';
-import documentModule from './document.js?v=20260916docctx2';
+import documentModule from './document.js?v=20261204archiveload1';
 
 /**
  * Handle a ui_control SSE event — AI-driven UI manipulation.
@@ -142,7 +142,7 @@ export function handleUIControl(uiData) {
     } else if (uiEvent === 'open_panel' || uiData.ui_event === 'open_panel') {
       var panel = uiData.panel;
       if (panel === 'documents') {
-        import('./documentLibrary.js?v=20260911librarybulkdelete1').then(function(mod) {
+        import('./documentLibrary.js?v=20261204archiveload1').then(function(mod) {
           var fn = mod.openLibrary || (mod.default && mod.default.openLibrary);
           if (fn) fn();
         }).catch(function(){});

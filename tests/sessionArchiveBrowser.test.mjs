@@ -32,6 +32,67 @@ test('restoring archived chats reports rejected items and uses the actual route 
     for (const name of Object.keys(ids)) {
       await page.locator('#doclib-arc-grid').getByText(name, { exact: true }).waitFor();
     }
+    const archivedGrid = page.locator('#doclib-arc-grid');
+    const restoredName = 'Fallback archive fixture';
+    const restoredRow = archivedGrid.getByText(restoredName, { exact: true });
+    const otherRow = archivedGrid.getByText('Unconfirmed archive fixture', { exact: true });
+    const archivedList = url => url.pathname === '/api/sessions/archived';
+    const setArchived = async archived => {
+      const receipt = await context.request.post(base + '/api/session/' + ids[restoredName]
+        + (archived ? '/archive' : '/unarchive'), {
+        headers: { Origin: base, 'Sec-Fetch-Site': 'same-origin' },
+      });
+      assert.equal(receipt.status(), 200);
+      assert.equal((await receipt.json()).status, archived ? 'archived' : 'unarchived');
+    };
+    let releaseOld;
+    let sawSnapshot;
+    const oldHeld = new Promise(resolve => { releaseOld = resolve; });
+    const snapshotReceived = new Promise(resolve => { sawSnapshot = resolve; });
+    await page.route(archivedList, async route => {
+      const response = await route.fetch();
+      sawSnapshot(response);
+      await oldHeld;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    const closeLibrary = async () => {
+      await page.evaluate(() => window.documentModule.closeLibrary());
+      // On touch viewports the closing animation can outlast the action.
+      await page.locator('#doclib-modal').waitFor({ state: 'detached' });
+    };
+    const openLibrary = () => page.evaluate(() => window.documentModule.openLibrary({ tab: 'archive' }));
+    try {
+      await closeLibrary();
+      await openLibrary();
+      const snapshot = await snapshotReceived;
+      assert.ok((await snapshot.json()).sessions.some(s => s.id === ids[restoredName]));
+      await closeLibrary();
+      await setArchived(false);
+      await openLibrary();
+      await otherRow.waitFor();
+      assert.equal(await restoredRow.count(), 0);
+      const oldResponse = page.waitForResponse(res => archivedList(new URL(res.url())));
+      releaseOld();
+      assert.equal(await (await oldResponse).finished(), null);
+      await page.evaluate(() => new Promise(resolve =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await restoredRow.count(), 0, 'an old Archive response must not resurrect a restored row');
+      await otherRow.waitFor();
+    } finally {
+      releaseOld();
+    }
+    await closeLibrary();
+    await setArchived(true);
+    await openLibrary();
+    await restoredRow.waitFor();
+    const libraryCount = await page.evaluate(() => {
+      window.documentModule.closeLibrary();
+      window.documentModule.openLibrary({ tab: 'archive' });
+      return document.querySelectorAll('#doclib-modal').length;
+    });
+    assert.equal(libraryCount, 1, 'rapid reopen must not duplicate the closing modal IDs');
+    await restoredRow.waitFor();
+
     const select = page.locator('#doclib-arc-select-btn');
     if (mobile) await select.tap(); else await select.click();
     for (const name of ['Confirmed archive fixture', 'Unconfirmed archive fixture']) {

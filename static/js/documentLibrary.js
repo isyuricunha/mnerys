@@ -1829,6 +1829,10 @@ function _setLibraryCountChipContent(chip, label, count) {
         return;
       }
     }
+    // The closing animation owns the previous element, but a new Library
+    // must not coexist with its IDs if opened before that animation ends.
+    const closing = document.getElementById('doclib-modal');
+    if (closing?.querySelector('.modal-content.modal-closing')) closing.remove();
     _libraryOpen = true;
     _libraryImportMode = !!(opts && opts.import);
     _librarySelectMode = false;
@@ -2577,10 +2581,17 @@ function _setLibraryCountChipContent(chip, label, count) {
     const _arcSelected = new Set();
     let _arcModelFilter = '';
     let _arcTypeFilter = '';   // '', 'chats', 'documents', 'research'
+    let _arcLoad = 0;
 
     function _renderLibArchive() {
-      const grid = document.getElementById('doclib-arc-grid');
-      if (!grid) return;
+      const grid = modal.querySelector('#doclib-arc-grid');
+      const load = ++_arcLoad;
+      // An earlier fetch belongs to its own modal and tab visit, not to a
+      // reopened Archive that happens to use the same element IDs.
+      const isCurrent = () => load === _arcLoad && grid?.isConnected
+        && _activeLibTab === 'archive' && !modal.classList.contains('hidden')
+        && !modal.querySelector('.modal-content.modal-closing');
+      if (!isCurrent()) return;
       grid.innerHTML = '';
       grid.appendChild(spinnerModule.createLoadingRow('Loading…'));
       // Archive tab is the home for ALL archived items — chats, documents, and
@@ -2590,6 +2601,7 @@ function _setLibraryCountChipContent(chip, label, count) {
         fetch(API_BASE + '/api/documents/library?archived=true&limit=50', { credentials: 'same-origin' }).then(r => r.json()).catch(() => ({})),
         fetch('/api/research/library?archived=true', { credentials: 'same-origin' }).then(r => r.json()).catch(() => ({})),
       ]).then(([s, d, r]) => {
+        if (!isCurrent()) return;
         // These are all archived by definition — flag them so the expanded
         // chat preview hides its (redundant) "Archive" button.
         _arcSessions = (s.sessions || []).map(x => ({ ...x, archived: true }));
@@ -2597,7 +2609,9 @@ function _setLibraryCountChipContent(chip, label, count) {
         _arcResearch = (r.research || []).map(x => ({ ...x, archived: true }));
         _renderArcGrid();
         _renderArcChips();
-      }).catch(() => { grid.innerHTML = '<div class="doclib-empty">Failed to load</div>'; });
+      }).catch(() => {
+        if (isCurrent()) grid.innerHTML = '<div class="doclib-empty">Failed to load</div>';
+      });
     }
 
     // Inline expand/collapse for an archived DOCUMENT card (chat-style). Loads
