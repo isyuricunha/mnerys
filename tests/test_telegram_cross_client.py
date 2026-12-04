@@ -411,6 +411,17 @@ def _exercise_native_telegram(live_env, tmp_path, scenario):
                 assert json.loads(cli("turns", "list", "--session", sid, "--json"))["turns"] == []
                 assert browser.get(f"/api/v1/sessions/{sid}").json()["history"] == []
                 replies_prefix += 1
+            if relinked:
+                pending = browser.post("/api/v1/telegram/pairing/start", json={"session_id": sid})
+                assert pending.status_code == 201
+                pending_offer = pending.json()
+                pending_start, = parse_qs(urlsplit(pending_offer["start_url"]).query)["start"]
+                state.input(32, "/start " + pending_start)
+                _until(lambda: len(state.snapshot()[0]) == 2, "second pairing challenge before unlink")
+                pending_challenge = state.snapshot()[0][-1]
+                assert pending_challenge.startswith("Mnerys verification code: ")
+                replies_prefix += 1
+
             document = (FILE_KEY, "input.txt", "text/plain") if with_document else None
             original = state.input(33, QUESTION, document=document, photo=with_photo)
 
@@ -532,6 +543,12 @@ def _exercise_native_telegram(live_env, tmp_path, scenario):
                 return
 
             if relinked:
+                assert browser.get(links_url, params={"session_id": sid}).json()["links"] == []
+                stale = browser.post("/api/v1/telegram/pairing/confirm", json={
+                    "session_id": sid, "pairing_id": pending_offer["pairing_id"],
+                    "verification_code": pending_challenge.rsplit(" ", 1)[1],
+                })
+                assert stale.status_code == 409
                 assert browser.get(links_url, params={"session_id": sid}).json()["links"] == []
                 pair = browser.post("/api/v1/telegram/pairing/start", json={"session_id": sid})
                 assert pair.status_code == 201

@@ -239,11 +239,21 @@ class SqlTelegramEnrollment:
             # An authenticated owner may revoke their own stale link using
             # another valid session. Other owners cannot clear it by pairing.
             session = self._owner_session(db, owner_proof)
-            return db.query(TelegramSessionLink).filter(
+            removed = db.query(TelegramSessionLink).filter(
                 TelegramSessionLink.bot_id == self._bot, TelegramSessionLink.sender_id == sender,
                 TelegramSessionLink.chat_id == sender, TelegramSessionLink.thread_key == 0,
                 TelegramSessionLink.owner == session.owner,
                 TelegramSessionLink.session_id == expected_session_id,
                 TelegramSessionLink.incarnation_id == expected_incarnation_id,
                 TelegramSessionLink.link_id == expected_link_id,
-            ).delete(synchronize_session=False) == 1
+            ).delete(synchronize_session=False)
+            if removed != 1:
+                return False
+            # The exact unlink and invalidation commit together. A stale
+            # unlink must not clear any pairing confirmations for a new link.
+            db.query(TelegramEnrollment).filter(
+                TelegramEnrollment.bot_id == self._bot,
+                TelegramEnrollment.owner == session.owner,
+                TelegramEnrollment.sender_id == sender,
+            ).delete(synchronize_session=False)
+            return True

@@ -3,7 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 
 from core.database import Base, Session, TelegramEnrollment, TelegramSessionLink
@@ -164,3 +165,78 @@ def test_stale_session_does_not_come_back_after_recreation_and_owner_can_revoke(
     assert not enrollment.revoke(proof, ALICE_ID, **(revoke | {"expected_incarnation_id": "new-epoch"}))
     assert enrollment.revoke(_proof("alice", "another"), ALICE_ID, **revoke)
     assert not enrollment.revoke(proof, ALICE_ID, **revoke)
+
+
+def test_unlink_invalidates_only_pending_confirmations_for_the_revoked_owner_route(store):
+    enrollment, factory, wall_clock = store
+    scope = (ALICE_ID, ALICE_ID, None)
+    owner = _proof()
+    another = _proof("alice", "another")
+    bob = _proof("bob", "two")
+    other_bot = SqlTelegramEnrollment(factory, BOT + 1, clock=lambda: wall_clock[0])
+
+    def claimed(principal, sender=ALICE_ID, *, pairing=enrollment):
+        offer = pairing.begin(principal)
+        receipt = pairing.claim(_claim(offer, sender, bot_id=pairing.bot_id))
+        return offer.id, receipt.verification_code
+
+    linked = enrollment.confirm(owner, *claimed(owner))
+    stale = claimed(another)
+    same_owner_different_sender = claimed(owner, 83)
+    other_owner = claimed(bob)
+    other_bot_offer = claimed(owner, pairing=other_bot)
+    unlink = {
+        "expected_session_id": "one",
+        "expected_incarnation_id": "one-epoch",
+        "expected_link_id": linked.link_id,
+    }
+
+    assert not enrollment.revoke(bob, ALICE_ID, **unlink)
+    assert not enrollment.revoke(another, ALICE_ID, **(unlink | {"expected_link_id": "b" * 32}))
+    with factory() as db:
+        assert db.get(TelegramEnrollment, stale[0]) is not None
+    assert enrollment.get(scope) == linked
+    assert enrollment.revoke(another, ALICE_ID, **unlink)
+
+    restarted = SqlTelegramEnrollment(factory, BOT, clock=lambda: wall_clock[0])
+    with pytest.raises(TelegramEnrollmentDenied, match="could not be confirmed"):
+        restarted.confirm(another, *stale)
+    assert restarted.get(scope) is None
+    with factory() as db:
+        for preserved in (same_owner_different_sender, other_owner, other_bot_offer):
+            assert db.get(TelegramEnrollment, preserved[0]) is not None
+
+    new_link = restarted.confirm(another, *claimed(another, pairing=restarted))
+    assert new_link.link_id != linked.link_id
+    assert restarted.get(scope) == new_link
+    assert not restarted.revoke(another, ALICE_ID, **unlink)
+    assert restarted.get(scope) == new_link
+
+
+def test_unlink_rolls_back_if_pending_confirmation_cleanup_fails(store):
+    enrollment, factory, _ = store
+    owner = _proof()
+    prior = enrollment.begin(owner)
+    confirmed = enrollment.claim(_claim(prior))
+    link = enrollment.confirm(owner, prior.id, confirmed.verification_code)
+    pending = enrollment.begin(owner)
+    enrollment.claim(_claim(pending))
+
+    def fail_cleanup(_conn, _cursor, statement, _params, _context, _executemany):
+        if statement.startswith("DELETE FROM telegram_enrollments"):
+            raise SQLAlchemyError("synthetic cleanup failure")
+
+    engine = factory.kw["bind"]
+    event.listen(engine, "before_cursor_execute", fail_cleanup)
+    try:
+        with pytest.raises(SQLAlchemyError, match="synthetic cleanup failure"):
+            enrollment.revoke(
+                owner, ALICE_ID, expected_session_id="one",
+                expected_incarnation_id="one-epoch", expected_link_id=link.link_id,
+            )
+    finally:
+        event.remove(engine, "before_cursor_execute", fail_cleanup)
+
+    assert enrollment.get((ALICE_ID, ALICE_ID, None)) == link
+    with factory() as db:
+        assert db.get(TelegramEnrollment, pending.id) is not None
