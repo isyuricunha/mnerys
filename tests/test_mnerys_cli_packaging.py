@@ -91,8 +91,10 @@ def test_remote_only_install_brings_no_server_stack(tmp_path, built_distribution
     installed = {p.name for p in site_packages.iterdir() if p.is_dir()}
     assert "mnerys_cli" in installed
     assert "httpx" in installed
-    for weapon in ("fastapi", "uvicorn", "sqlalchemy", "pydantic"):
-        assert weapon not in installed, f"server dependency leaked: {weapon}"
+    for optional_dependency in ("fastapi", "uvicorn", "sqlalchemy", "pydantic", "textual"):
+        assert optional_dependency not in installed
+    (license_file,) = site_packages.glob("mnerys_cli-*.dist-info/licenses/LICENSE")
+    assert license_file.read_bytes() == (REPO / "LICENSE").read_bytes()
     # The installed module must not import the repository tree.
     probe = _run(
         [str(exe), "-c",
@@ -182,6 +184,35 @@ def test_wheel_and_sdist_metadata_agree(built_distributions):
     assert wheel_metadata["Requires-Python"] == sdist_metadata["Requires-Python"] == ">=3.11"
 
 
+def _assert_wheel_license(wheel: Path, expected: bytes) -> None:
+    metadata = _wheel_core_metadata(wheel)
+    assert metadata["License-Expression"] == "AGPL-3.0-only"
+    assert metadata.get_all("License-File") == ["LICENSE"]
+    with zipfile.ZipFile(wheel) as archive:
+        (license_name,) = [
+            name for name in archive.namelist()
+            if name.endswith(".dist-info/licenses/LICENSE")
+        ]
+        assert archive.read(license_name) == expected
+
+
+def test_distributions_include_the_canonical_license(built_distributions):
+    wheel, sdist = built_distributions
+    expected = (REPO / "LICENSE").read_bytes()
+    metadata = _sdist_pkginfo(sdist)
+    assert metadata["License-Expression"] == "AGPL-3.0-only"
+    assert metadata.get_all("License-File") == ["LICENSE"]
+    with tarfile.open(sdist) as archive:
+        (member,) = [
+            entry for entry in archive.getmembers()
+            if entry.isfile() and entry.name.split("/")[1:] == ["LICENSE"]
+        ]
+        stream = archive.extractfile(member)
+        assert stream is not None
+        assert stream.read() == expected
+    _assert_wheel_license(wheel, expected)
+
+
 def test_repository_tree_builds_are_identifiable_development_builds(
     built_distributions,
 ):
@@ -244,6 +275,7 @@ def test_sdist_rebuilds_the_same_version_without_git(built_distributions, tmp_pa
     assert rebuilt["Name"] == source["Name"] == "mnerys-cli"
     assert rebuilt["Version"] == source["Version"]
     assert rebuilt["Requires-Python"] == source["Requires-Python"] == ">=3.11"
+    _assert_wheel_license(rebuilt_wheel, (REPO / "LICENSE").read_bytes())
 
 
 def test_reinstall_preserves_profiles_and_tokens(built_distributions, tmp_path):

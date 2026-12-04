@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.25", "hatch-vcs>=0.5"]
+requires = ["hatchling>=1.27", "hatch-vcs>=0.5"]
 build-backend = "hatchling.build"
 
 [project]
@@ -8,14 +8,15 @@ dynamic = ["version"]
 description = "Mnerys command line client: authenticated turns against the shared Gateway."
 readme = "README.md"
 requires-python = ">=3.11"
-license = { text = "AGPL-3.0-only" }
+license = "AGPL-3.0-only"
+# Keep the self-contained package copy byte-for-byte equal to the root LICENSE.
+license-files = ["LICENSE"]
 authors = [{ name = "Yuri Cunha", email = "isyuricunha@duck.com" }]
 keywords = ["mnerys", "ai", "gateway", "cli"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
   "Intended Audience :: Developers",
-  "License :: OSI Approved :: GNU Affero General Public License v3",
   "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
