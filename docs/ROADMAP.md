@@ -1329,6 +1329,14 @@ does not inherit interactive browser stop authority for general workflows.
 A native Chromium test delays the matching pending-stop response; returning
 to Tasks keeps that tab visible while the pending confirmation still appears.
 The response is a browser fixture, not a test of worker cancellation.
+A separate native Gateway/worker rehearsal stops the inert fixture
+process before acknowledgment and advances its disposable lease to
+expiry. Web and CLI show an unconfirmed worker outcome while the
+lease is expired. A fresh process runs recovery twice without starting
+another action and stores an aborted receipt with delivery still
+uncertain. The schedule stays paused. After recovery, read-only clients
+show only `aborted`; carrying the durable uncertainty into those
+views without exposing private error text remains open.
 
 - Align Web, CLI, TUI and Telegram authentication, permissions, agent
   selection, model/account profiles, CWD, approval policy, YOLO state,
