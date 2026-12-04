@@ -1,4 +1,4 @@
-"""Tests for the native Mnerys preview smoke script (no network access)."""
+"""Tests for the native preview smoke script using stubs and loopback only."""
 import importlib.util
 from pathlib import Path
 from http.client import IncompleteRead
@@ -14,7 +14,6 @@ import pytest
 
 from tests.helpers.accounts import new_fixture_password
 from tests.test_mcp_native_live import _native_app
-from tests.test_mnerys_cli_live_gateway import live_env
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/check_native_preview.py"
@@ -127,14 +126,23 @@ def test_smoke_refuses_to_follow_a_redirect_to_a_different_path():
     assert seen == ["/api/health"]
 
 
-def test_smoke_verifies_the_source_of_an_authenticated_native_application(live_env, tmp_path):
+def test_smoke_verifies_the_source_of_an_authenticated_native_application(tmp_path):
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, timeout=5).strip()
     account = {"username": "fixture-preview-owner", "password": new_fixture_password()}
-    with _native_app(live_env["entry"], tmp_path) as (web, _cli, endpoint):
+    # This is the native server witness; no CLI is invoked, so building a
+    # CLI wheel and starting the separate Gateway fixture are unnecessary.
+    with _native_app(None, tmp_path) as (web, _cli, endpoint):
         assert web.post("/api/auth/setup", json=account).status_code == 200
         assert smoke.check_preview(endpoint, expect_source=commit) == {
             "health": "ok", "login": "ok", "readiness_auth": "enforced", "source_commit": commit,
         }
+        assert web.post("/api/auth/login", json=account).status_code == 200
+        readiness = web.get("/api/ready")
+        assert readiness.status_code == 200
+        assert readiness.json()["ready"] is True
+        checks = readiness.json()["checks"]
+        assert checks["database"]["ok"] is True
+        assert checks["data_dir"]["ok"] is True
 
 
 def test_preview_failure_does_not_print_partial_transport_metadata(monkeypatch):
