@@ -80,14 +80,20 @@ async def wait_until(predicate, phase):
         raise AssertionError("Packaged TUI did not reach " + phase) from None
 
 
+def focused_chat(screen):
+    # Textual can select the screen before composing its children. Until a
+    # composer actually has focus, keep waiting rather than querying for it.
+    focused = screen.focused if isinstance(screen, ChatScreen) else None
+    return isinstance(focused, ChatInput) and focused.has_focus
+
+
 async def main():
     endpoint = os.environ["MNERYS_RECEIPT_ENDPOINT"]
     expected = json.loads(os.environ["MNERYS_RECEIPT_ROWS"])
     async with AsyncGatewayClient(endpoint, sys.stdin.readline().strip()) as client:
         app = MnerysTui(client, endpoint)
         async with app.run_test(size=(84, 24)) as pilot:
-            await wait_until(lambda: isinstance(app.screen, ChatScreen)
-                             and app.screen.query_one(ChatInput).has_focus, "chat")
+            await wait_until(lambda: focused_chat(app.screen), "focused conversation composer")
             original = app.screen
             assert original.session_id == os.environ["MNERYS_RECEIPT_SESSION"]
             await pilot.press("f7")
@@ -102,8 +108,7 @@ async def main():
                 " · ".join((row["name"], row["status"], row["timestamp"])) for row in expected
             ]
             await pilot.press("escape")
-            await wait_until(lambda: app.screen is original and original.query_one(ChatInput).has_focus,
-                             "composer restored")
+            await wait_until(lambda: app.screen is original and focused_chat(original), "composer restored")
 
 
 asyncio.run(main())
