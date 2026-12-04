@@ -170,3 +170,57 @@ def test_run_history_distinguishes_exact_expired_lease_from_legacy_or_terminal(i
     assert rows["running"]["finished_at"] is None and "stop_requested" not in rows["running"]
     assert rows["legacy"]["status"] == "running" and "worker_lease_expired" not in rows["legacy"]
     assert rows["terminal"]["status"] == "aborted" and "worker_lease_expired" not in rows["terminal"]
+
+
+def test_recovered_outcome_is_durable_without_disclosing_recovery_text(tmp_path):
+    from src.database_schema import TaskRunUnconfirmedOutcome
+
+    url = f"sqlite:///{tmp_path / 'workflow-upgrade.db'}"
+    instant = datetime(2090, 12, 3, 21, 6)
+    engine = create_engine(url)
+    factory = sessionmaker(bind=engine)
+    outcome = TaskRunUnconfirmedOutcome.__table__
+    try:
+        # Model an existing release's schema and saved data before opening it
+        # with the candidate's canonical additive create_all initialization.
+        Base.metadata.create_all(engine, tables=[table for table in Base.metadata.sorted_tables if table is not outcome])
+        with factory.begin() as db:
+            for name, owner in (("legacy", "alice"), ("leased", "alice"), ("private", "bob")):
+                db.add(ScheduledTask(id=name, owner=owner, name=name, schedule="once",
+                                     status="active", next_run=instant))
+            db.flush()
+            for name, task, status in (
+                ("existing", "legacy", "aborted"),
+                ("legacy-running", "legacy", "running"),
+                ("expired-running", "leased", "running"),
+                ("expired-queued", "leased", "queued"),
+                ("confirmed", "leased", "aborted"),
+                ("private-running", "private", "running"),
+            ):
+                db.add(TaskRun(id=name, task_id=task, started_at=instant, status=status,
+                               error="delivery may have occurred" if name == "existing" else None))
+            db.flush()
+            for name in ("expired-running", "expired-queued", "private-running"):
+                db.add(TaskRunLease(run_id=name, holder="fixture", scheduled_for=instant,
+                                    expires_epoch=task_run_leases.db_epoch(db)))
+        Base.metadata.create_all(engine)
+        for _ in range(2):
+            assert task_run_leases.recover(factory, lambda: instant + timedelta(seconds=2), include_legacy=True)
+    finally:
+        engine.dispose()
+
+    engine = create_engine(url)
+    try:
+        views = GatewayWorkflowViews(sessionmaker(bind=engine))
+        assert views.runs("alice", "private", limit=10) is None
+        for workflow, uncertain in (("leased", {"expired-running"}), ("legacy", {"legacy-running"}),
+                                    ("private", {"private-running"})):
+            data = views.runs("bob" if workflow == "private" else "alice", workflow, limit=10)
+            assert {row["id"] for row in data["runs"] if row.get("worker_outcome_unconfirmed") is True} == uncertain
+            for row in data["runs"]:
+                assert row["status"] == "aborted"
+                assert "worker_lease_expired" not in row and "error" not in row
+                if row["id"] not in uncertain:
+                    assert "worker_outcome_unconfirmed" not in row
+    finally:
+        engine.dispose()

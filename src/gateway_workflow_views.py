@@ -5,6 +5,7 @@ from datetime import timezone
 from sqlalchemy import func, select
 
 from core.database import NotificationLog, ScheduledTask, TaskRun, TaskRunLease
+from src.database_schema import TaskRunUnconfirmedOutcome
 from src.gateway_reminders import legacy_task_scope, visible_notification_scope
 from src.task_run_leases import ACTIVE_STATUSES, db_epoch, live_pending_stop
 
@@ -52,6 +53,9 @@ class GatewayWorkflowViews:
                 ScheduledTask.status, ScheduledTask.next_run, TaskRun.id,
                 TaskRun.started_at, TaskRun.finished_at, TaskRun.status,
                 live_pending_stop(db, TaskRun.id),
+                select(TaskRunUnconfirmedOutcome.run_id).where(
+                    TaskRunUnconfirmedOutcome.run_id == TaskRun.id,
+                ).correlate(TaskRun).exists(),
                 select(TaskRunLease.run_id).where(
                     TaskRunLease.run_id == TaskRun.id,
                     TaskRunLease.expires_epoch <= db_epoch(db),
@@ -72,9 +76,10 @@ class GatewayWorkflowViews:
                  "started_at": None if run_status == "queued" else _timestamp(started_at),
                  **({"queued_at": _timestamp(started_at)} if run_status == "queued" else {}),
                  "finished_at": _timestamp(finished_at),
+                 **({"worker_outcome_unconfirmed": True} if unconfirmed and run_status == "aborted" else {}),
                  **({"worker_lease_expired": True} if expired and run_status in ACTIVE_STATUSES else {}),
                  **({"stop_requested": True} if pending and not expired and run_status in ACTIVE_STATUSES else {})}
-                for _, _, identifier, started_at, finished_at, run_status, pending, expired in rows[:limit]
+                for _, _, identifier, started_at, finished_at, run_status, pending, unconfirmed, expired in rows[:limit]
                 if identifier is not None
             ],
             "has_more": len(rows) > limit,

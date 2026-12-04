@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import BigInteger, case, cast, extract, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
-from src.database_schema import ScheduledTask, TaskRun, TaskRunControl, TaskRunLease
+from src.database_schema import ScheduledTask, TaskRun, TaskRunControl, TaskRunLease, TaskRunUnconfirmedOutcome
 
 logger = logging.getLogger(__name__)
 
@@ -241,13 +241,18 @@ def recover(session_factory, utcnow, *, include_legacy: bool = False) -> bool:
                     f"Server restarted while task was {status}" if holder is None
                     else f"Worker ownership expired while task was {status}"
                 )
-                if status == "running" and (holder is not None or pause_once):
+                outcome_unconfirmed = status == "running" and (holder is not None or pause_once)
+                if outcome_unconfirmed:
                     why += "; delivery may have occurred. Check before rerunning."
                 if receipt.update({
                     TaskRun.status: "aborted", TaskRun.error: why, TaskRun.finished_at: now,
                 }, synchronize_session=False) != 1:
                     db.rollback()
                     continue
+                if outcome_unconfirmed:
+                    # Commit the marker with the terminal receipt, never from
+                    # the preceding scan or by interpreting the error text.
+                    db.add(TaskRunUnconfirmedOutcome(run_id=run_id))
                 if task is not None:
                     # Preserve an edit that raced with reconciliation.
                     unchanged = task_query.filter(
