@@ -1228,6 +1228,7 @@ without resetting historical release accomplishments.**
 - Maintain the distinct [installation profiles](deployment/INSTALLATION_PROFILES.md) for the **lightweight remote CLI/TUI client**, **native full server**, and **optional Docker Compose**. Validate each profile on a clean machine before closing M7.
 - Maintain a persistent private preview over Tailscale with a stable endpoint, real checks, controlled restarts and verified rollback. **Strict zero downtime is not a requirement.**
 - Provide backup/restore and upgrade/migration paths for each supported persistence backend. Test PostgreSQL 17 restoration rather than assuming backup files are usable.
+- PostgreSQL 17 schema initialization and the SQLite-to-PostgreSQL migration rehearsal use separate disposable databases. The migration still refuses a populated target.
 - Define stable CLI configuration and API compatibility/versioning before public distribution.
 - Use Conventional Commits and GitHub Actions + semantic-release starting from `0.1.0`, when release criteria are met. Maintain version-family container tags such as `v0`, `v1` and `v2` in addition to immutable version tags.
 - Preserve AGPL-3.0 obligations and third-party notices. Keep the mascot artwork under its separate license.

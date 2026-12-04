@@ -64,7 +64,15 @@ The source and destination may contain private user conversations, settings and 
 
 ## Test coverage
 
-The optional integration tests in `tests/test_postgresql_support.py` and `tests/test_sqlite_postgres_migration.py` use a disposable PostgreSQL 17 database. They verify schema creation, repeat initialization, constraints, sessions/messages CRUD, transactionally copied data and safety blocks. A dedicated CI workflow provisions a temporary PostgreSQL 17 test service, with generated credentials, then destroys it.
+The optional integration tests in `tests/test_postgresql_support.py` and
+`tests/test_sqlite_postgres_migration.py` use separate disposable PostgreSQL 17
+databases. The first verifies fresh schema creation, repeat initialization,
+constraints, and session/message CRUD using `MNERYS_TEST_POSTGRES_URL`.
+The second uses `MNERYS_TEST_PG_MIGRATION_URL`, a dedicated empty loopback
+database and owner named `mnerys_test_migration`, to verify the migration
+preflight and transactional copy. Neither test initializes the other's
+target or relaxes the empty-target rule. CI provisions both databases with
+temporary credentials in a local PostgreSQL service, then destroys it.
 
 Run the unit portion locally (PostgreSQL integration is skipped if no disposable URL is supplied):
 

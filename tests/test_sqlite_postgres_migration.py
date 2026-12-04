@@ -81,16 +81,17 @@ def test_storage_projection_rejects_nonempty_plaintext_in_encrypted_fields():
 
 
 def test_migrate_synthetic_sqlite_to_pg17(tmp_path, monkeypatch):
-    url = os.environ.get("MNERYS_TEST_POSTGRES_URL")
+    url = os.environ.get("MNERYS_TEST_PG_MIGRATION_URL")
     if not url:
-        pytest.skip("Requires disposable PostgreSQL 17 database")
+        pytest.skip("Requires the dedicated disposable PostgreSQL 17 migration target")
     parsed = make_url(url)
     if (
         parsed.get_backend_name() != "postgresql"
-        or not parsed.database
-        or not parsed.database.startswith("mnerys_test_")
-        or parsed.host != "localhost"
+        or parsed.database != "mnerys_test_migration"
+        or parsed.username != "mnerys_test_migration"
+        or parsed.host not in {"localhost", "127.0.0.1"}
         or not 1024 <= int(parsed.port or 0) <= 65535
+        or parsed.query
     ):
         pytest.fail("Refusing non-isolated PostgreSQL migration target")
 
@@ -132,6 +133,11 @@ def test_migrate_synthetic_sqlite_to_pg17(tmp_path, monkeypatch):
     assert verified["result"] == "migrated"
     assert verified["source_unchanged"] is True
     assert verified["rows_verified"] == check["rows"]
+
+    # Isolation is a harness property, not permission for the migrator to
+    # replace a populated database. The successfully copied data stays put.
+    with pytest.raises(MigrationError, match="target is not empty"):
+        migrate(sqlite_file, url, apply=True, writer_stopped=True)
 
     postgres = create_engine(url)
     with postgres.connect() as conn:

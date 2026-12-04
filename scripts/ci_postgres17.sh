@@ -52,11 +52,19 @@ fi
 
 # No credentials are written to disk or printed into the workflow logs.
 export MNERYS_TEST_POSTGRES_URL="postgresql+psycopg2://mnerys_test:${secret}@localhost:${port}/mnerys_test_ci"
+# The migration preflight requires an empty target. Initialization and CRUD
+# retain their own database so collection order cannot decide the result.
+migration_role="mnerys_test_migration"
+printf "CREATE ROLE %s LOGIN PASSWORD '%s';\n" "$migration_role" "$secret" | \
+  docker exec -i "$name" psql -U mnerys_test -d postgres -v ON_ERROR_STOP=1 -q >/dev/null
+docker exec "$name" psql -U mnerys_test -d postgres -v ON_ERROR_STOP=1 -q \
+  -c "CREATE DATABASE ${migration_role} OWNER ${migration_role}" >/dev/null
+export MNERYS_TEST_PG_MIGRATION_URL="postgresql+psycopg2://${migration_role}:${secret}@localhost:${port}/${migration_role}"
 export ODYSSEUS_DATA_DIR="$RUNNER_TEMP/mnerys-pg17-tests"
-python -m pytest -q tests/test_sqlite_postgres_migration.py tests/test_postgresql_support.py
+python -m pytest -q tests/test_postgresql_support.py tests/test_sqlite_postgres_migration.py
 
 # The direct-turn suite uses the inherited writers and must not share a
-# database role or tables with the migration tests above. Both databases
+# database role or tables with the database tests above. The databases
 # reside in this same disposable, loopback-bound CI container.
 # Pipe the temporary credential through stdin, never into a command argument
 # or logs. The harness's EXIT trap removes the entire container afterward.
