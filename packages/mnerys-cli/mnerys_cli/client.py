@@ -702,6 +702,10 @@ class GatewayClient:
                         or "stop_requested" in row
                     ):
                         raise ValueError
+                    if "worker_outcome_unconfirmed" in row and (
+                        row["worker_outcome_unconfirmed"] is not True or row.get("status") != "aborted"
+                    ):
+                        raise ValueError
                     if "queued_at" not in row:
                         continue  # Older Gateway summaries have no separate queue time.
                     stamp = row["queued_at"]
@@ -743,6 +747,8 @@ class GatewayClient:
                     summary["stop_requested"] = True
                 if row.get("worker_lease_expired") is True:
                     summary["worker_lease_expired"] = True
+                if row.get("worker_outcome_unconfirmed") is True:
+                    summary["worker_outcome_unconfirmed"] = True
         if key == "runs" and "workflow_id" in payload:
             result["workflow_id"] = payload["workflow_id"]
         if schedule is not None:

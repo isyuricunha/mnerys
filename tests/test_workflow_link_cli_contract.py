@@ -170,3 +170,55 @@ def test_workflow_cli_refuses_contradictory_lease_state(row):
     })
     with pytest.raises(MnerysCliError, match="invalid workflow view"):
         GatewayClient._require_workflow_view(response, "runs", 10, "garden")
+
+
+def test_workflow_cli_distinguishes_recovered_worker_from_other_aborted_runs(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("MNERYS_TOKEN", "fixture-workflow-token")
+    rows = [
+        {"id": "recovered", "status": "aborted", "started_at": None, "finished_at": None,
+         "worker_outcome_unconfirmed": True},
+        {"id": "other-aborted", "status": "aborted", "started_at": None, "finished_at": None},
+        {"id": "active-expired", "status": "running", "started_at": None, "finished_at": None,
+         "worker_lease_expired": True},
+    ]
+
+    def respond(request):
+        assert request.method == "GET"
+        assert request.url.path == "/api/v1/workflows/garden/runs"
+        return httpx.Response(200, json={"runs": rows, "has_more": False, "workflow_id": "garden"})
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token, **kwargs: GatewayClient(
+        endpoint, token, transport=httpx.MockTransport(respond), **kwargs,
+    ))
+    assert main(["workflows", "runs", "garden"]) == 0
+    out = capsys.readouterr()
+    assert out.err == ""
+    recovered, other, active = out.out.splitlines()
+    assert recovered.startswith("recovered  aborted")
+    assert recovered.endswith("Worker outcome not confirmed; delivery may have occurred. Check before rerunning.")
+    assert other.startswith("other-aborted  aborted")
+    assert "worker" not in other.lower()
+    assert active.endswith("Worker lease expired; final outcome not confirmed.")
+    assert "Check before rerunning" not in active
+
+    assert main(["workflows", "runs", "garden", "--json"]) == 0
+    out = capsys.readouterr()
+    assert out.err == ""
+    assert json.loads(out.out)["runs"] == rows
+
+
+@pytest.mark.parametrize("status,flag", [
+    ("aborted", False), ("aborted", 1), ("aborted", "true"), ("aborted", None),
+    ("running", True), ("queued", True), ("completed", True),
+])
+def test_workflow_cli_refuses_invalid_recovered_worker_state(status, flag):
+    from mnerys_cli.errors import MnerysCliError
+
+    response = httpx.Response(200, json={
+        "runs": [{"id": "one", "status": status, "worker_outcome_unconfirmed": flag}],
+        "has_more": False, "workflow_id": "garden",
+    })
+    with pytest.raises(MnerysCliError, match="invalid workflow view"):
+        GatewayClient._require_workflow_view(response, "runs", 10, "garden")
