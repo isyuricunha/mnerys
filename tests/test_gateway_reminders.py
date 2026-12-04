@@ -106,6 +106,47 @@ def test_failed_receipt_insert_rolls_back_claim_and_is_safely_retryable(service)
     assert len(adapter.dispatch(NOW + timedelta(seconds=3))) == 1
 
 
+def test_later_receipt_failure_keeps_committed_notices_and_pending_order(service, caplog):
+    adapter, factory, _, engine = service
+    summaries = [
+        _create(adapter, key=f"fixture-{second}", scheduled_at=NOW + timedelta(seconds=second))[0]
+        for second in (1, 2, 3)
+    ]
+    receipt_attempts = 0
+
+    def refuse_second(conn, cursor, statement, params, context, executemany):
+        nonlocal receipt_attempts
+        if statement.lower().startswith("insert into notification_logs"):
+            receipt_attempts += 1
+            if receipt_attempts == 2:
+                raise SQLAlchemyError("private fixture receipt detail")
+
+    event.listen(engine, "before_cursor_execute", refuse_second)
+    try:
+        notices = adapter.dispatch(NOW + timedelta(seconds=4))
+    finally:
+        event.remove(engine, "before_cursor_execute", refuse_second)
+
+    first, second, third = [summary["id"] for summary in summaries]
+    assert [notice.task_id for notice in notices] == [first]
+    assert receipt_attempts == 2
+    assert "Private Web reminder batch stopped" in caplog.text
+    assert "private fixture receipt detail" not in caplog.text
+    with factory() as db:
+        assert [db.get(ScheduledTask, identifier).status for identifier in (first, second, third)] == [
+            "completed", "active", "active",
+        ]
+        assert db.query(NotificationLog).one().id == notices[0].id
+        assert db.query(TaskRun).one().task_id == first
+
+    retried = adapter.dispatch(NOW + timedelta(seconds=5))
+    assert [notice.task_id for notice in retried] == [second, third]
+    assert adapter.dispatch(NOW + timedelta(seconds=6)) == []
+    with factory() as db:
+        assert {row.id for row in db.query(NotificationLog)} == {row.id for row in notices + retried}
+        assert db.query(TaskRun).count() == 3
+
+
 def test_same_key_and_receipt_visibility_survive_account_rename(service):
     from src.gateway_reminders import visible_notification_scope
 

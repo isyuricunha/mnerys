@@ -8,15 +8,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections.abc import Mapping
 from math import isfinite
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import or_, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from core.database import NotificationLog, ScheduledTask, TaskRun
+
+logger = logging.getLogger(__name__)
 
 REMINDER_KIND = "gateway_web_reminder"
 _MISSED_RUN_GRACE = timedelta(hours=24)
@@ -309,46 +312,60 @@ class GatewayReminders:
             ).order_by(ScheduledTask.scheduled_date, ScheduledTask.id).limit(_BATCH).all()]
         notices = []
         for identifier in identifiers:
-            with self._sessions.begin() as db:
-                task = db.get(ScheduledTask, identifier)
-                if (task is None or task.action != REMINDER_KIND or task.status != "active"
-                        or task.scheduled_date is None or task.scheduled_date > now):
-                    continue
-                status = "success"
-                try:
-                    data = _from_record(task)
-                    epoch, message = data["account_created"], data["message"]
-                except (ValueError, TypeError, KeyError):
-                    status = "denied"
-                else:
-                    if (not task.owner or task.owner.lower().startswith("sft_")
-                            or not self.notice_is_current(task.owner, epoch)):
-                        status = "denied"
-                    elif now - task.scheduled_date > _MISSED_RUN_GRACE:
-                        status = "expired"
-
-                result = db.execute(update(ScheduledTask).where(
-                    ScheduledTask.id == identifier, ScheduledTask.owner == task.owner,
-                    ScheduledTask.action == REMINDER_KIND, ScheduledTask.status == "active",
-                    ScheduledTask.scheduled_date == task.scheduled_date, ScheduledTask.prompt == task.prompt,
-                ).values(
-                    status="completed" if status == "success" else status,
-                    next_run=None, last_run=now, run_count=1,
-                ).execution_options(synchronize_session=False))
-                if result.rowcount != 1:
-                    continue
-                db.add(TaskRun(
-                    id=_deterministic_id("web-reminder-run", identifier), task_id=identifier,
-                    started_at=now, finished_at=now, status=status,
-                ))
-                if status != "success":
-                    continue
-                receipt = _receipt_id(epoch, identifier)
-                db.add(NotificationLog(
-                    id=receipt, owner=task.owner, task_name=task.name, task_id=identifier,
-                    status="success", body=message, timestamp=now,
-                ))
-                notice = ReminderNotice(receipt, task.owner, epoch, identifier, task.name, message, _iso_utc(now))
-            # If committing fails, no caller can see a live notice for it.
-            notices.append(notice)
+            try:
+                notice = self._dispatch_one(identifier, now)
+            except SQLAlchemyError as exc:
+                if not notices:
+                    raise
+                # Earlier transactions cannot be replayed: return their
+                # committed receipts without confirming the failed write.
+                logger.warning("Private Web reminder batch stopped after %d committed notices (%s)",
+                               len(notices), type(exc).__name__)
+                break
+            if notice is not None:
+                notices.append(notice)
         return notices
+
+    def _dispatch_one(self, identifier: str, now: datetime) -> ReminderNotice | None:
+        with self._sessions.begin() as db:
+            task = db.get(ScheduledTask, identifier)
+            if (task is None or task.action != REMINDER_KIND or task.status != "active"
+                    or task.scheduled_date is None or task.scheduled_date > now):
+                return None
+            status = "success"
+            try:
+                data = _from_record(task)
+                epoch, message = data["account_created"], data["message"]
+            except (ValueError, TypeError, KeyError):
+                status = "denied"
+            else:
+                if (not task.owner or task.owner.lower().startswith("sft_")
+                        or not self.notice_is_current(task.owner, epoch)):
+                    status = "denied"
+                elif now - task.scheduled_date > _MISSED_RUN_GRACE:
+                    status = "expired"
+
+            result = db.execute(update(ScheduledTask).where(
+                ScheduledTask.id == identifier, ScheduledTask.owner == task.owner,
+                ScheduledTask.action == REMINDER_KIND, ScheduledTask.status == "active",
+                ScheduledTask.scheduled_date == task.scheduled_date, ScheduledTask.prompt == task.prompt,
+            ).values(
+                status="completed" if status == "success" else status,
+                next_run=None, last_run=now, run_count=1,
+            ).execution_options(synchronize_session=False))
+            if result.rowcount != 1:
+                return None
+            db.add(TaskRun(
+                id=_deterministic_id("web-reminder-run", identifier), task_id=identifier,
+                started_at=now, finished_at=now, status=status,
+            ))
+            if status != "success":
+                return None
+            receipt = _receipt_id(epoch, identifier)
+            db.add(NotificationLog(
+                id=receipt, owner=task.owner, task_name=task.name, task_id=identifier,
+                status="success", body=message, timestamp=now,
+            ))
+            notice = ReminderNotice(receipt, task.owner, epoch, identifier, task.name, message, _iso_utc(now))
+        # Only return a live notice after the transaction committed.
+        return notice
