@@ -66,7 +66,7 @@
       const view = await result.json();
       if (
         view.turn_id !== panel.dataset.turnId || !labels.has(view.status)
-        || (awaitingReview && !['awaiting_approval', 'approval_decided'].includes(view.status))
+        || (awaitingReview && !['awaiting_approval', 'approval_decided', 'interrupted'].includes(view.status))
         || (view.text !== null && (view.status !== 'completed' || typeof view.text !== 'string'))
         || !Number.isInteger(view.next_after_text) || view.next_after_text < cursor || view.next_after_text > 10000000
         || typeof view.preview !== 'string' || view.preview.length > 32768
