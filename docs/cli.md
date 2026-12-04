@@ -287,6 +287,11 @@ mnerys sessions settings SESSION_ID
 mnerys sessions edit SESSION_ID --name 'New title' --reasoning high
 ```
 
+Use `sessions settings SESSION_ID --json` to check the exact conversation's
+`archived` flag without reading its transcript or changing its state. An
+older Gateway may omit the flag; an omitted flag does not mean the
+conversation is active.
+
 `mnerys models list` shows each model's registered endpoint ID.
 Use `mnerys models health --json` to inspect recent provider observations
 from your account's admitted Gateway turns. This is the same private

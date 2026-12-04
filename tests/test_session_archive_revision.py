@@ -29,10 +29,22 @@ def test_native_web_archive_roundtrip_rejects_a_stale_cli_review(live_env, tmp_p
         })
         assert created.status_code == 201
         sid = created.json()["id"]
-        original = json.loads(cli("sessions", "settings", sid, "--json"))
+        settings_path = f"/api/v1/sessions/{sid}/settings"
+
+        def check_settings(expected_archived):
+            response = web.get(settings_path)
+            assert response.status_code == 200
+            settings = json.loads(cli("sessions", "settings", sid, "--json"))
+            assert settings == response.json()
+            assert settings["archived"] is expected_archived
+            return settings
+
+        original = check_settings(False)
         for _ in range(2):
             result = web.post(f"/api/session/{sid}/archive")
             assert result.status_code == 200 and result.json()["status"] == "archived"
+        archived = check_settings(True)
+        assert archived == {**original, "archived": True, "revision": original["revision"] + 1}
         assert json.loads(cli("sessions", "list", "--json"))["sessions"] == []
         authority = {"Authorization": f"Bearer {token}"}
         with httpx.Client(base_url=endpoint, headers=authority, trust_env=False, timeout=4) as terminal:
@@ -58,10 +70,11 @@ def test_native_web_archive_roundtrip_rejects_a_stale_cli_review(live_env, tmp_p
             assert rejected.status_code == 409
         readback = web.get(f"/api/v1/sessions/{sid}")
         assert readback.status_code == 200 and readback.json()["history"] == []
-        restored = json.loads(cli("sessions", "settings", sid, "--json"))
+        restored = check_settings(False)
         assert restored == {**original, "revision": original["revision"] + 2}
         updated = json.loads(cli("sessions", "edit", sid, "--name", "Reviewed after restore",
                                  "--expected-revision", str(restored["revision"]), "--json"))
         assert updated["revision"] == restored["revision"] + 1
         current = web.get(f"/api/v1/sessions/{sid}/settings")
         assert current.status_code == 200 and current.json()["name"] == "Reviewed after restore"
+        assert check_settings(False) == current.json()

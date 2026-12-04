@@ -305,6 +305,32 @@ def test_cli_session_history_requires_boolean_archive_status_when_present():
             client.session_history("session-1")
 
 
+@pytest.mark.parametrize("flag", [True, False, None], ids=["archived", "active", "legacy"])
+def test_cli_settings_preserves_confirmed_archive_state(flag):
+    def respond(request):
+        assert request.method == "GET"
+        assert request.url.path == "/api/v1/sessions/session-1/settings"
+        return _ok_json({"id": "session-1", "revision": 3, "owner": "private", **(
+            {"archived": flag} if flag is not None else {}
+        )})
+
+    with GatewayClient("https://fixture.invalid", None, transport=_transport(respond)) as client:
+        result = client.session_settings("session-1")
+    assert result == {"id": "session-1", "revision": 3, **(
+        {"archived": flag} if flag is not None else {}
+    )}
+
+
+@pytest.mark.parametrize("flag", [None, 0, 1, "false", [], {}])
+def test_cli_settings_rejects_malformed_archive_state(flag):
+    def respond(request):
+        return _ok_json({"id": "session-1", "revision": 3, "archived": flag})
+
+    with GatewayClient("https://fixture.invalid", None, transport=_transport(respond)) as client:
+        with pytest.raises(MnerysCliError, match="invalid conversation settings"):
+            client.session_settings("session-1")
+
+
 @pytest.mark.parametrize("attach", [False, True])
 def test_chat_requires_explicit_destination_when_multiple_conversations_exist(
     monkeypatch, tmp_path, capsys, attach,

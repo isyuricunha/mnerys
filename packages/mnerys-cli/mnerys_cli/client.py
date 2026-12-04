@@ -489,9 +489,14 @@ class GatewayClient:
             revision = body.get("revision")
             if revision is not None and (type(revision) is not int or revision < 0):
                 raise ValueError
+            if "archived" in body and type(body["archived"]) is not bool:
+                raise ValueError
         except ValueError:
             raise MnerysCliError("Gateway returned invalid conversation settings") from None
-        keys = ("id", "name", "model", "endpoint_id", "mode", "cwd", "reasoning_effort", "revision", "yolo_enabled")
+        keys = (
+            "id", "name", "model", "endpoint_id", "mode", "cwd", "reasoning_effort", "revision",
+            "yolo_enabled", "archived",
+        )
         return {key: body[key] for key in keys if key in body}
 
     def create_session(
