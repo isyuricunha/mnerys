@@ -24,6 +24,7 @@ from src.telegram_progress import notify_telegram_progress
 from src.telegram_reply_delivery import SqlTelegramReplyDelivery
 from src.telegram_reply_target import SqlTelegramReplyTargets
 from src.telegram_reply_worker import run_telegram_reply_batch
+from src.telegram_turn_status import SqlTelegramTurnStatus
 
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,7 @@ class TelegramRuntime:
         self._cursor = SqlTelegramPollCursor(sessions, api.bot_id)
         self._receipts = SqlTelegramReplyDelivery(sessions)
         self._targets = SqlTelegramReplyTargets(sessions)
+        self._turn_statuses = SqlTelegramTurnStatus(sessions)
         self.notes_reviews = TelegramNotesTransport(services, sessions, load_session, api) if enable_notes_reviews else None
         self.username: str | None = None
 
@@ -95,6 +97,7 @@ class TelegramRuntime:
                     self._services, api=self._api, cursor=self._cursor,
                     enrollment=self.enrollment, load_session=self._load_session,
                     on_approval_callback=self.notes_reviews.handle_callback if self.notes_reviews is not None else None,
+                    turn_statuses=self._turn_statuses,
                 )
             except TelegramRateLimited as exc:
                 await asyncio.sleep(exc.retry_after)

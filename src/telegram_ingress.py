@@ -140,11 +140,12 @@ class TelegramInbound:
     thread_id: int | None
     message_id: int
     message_date: int
-    kind: Literal["text", "document", "photo", "callback", "link_status"]
+    kind: Literal["text", "document", "photo", "callback", "link_status", "turn_status"]
     content: str = field(repr=False)
     callback_id: str | None = field(repr=False)
     binding: TelegramBinding
     attachment: TelegramTextDocument | TelegramImageDocument | TelegramPhoto | None = field(default=None, repr=False)
+    reply_message: tuple[int, int] | None = field(default=None, repr=False)
     _proof: object = field(default=None, repr=False, compare=False)
 
 
@@ -155,7 +156,7 @@ def _inbound_signature(update: TelegramInbound) -> tuple:
     return (
         _INBOUND_PROOF, update.bot_id, update.update_id, update.sender_id, update.chat_id,
         update.thread_id, update.message_id, update.message_date, update.kind,
-        update.content, update.callback_id, update.binding, update.attachment,
+        update.content, update.callback_id, update.binding, update.attachment, update.reply_message,
     )
 
 
@@ -170,6 +171,7 @@ def require_telegram_inbound(value: TelegramInbound) -> None:
 
 _PAIRING_COMMAND = re.compile(r"/start ([A-Za-z0-9_-]{43})")
 _START_CONTROL = re.compile(r"/start(?:@[A-Za-z0-9_]{5,32})?(?=\s|$)", re.IGNORECASE)
+_TURN_STATUS_CONTROL = re.compile(r"/turnstatus(?:@[A-Za-z0-9_]{5,32})?(?=\s|$)", re.IGNORECASE)
 _BOT_COMMAND = re.compile(r"/[A-Za-z0-9_]{1,32}(?:@[A-Za-z0-9_]{5,32})?(?=\s|$)")
 _PAIRING_PROOF = object()
 
@@ -264,6 +266,24 @@ def _has_native_command_prefix(content: str, entities) -> bool:
     )
 
 
+def _private_status_reply(message: dict, actor: int, message_id: int) -> tuple[int, int] | None:
+    original = message.get("reply_to_message")
+    if (type(original) is not dict or "external_reply" in message or "sender_chat" in original
+            or original.get("message_thread_id") is not None):
+        return None
+    actor_data, chat = original.get("from"), original.get("chat")
+    if (type(actor_data) is not dict or actor_data.get("is_bot") is not False
+            or type(actor_data.get("id")) is not int or actor_data["id"] != actor
+            or type(chat) is not dict or chat.get("type") != "private"
+            or type(chat.get("id")) is not int or chat["id"] != actor):
+        return None
+    original_id, original_date = original.get("message_id"), original.get("date")
+    if (type(original_id) is not int or not 1 <= original_id <= TELEGRAM_MAX_ID or original_id == message_id
+            or type(original_date) is not int or not 1 <= original_date <= message["date"]):
+        return None
+    return original_id, original_date
+
+
 def _accept_bot_update(
     update: dict, *, bot_id: int, bindings: TelegramBindingLookup,
     private_status_binding: Callable[[tuple[int, int, int | None]], TelegramBinding | None] | None = None,
@@ -338,6 +358,11 @@ def _accept_bot_update(
     if thread_id is not None:
         thread_id = _id(thread_id)
     command = kind == "text" and isinstance(content, str) and _has_native_command_prefix(content, message.get("entities"))
+    turn_status_control = kind == "text" and isinstance(content, str) and _TURN_STATUS_CONTROL.match(content)
+    if turn_status_control and (
+        not command or content.rstrip() != "/turnstatus" or chat_kind != "private" or thread_id is not None
+    ):
+        return None  # Malformed status controls must never become prompts.
     key = (sender_id, chat_id, thread_id)
     if (
         command and content.rstrip() == "/status" and private_status_binding is not None
@@ -354,6 +379,12 @@ def _accept_bot_update(
     ):
         raise TelegramIngressDenied("Telegram sender, chat or thread is not linked")
     message_id = _id(message.get("message_id"))
+    reply_message = None
+    if turn_status_control:
+        reply_message = _private_status_reply(message, sender_id, message_id)
+        if reply_message is None:
+            return None
+        kind = "turn_status"
     if command and kind == "text":
         return None  # Other bot commands have no registered handler.
     if kind != "callback":
@@ -369,7 +400,7 @@ def _accept_bot_update(
         raise TelegramIngressDenied("Invalid Telegram callback data")
     accepted = TelegramInbound(
         _id(bot_id), update_id, sender_id, chat_id, thread_id, message_id, message["date"],
-        kind, content, callback_id, binding, attachment,
+        kind, content, callback_id, binding, attachment, reply_message,
     )
     # Proof binds the exact accepted transport data, not a reconstructed
     # identity or a modified browser/client object.

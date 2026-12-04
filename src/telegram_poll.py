@@ -21,6 +21,7 @@ from src.telegram_ingress import (
     require_telegram_inbound,
 )
 from src.telegram_poll_cursor import SqlTelegramPollCursor
+from src.telegram_turn_status import SqlTelegramTurnStatus, reply_to_turn_status
 
 
 @dataclass(frozen=True)
@@ -69,6 +70,7 @@ async def run_telegram_poll_cycle(
     services: Any, *, api: TelegramBotApi, cursor: SqlTelegramPollCursor, enrollment: SqlTelegramEnrollment,
     load_session: Callable[[str], Any], clock: Callable[[], float] = time.time,
     on_approval_callback: Callable[[TelegramInbound], Awaitable[None]] | None = None,
+    turn_statuses: SqlTelegramTurnStatus | None = None,
 ) -> TelegramPollCycle:
     """Durably advance only the handled prefix; a busy session pauses it.
 
@@ -113,6 +115,14 @@ async def run_telegram_poll_cycle(
                     handled += 1
                     await asyncio.to_thread(
                         _reply_to_link_status, services, update, api=api, enrollment=enrollment, now=int(clock()),
+                    )
+                    continue
+                if update is not None and update.kind == "turn_status" and turn_statuses is not None:
+                    position = await asyncio.to_thread(cursor.advance, position, item, now=int(clock()))
+                    handled += 1
+                    await asyncio.to_thread(
+                        reply_to_turn_status, services, update, api=api, enrollment=enrollment,
+                        statuses=turn_statuses, now=int(clock()),
                     )
                     continue
                 if update is not None and update.kind == "text":

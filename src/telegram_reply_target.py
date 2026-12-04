@@ -34,6 +34,7 @@ def project_telegram_reply_target(update: TelegramInbound, turn_id: str):
         db.add(TelegramReplyTarget(
             turn_id=turn_id, bot_id=update.bot_id, update_id=update.update_id,
             chat_id=update.chat_id, message_date=update.message_date, link_id=update.binding.link_id,
+            inbound_message_id=update.message_id,
         ))
 
     return project

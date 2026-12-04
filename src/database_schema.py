@@ -339,7 +339,11 @@ class TelegramReplyTarget(Base):
     message_date = Column(BigInteger, nullable=False)
     link_id = Column(String(32), nullable=False)
     delivery_status = Column(String(16), nullable=False, default="pending")
-    __table_args__ = (Index("ix_telegram_reply_targets_pending", "bot_id", "delivery_status", "message_date"),)
+    inbound_message_id = Column(BigInteger, nullable=True)
+    __table_args__ = (
+        Index("ix_telegram_reply_targets_pending", "bot_id", "delivery_status", "message_date"),
+        Index("ix_telegram_reply_targets_inbound", "bot_id", "chat_id", "link_id", "inbound_message_id"),
+    )
 
 
 class GatewayTurnEvent(Base):
