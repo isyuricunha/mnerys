@@ -22,8 +22,12 @@ const browser = await chromium.launch({
   headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
 });
 try {
-  for (const [width, account] of [[1150, owner], [390, owner], [390, other]]) {
-    const context = await browser.newContext({ viewport: { width, height: 760 } });
+  for (const [width, account] of [[1150, owner], [320, owner], [320, other]]) {
+    const compact = width < 768;
+    const context = await browser.newContext({
+      viewport: { width, height: compact ? 568 : 760 },
+      reducedMotion: compact ? 'reduce' : 'no-preference',
+    });
     try {
       await context.route('**/*', route => new URL(route.request().url()).origin === base
         ? route.continue() : route.abort());
@@ -35,9 +39,11 @@ try {
       page.setDefaultTimeout(8000);
       await page.goto(base, { waitUntil: 'domcontentloaded' });
       const launch = async () => {
-        if (width < 768) {
-          await page.getByRole('button', { name: 'More tools', exact: true }).click();
-          await page.locator('#overflow-onboarding-btn').click();
+        if (compact) {
+          await page.getByRole('button', { name: 'More tools', exact: true }).focus();
+          await page.keyboard.press('Enter');
+          await page.locator('#overflow-onboarding-btn').focus();
+          await page.keyboard.press('Enter');
         } else {
           await page.locator('#welcome-onboarding-btn').click();
         }
@@ -49,6 +55,9 @@ try {
       const rows = catalog.getByRole('list', { name: 'Registered models' });
       await refresh.focus();
       await page.keyboard.press('Enter');
+      if (compact) {
+        assert.equal(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches), true);
+      }
       if (account === owner) {
         await catalog.getByText('2 registered model routes. Inference not tested.', { exact: true }).waitFor();
         assert.deepEqual(await rows.getByRole('listitem').evaluateAll(items => items.map(item =>
@@ -56,7 +65,9 @@ try {
         const box = await rows.boundingBox();
         assert.ok(box.width > 0 && box.x >= -1 && box.x + box.width <= width + 1);
         const inventory = dialog.locator('#onboarding-advertised');
-        await inventory.locator('summary').click();
+        await inventory.locator('summary').focus();
+        await page.keyboard.press('Enter');
+        assert.equal(await inventory.evaluate(node => node.open), true);
         const agents = inventory.getByRole('button', { name: 'List advertised agent modes' });
         const tools = inventory.getByRole('button', { name: 'List advertised tool names' });
         const advertised = inventory.getByRole('list', { name: 'Advertised inventory' });
@@ -118,8 +129,16 @@ try {
           assert.equal(await inventory.evaluate(node => node.open), false);
         }
       } else {
-        await catalog.getByText('No configured models are visible to this account.', { exact: true }).waitFor();
+        const status = catalog.getByRole('status');
+        await status.getByText('No configured models are visible to this account.', { exact: true }).waitFor();
         assert.equal(await rows.count(), 0);
+        assert.equal(await refresh.evaluate(button => button === document.activeElement), true);
+      }
+      if (compact) {
+        assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+        await page.keyboard.press('Escape');
+        await dialog.waitFor({ state: 'hidden' });
+        await page.waitForFunction(() => document.activeElement.id === 'overflow-plus-btn');
       }
     } finally {
       await context.close();
