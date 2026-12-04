@@ -1261,6 +1261,9 @@ one. The session picker also keeps the controls for an active turn:
 creating or switching conversations waits until the turn finishes or is
 cancelled. A stale CLI history offset reports the latest available
 offset without automatically fetching or changing the requested page.
+Installed `chat --json` emits one JSON result only after confirming
+the saved final text and completion event. Failure or cancellation
+does not print a partial or successful JSON result.
 In the keyboard TUI, an archived search result is verified before
 opening. If it disappeared, the original composer keeps its draft
 and focus; a concurrently restored hit stays read-only.
