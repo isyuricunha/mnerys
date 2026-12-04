@@ -458,7 +458,9 @@ summaries as the authorized Web log, but omits notification bodies. These
 reads do not consume pending Web notices or retry an action. In the TUI,
 press **F7** from a conversation to see the latest 20 workflow notification
 receipts (workflow, status, and saved timestamp). Press **M** to load 20 more
-at a time, up to 100. Use the arrow keys to scroll and Escape to return.
+at a time, up to 100. Press **R** to refresh the current list or retry a
+failed read without leaving the panel. Use the arrow keys to scroll and
+Escape to return.
 The panel is account-wide and read-only; it
 does not show notification bodies or mark Web notices as read.
 

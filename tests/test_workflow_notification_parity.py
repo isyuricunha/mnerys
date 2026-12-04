@@ -91,9 +91,13 @@ async def main():
             original = app.screen
             assert original.session_id == os.environ["MNERYS_RECEIPT_SESSION"]
             await pilot.press("f7")
-            await wait_until(lambda: len(app.screen.query("#receipt-list Label")) == len(expected),
+            def receipt_rows():
+                rows = list(app.screen.query("#receipt-rows"))
+                return str(rows[0].render()).splitlines() if rows else []
+
+            await wait_until(lambda: len(receipt_rows()) == len(expected),
                              "saved workflow receipts")
-            actual = [str(label.render()) for label in app.screen.query("#receipt-list Label")]
+            actual = receipt_rows()
             assert actual == [
                 " · ".join((row["name"], row["status"], row["timestamp"])) for row in expected
             ]
