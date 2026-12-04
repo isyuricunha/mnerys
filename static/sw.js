@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'mnerys-v46-skill-history';
+const CACHE_NAME = 'mnerys-v47-stored-default';
 const OWNED_CACHE = /^mnerys-v[0-9]+-[a-z0-9-]+$/;
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
@@ -103,7 +103,7 @@ const PRECACHE = [
   '/static/js/panels.js?v=20260909movepicklayer1',
   '/static/js/theme.js?v=20260911organsrain1',
   '/static/js/censor.js',
-  '/static/js/settings.js?v=20261204prefnotice1',
+  '/static/js/settings.js?v=20261204storeddefault1',
   '/static/js/settings/providerHealth.js',
   '/static/js/admin.js?v=20261204prefnotice1',
   '/static/js/chatgptSubscriptionUsage.js',

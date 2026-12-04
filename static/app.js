@@ -38,7 +38,7 @@ import tasksModule from './js/tasks.js?v=20261204prefnotice1';
 import calendarModule from './js/calendar.js?v=20261204prefnotice1';
 import notesModule from './js/notes.js?v=20260911notesselectioncancel1';
 import adminModule from './js/admin.js?v=20261204prefnotice1';
-import settingsModule from './js/settings.js?v=20261204prefnotice1';
+import settingsModule from './js/settings.js?v=20261204storeddefault1';
 // Eagerly bind unified minimize/restore behavior across all tool modals.
 import './js/modalManager.js';
 import './js/chipScroll.js?v=20260903calendarchips1';

@@ -89,6 +89,49 @@ try {
       assert.equal(await model.isEnabled(), true);
       assert.equal((await (await context.request.get(base + path)).json()).default_model, 'fixture-two');
       assert.deepEqual(writes.map(row => row.default_model), ['fixture-two', 'fixture-one']);
+
+      const catalogUrl = base + '/api/model-endpoints';
+      let omitStoredModel = true;
+      let omitStoredEndpoint = false;
+      await page.route(catalogUrl, async route => {
+        const response = await route.fetch();
+        const endpoints = await response.json();
+        const mask = models => Array.isArray(models) ? models.filter(name => name !== 'fixture-two') : models;
+        if (omitStoredModel) {
+          const pair = endpoints.find(row => row.id === endpointId);
+          pair.models = mask(pair.models);
+          pair.pinned_models = mask(pair.pinned_models);
+        }
+        await route.fulfill({response, json: omitStoredEndpoint ? endpoints.filter(row => row.id !== endpointId) : endpoints});
+      });
+      const refreshEndpoints = () => page.evaluate(async () => {
+        const settingsUrl = [...document.scripts].find(script => /\/js\/settings\.js/.test(script.src)).src;
+        await (await import(settingsUrl)).refreshAiModelEndpoints();
+      });
+      await refreshEndpoints();
+      await status.getByText('The stored default is not in the current catalog.', {exact: true}).waitFor();
+      assert.equal(await provider.inputValue(), endpointId);
+      assert.equal(await model.inputValue(), '', 'a retained endpoint must not display a substitute model');
+      assert.equal((await (await context.request.get(base + path)).json()).default_model, 'fixture-two');
+      assert.equal(writes.length, 2, 'catalog refresh must not write a default');
+
+      await page.reload({waitUntil: 'domcontentloaded'});
+      if (options.isMobile) await page.locator('#hamburger-btn').click();
+      await page.locator('#rail-settings:visible, #user-bar-settings:visible').first().click();
+      if (options.isMobile && !await ai.isVisible()) await page.locator('#settings-sidebar-toggle').click();
+      await ai.click();
+      await status.getByText('The stored default is not in the current catalog.', {exact: true}).waitFor();
+      assert.equal(await model.inputValue(), '', 'fresh settings load must not display a substitute');
+      omitStoredEndpoint = true;
+      await refreshEndpoints();
+      assert.equal(await provider.inputValue(), '', 'an available different endpoint is not the saved default');
+      assert.equal(await model.inputValue(), '');
+      omitStoredEndpoint = false;
+      omitStoredModel = false;
+      await refreshEndpoints();
+      assert.equal(await provider.inputValue(), endpointId);
+      assert.equal(await model.inputValue(), 'fixture-two', 'restored inventory must redisplay the same saved pair');
+      assert.equal(writes.length, 2, 'recovering the stored route still does not write');
     } finally {
       await context.close();
     }
@@ -114,6 +157,12 @@ def test_native_default_chat_serializes_and_reconciles_auto_save(tmp_path):
         })
         assert registered.status_code == 200
         endpoint_id = http.get("/api/v1/models").json()["models"][0]["endpoint_id"]
+        other = http.post("/api/model-endpoints", data={
+            "name": "Other local route fixture", "base_url": "http://127.0.0.1:10/v1",
+            "endpoint_kind": "local", "container_local": "true", "skip_probe": "true",
+            "shared": "false", "pinned_models": json.dumps(["fixture-two"]),
+        })
+        assert other.status_code == 200
         result = subprocess.run(
             [node, "--input-type=module", "--eval", _BROWSER], cwd=ROOT,
             env={**os.environ, "MNERYS_DEFAULT_CHAT_FIXTURE": json.dumps({

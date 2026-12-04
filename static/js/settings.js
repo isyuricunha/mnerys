@@ -387,6 +387,7 @@ async function initDefaultChat() {
   let reasoningEpoch = 0;
   let defaultSaving = false;
   let defaultNotice = null;
+  let storedDefault = null;
 
   // Unknown/ambiguous results must not be presented as "Auto" or as saved.
   function showReasoningPreference(effort, notice = '') {
@@ -474,24 +475,30 @@ async function initDefaultChat() {
 
   try {
     _endpoints = await _fetchModelEndpoints();
-    _fillEndpointSelect(epSel, _endpoints, epSel.value, false);
   } catch (e) { console.warn('Failed to load endpoints for default chat', e); }
 
   function refreshModels(selectedModel) { fillModels(modelSel, epSel.value, selectedModel); }
-  function refreshEndpointOptions(selectedEndpoint, selectedModel) {
-    _fillEndpointSelect(epSel, _endpoints, selectedEndpoint !== undefined ? selectedEndpoint : epSel.value, false);
-    refreshModels(selectedModel !== undefined ? selectedModel : modelSel.value);
+
+  async function readStoredDefault() {
+    const response = await fetch('/api/auth/settings', {credentials: 'same-origin', cache: 'no-store'});
+    if (!response.ok) throw new Error('Stored settings unavailable');
+    const {default_endpoint_id: endpoint, default_model: model} = await response.json();
+    if (typeof endpoint !== 'string' || typeof model !== 'string') throw new Error('Invalid stored default');
+    return {endpoint, model};
+  }
+
+  function drawStoredDefault() {
+    const visible = showDefaultPair(storedDefault?.endpoint || '', storedDefault?.model || '');
+    msg.style.color = 'var(--fg)';
+    msg.textContent = !storedDefault ? 'Stored default unavailable.'
+      : visible ? (storedDefault.endpoint || storedDefault.model ? '' : 'No default selected.')
+        : 'The stored default is not in the current catalog.';
   }
 
   try {
-    var res = await fetch('/api/auth/settings', { credentials: 'same-origin' });
-    var settings = await res.json();
-    if (settings.default_endpoint_id
-        && _endpoints.some(function(ep) { return ep.id === settings.default_endpoint_id && ep.is_enabled; })) {
-      epSel.value = settings.default_endpoint_id;
-    }
-    refreshModels(settings.default_model || '');
+    storedDefault = await readStoredDefault();
   } catch (e) { console.warn('Failed to load default chat settings', e); }
+  drawStoredDefault();
 
   epSel.addEventListener('change', function() {
     if (defaultSaving) return;
@@ -529,7 +536,8 @@ async function initDefaultChat() {
       const saved = await response.json();
       if (saved?.default_endpoint_id !== selected.default_endpoint_id
           || saved?.default_model !== selected.default_model) throw new Error('Default chat save not confirmed');
-      if (showDefaultPair(saved.default_endpoint_id, saved.default_model)) {
+      storedDefault = {endpoint: saved.default_endpoint_id, model: saved.default_model};
+      if (showDefaultPair(storedDefault.endpoint, storedDefault.model)) {
         msg.textContent = 'Saved';
         defaultNotice = setTimeout(() => { msg.textContent = ''; }, 2000);
       } else {
@@ -540,18 +548,15 @@ async function initDefaultChat() {
       msg.textContent = error.status === 403 ? 'Admin access is required to change these settings.'
         : 'Save not confirmed. Checking the stored default…';
       try {
-        const response = await fetch('/api/auth/settings', {credentials: 'same-origin', cache: 'no-store'});
-        if (!response.ok) throw new Error('Stored settings unavailable');
-        const stored = await response.json();
-        const {default_endpoint_id: endpoint, default_model: model} = stored;
-        if (typeof endpoint !== 'string' || typeof model !== 'string') throw new Error('Invalid stored default');
-        const visible = showDefaultPair(endpoint, model);
+        storedDefault = await readStoredDefault();
+        const visible = showDefaultPair(storedDefault.endpoint, storedDefault.model);
         if (error.status !== 403) {
           msg.textContent = visible
             ? 'Save not confirmed. Showing the stored default.'
             : 'Save not confirmed. The stored default is not in the current catalog.';
         }
       } catch {
+        storedDefault = null;
         showDefaultPair('', '');
         if (error.status !== 403) msg.textContent = 'Save not confirmed. Stored default unavailable.';
       }
@@ -564,7 +569,10 @@ async function initDefaultChat() {
 
   _registerAiEndpointRefresh(function(endpoints) {
     _endpoints = endpoints;
-    if (!defaultSaving) refreshEndpointOptions(epSel.value, modelSel.value);
+    if (!defaultSaving) {
+      clearTimeout(defaultNotice);
+      drawStoredDefault();
+    }
   });
 }
 
