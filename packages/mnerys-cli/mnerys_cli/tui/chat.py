@@ -103,6 +103,7 @@ class SavedHistoryScreen(ModalScreen[None]):
         Binding("escape", "close", "Close", priority=True),
         Binding("left", "previous", "Older", priority=True),
         Binding("right", "next", "Newer", priority=True),
+        Binding("f5", "refresh_page", "Refresh", priority=True),
     ]
     DEFAULT_CSS = """
     SavedHistoryScreen { align: center middle; }
@@ -131,7 +132,7 @@ class SavedHistoryScreen(ModalScreen[None]):
             yield Label("Saved conversation history · Read only", markup=False)
             yield Label("Loading saved history…", id="history-status", markup=False)
             yield VerticalScroll(id="history-page", can_focus=True)
-            yield Label("← Older · → Newer · ↑↓ Scroll · Esc Close", markup=False)
+            yield Label("← Older · → Newer · ↑↓ Scroll · F5 Refresh · Esc Close", markup=False)
 
     def on_mount(self) -> None:
         self.query_one("#history-page", VerticalScroll).focus()
@@ -153,28 +154,54 @@ class SavedHistoryScreen(ModalScreen[None]):
             if offset + limit < total:
                 self._request_page(offset + limit)
 
+    def action_refresh_page(self) -> None:
+        self._request_page(self._page[0] if self._page is not None else self._initial_offset)
+
     def _request_page(self, offset: int) -> None:
         if not self._busy and not self._history_dismissed:
             self._busy = True
             self.query_one("#history-status", Label).update("Loading saved history…")
             self.run_worker(self._load_page(offset), group="saved-history")
 
+    async def _read_page(self, offset: int) -> dict | None:
+        try:
+            return await self.client.session_detail(
+                self.session_id, limit=_HISTORY_PAGE_SIZE, offset=offset,
+            )
+        except MnerysCliError:
+            return None
+
     async def _load_page(self, offset: int) -> None:
         try:
-            try:
-                detail = await self.client.session_detail(
-                    self.session_id, limit=_HISTORY_PAGE_SIZE, offset=offset,
-                )
-            except MnerysCliError:
-                detail = None
+            detail = await self._read_page(offset)
             if self._history_dismissed or not self.is_mounted:
                 return
             notice = self.query_one("#history-status", Label)
-            page = _history_page(detail, self.session_id)
-            if page is None or page[0] != offset or page[1] != _HISTORY_PAGE_SIZE:
-                notice.update("Could not confirm this page. Close and reopen to refresh.")
-                return
             panel = self.query_one("#history-page", VerticalScroll)
+            page = _history_page(detail, self.session_id)
+            moved = False
+            # The Gateway clips a stale offset to total, not the last page.
+            # This also covers an offset that is exactly the new total.
+            if page and offset and page[1] == _HISTORY_PAGE_SIZE and page[0] == page[2] <= offset:
+                total = page[2]
+                offset = ((total - 1) // _HISTORY_PAGE_SIZE) * _HISTORY_PAGE_SIZE if total else 0
+                moved = True
+                if total:
+                    detail = await self._read_page(offset)
+                    if self._history_dismissed or not self.is_mounted:
+                        return
+                    page = _history_page(detail, self.session_id)
+            if (
+                page is None or page[:2] != (offset, _HISTORY_PAGE_SIZE)
+                or (offset and offset == page[2])
+            ):
+                if moved:
+                    # A confirmed shrink may have removed the old page.
+                    await panel.remove_children()
+                    self._page = None
+                    self._initial_offset = 0
+                notice.update("Could not confirm this page. Press F5 to refresh.")
+                return
             await panel.remove_children()
             if self._history_dismissed:
                 return
@@ -192,6 +219,8 @@ class SavedHistoryScreen(ModalScreen[None]):
             status = f"History records {start + 1}–{min(start + limit, total)} of {total}." if total else "No saved history."
             if total and not detail["history"]:
                 status += " No visible messages on this page."
+            if moved:
+                status = "History changed. " + status
             notice.update(status)
         finally:
             self._busy = False

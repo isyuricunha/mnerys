@@ -27,19 +27,21 @@ class Gateway:
         self.hold_old = False
         self.wrong_id = False
         self.archived = False
+        self.total = 201
 
     async def session_detail(self, session_id, *, offset=0, limit=200):
         self.reads.append((session_id, offset, limit))
         if self.hold_old and session_id == "one" and offset == 0:
             self.entered.set()
             await self.release.wait()
-        total = 201
+        total = self.total
+        offset = min(offset, total)
         # Persisted offsets count hidden messages, not the rendered subset.
         return {
             "session": {"id": "unrelated" if self.wrong_id else session_id, "archived": self.archived},
             "offset": offset, "limit": limit, "total": total,
             "has_more_before": offset > 0, "has_more_after": offset + limit < total,
-            "history": [{"role": "user", "content": f"{session_id} record {offset}"}],
+            "history": [{"role": "user", "content": f"{session_id} record {offset}"}] if offset < total else [],
         }
 
     async def model_limits(self, session_id):
@@ -136,3 +138,58 @@ async def test_archived_preview_stays_read_only_across_history_pages():
         await pilot.press("escape")
         assert app.screen is chat
         assert chat.query_one(ChatInput).disabled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new_total", [75, 200, 0])
+async def test_refresh_repositions_tail_after_history_shrinks(new_total):
+    gateway = Gateway()
+    chat = ChatScreen(gateway, "one")
+    app = Harness(chat)
+    async with app.run_test(size=(100, 30)) as pilot:
+        chat.query_one(ChatInput).load_text("unsent draft")
+        await pilot.press("f9")
+        await pilot.pause()
+        assert visible(app.screen) == ["one record 200"]
+        gateway.total = new_total
+        before = len(gateway.reads)
+        await pilot.press("f5")
+        await pilot.pause()
+        assert visible(app.screen) == (["one record 0"] if new_total else [])
+        expected = [("one", 200, 200)]
+        if new_total:
+            expected.append(("one", 0, 200))
+        assert gateway.reads[before:] == expected
+        assert "History changed." in str(app.screen.query_one("#history-status", Label).render())
+        await pilot.press("escape")
+        assert chat.query_one(ChatInput).text == "unsent draft"
+
+
+@pytest.mark.asyncio
+async def test_recovery_does_not_retry_forever_if_history_shrinks_again():
+    gateway = Gateway()
+    gateway.total = 601
+    chat = ChatScreen(gateway, "one")
+    app = Harness(chat)
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.press("f9")
+        await pilot.pause()
+        assert visible(app.screen) == ["one record 600"]
+        gateway.total = 501
+        read = gateway.session_detail
+
+        async def shrink_again(session_id, *, offset=0, limit=200):
+            if offset == 400:
+                gateway.total = 101
+            return await read(session_id, offset=offset, limit=limit)
+
+        gateway.session_detail = shrink_again
+        before = len(gateway.reads)
+        await pilot.press("f5")
+        await pilot.pause()
+        assert gateway.reads[before:] == [("one", 600, 200), ("one", 400, 200)]
+        assert visible(app.screen) == []
+        assert "Could not confirm" in str(app.screen.query_one("#history-status", Label).render())
+        await pilot.press("f5")
+        await pilot.pause()
+        assert visible(app.screen) == ["one record 0"]
