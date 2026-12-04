@@ -860,7 +860,10 @@ composer exposes **More tools → Private profiles** for create, edit, default
 and delete, plus a per-chat override in the open tab. Changes to a saved
 profile or the account default are server-side; the per-chat override is
 not retained on reload. Verified locally on desktop and mobile against the
-Gateway API. Local profile memory management is owner-only and separate
+Gateway API. The editor now keeps the draft if the save response does not
+confirm the exact profile, content and new revision. Desktop and mobile
+Chromium verified a write that committed before its response was changed;
+the browser reported it as unconfirmed without retrying. Local profile memory management is owner-only and separate
 from persona documents and the account memory bank. The Web profile editor
 exposes these controls under **Local memory**, including a local JSON
 download and destination-confirmed restore. The scoped API supports
@@ -946,7 +949,11 @@ the same cancellation; the original-message Telegram status confirms it
 without a model replay or an unsolicited reply. This does not add a
 Telegram cancellation command or prove the absence of external effects.
 A standalone `/cancel` is ignored instead of being sent to the model,
-even if the incoming update omits its command entity.
+even if the incoming update omits its command entity. A malformed
+private `/status` control is also kept out of chat without starting a
+turn; valid private status and mentions in ordinary text are unchanged.
+The [first live private-text pilot](architecture/TELEGRAM_CLIENT.md#first-live-private-text-pilot)
+is defined but has not been run.
 In the same fixture, an ordinary CLI chat token cannot revoke the link. After the
 signed-in Web owner revokes it, the poller consumes a status request and a
 new message without replying, calling the model, or changing saved history.
@@ -1080,7 +1087,9 @@ installation preserve checklist progress. Native desktop and mobile
 Chromium and the installed CLI separately verified skip, resume, review
 and finish with the same stored revisions across a restart. Opening the
 checklist does not write progress; another signed-in account has its own
-checklist. The full configuration and real provider acceptance gates
+checklist. An installed CLI confirms a checklist write only when the
+returned state, reviewed steps and revision match the requested change.
+It does not retry an unconfirmed write. The full configuration and real provider acceptance gates
 remain open.
 
 - Introduce incremental Web/CLI onboarding for user/agent identity,
@@ -1376,7 +1385,9 @@ opens the same owner-scoped filter with F4, then A for Active or P for
 Paused. It starts with 20 summaries. M shows 20 more at a time up to the Gateway's
 100-row cap, and R refreshes the current filter. Both retain the selected
 workflow when it still appears. Enter opens up to 20 saved runs for the selected workflow only. The TUI
-requires the exact identity in the response, and distinguishes queue
+requires the exact identity in the response, reports the current
+schedule separately from saved runs, and clears both on an unsuccessful
+refresh. It distinguishes queue
 time, start, finish, a pending stop and an unconfirmed worker outcome.
 The local Gateway exercise confirms that these views read but do not
 start, pause, or retry workflows.
@@ -1482,9 +1493,12 @@ metadata passed. The requirements now exclude that incompatible API
 range until FastAPI supports the stabilized logger signature. The
 default HTTP middleware regression and a native startup with
 OpenTelemetry 1.45.3 passed, including login and saved checklist after
-restart. This does not claim a provider connection or container boot.
-A
-separate offline rehearsal used the documented per-user source install
+restart. A separate fresh CPython 3.11.18 install also resolved
+OpenTelemetry 1.45.3. The installed CLI started the native Gateway and
+recovered the same checklist and turn after restart and SQLite
+backup/restore using a simulated provider. Neither run proves a real
+provider connection, clean-OS install, ARM or container boot.
+A separate offline rehearsal used the documented per-user source install
 on CPython 3.11.18 for both base CLI and the optional Textual extra.
 The base CLI authenticated to a disposable native Gateway without
 triggering inference, and its installed AGPL license matched the
