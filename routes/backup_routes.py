@@ -2,12 +2,14 @@
 
 import json
 import logging
+import uuid
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from core.middleware import require_admin
 from services.memory import MemoryStoreUnreadable
 from src.auth_helpers import get_current_user
+from src.owner_identity import effective_storage_owner
 from src.settings import load_settings, save_settings, load_features, save_features
 
 logger = logging.getLogger(__name__)
@@ -73,6 +75,12 @@ def setup_backup_routes(memory_manager, preset_manager, skills_manager) -> APIRo
         if not isinstance(body, dict):
             raise HTTPException(400, "Expected a JSON object")
 
+        # An exported owner is source metadata, not a destination account.
+        # Do not bind private data to bearer/internal sentinel identities.
+        owner = effective_storage_owner(user)
+        if owner is None and any(isinstance(body.get(key), list) for key in ("memories", "skills")):
+            raise HTTPException(403, "An account is required to restore memories or skills")
+
         imported = []
 
         # ── Memories ──
@@ -91,18 +99,28 @@ def setup_backup_routes(memory_manager, preset_manager, skills_manager) -> APIRo
             # user's was silently skipped, so the importing user lost their own
             # data. The full store is still saved back below.
             existing_texts = {e.get("text", "").strip().lower()
-                              for e in existing if e.get("owner") == user}
+                              for e in existing if e.get("owner") == owner}
+            used_ids = {e.get("id") for e in existing if isinstance(e.get("id"), str)}
             added = 0
             for mem in body["memories"]:
-                if not isinstance(mem, dict) or not mem.get("text"):
+                text = mem.get("text") if isinstance(mem, dict) else None
+                if not isinstance(text, str) or not text.strip():
                     continue
-                if mem["text"].strip().lower() in existing_texts:
-                    continue  # skip duplicates
-                # Assign owner when auth is enabled
-                if user and not mem.get("owner"):
-                    mem["owner"] = user
-                existing.append(mem)
-                existing_texts.add(mem["text"].strip().lower())
+                normalized = text.strip().lower()
+                if normalized in existing_texts:
+                    continue
+                entry = {**mem, "owner": owner}
+                entry_id = entry.get("id")
+                # Keep portable references unless the ID is unusable or
+                # already represents a different row in the destination.
+                if not isinstance(entry_id, str) or not entry_id.strip():
+                    entry_id = str(uuid.uuid4())
+                while entry_id in used_ids:
+                    entry_id = str(uuid.uuid4())
+                entry["id"] = entry_id
+                existing.append(entry)
+                existing_texts.add(normalized)
+                used_ids.add(entry_id)
                 added += 1
             memory_manager.save(existing)
             imported.append(f"{added} memories")
@@ -115,7 +133,7 @@ def setup_backup_routes(memory_manager, preset_manager, skills_manager) -> APIRo
             # other user's was silently skipped, so the importing user lost
             # their own data — same cross-tenant bug fixed for memories above.
             # The full store is still saved back below.
-            own = [s for s in existing if s.get("owner") == user]
+            own = [s for s in existing if s.get("owner") == owner]
             existing_names = {s.get("name") for s in own if s.get("name")}
             existing_ids = {s.get("id") for s in own if s.get("id")}
             existing_titles = {
@@ -140,9 +158,10 @@ def setup_backup_routes(memory_manager, preset_manager, skills_manager) -> APIRo
                     continue
                 if title.lower() in existing_titles:
                     continue
-                owner = skill.get("owner")
-                if user and not owner:
-                    owner = user
+                # A restored skill from another owner needs destination
+                # review. Preserve existing same-name-account backup behavior
+                # without treating the archive field as proof of identity.
+                status = skill.get("status", "draft") if skill.get("owner") == owner else "draft"
                 # Skills live on disk as SKILL.md files; the old JSON-era
                 # skills_manager.save() no longer exists. Write each new skill
                 # via add_skill (source="user" skips auto-dedup — this is an
@@ -167,7 +186,7 @@ def setup_backup_routes(memory_manager, preset_manager, skills_manager) -> APIRo
                     platforms=skill.get("platforms"),
                     requires_toolsets=skill.get("requires_toolsets"),
                     fallback_for_toolsets=skill.get("fallback_for_toolsets"),
-                    status=skill.get("status", "draft"),
+                    status=status,
                     version=skill.get("version", "1.0.0"),
                 )
                 if result.get("_deduped"):
