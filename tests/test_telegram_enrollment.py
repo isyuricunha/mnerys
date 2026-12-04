@@ -1,6 +1,7 @@
 """Browser ↔ private Telegram pairing and lifetime fences on disposable SQL."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+import os
 
 import pytest
 from sqlalchemy import create_engine, event
@@ -11,6 +12,7 @@ from core.database import Base, Session, TelegramEnrollment, TelegramSessionLink
 from src.gateway_admission import AdmissionDenied, AdmittedSession, GatewayAdmission, Principal
 from src.session_repository import SessionOwnership
 from src.telegram_enrollment import SqlTelegramEnrollment, TelegramEnrollmentDenied
+from tests.test_mnerys_gateway_text_sqlite_integration import isolated_postgresql_engine
 from src.telegram_ingress import (
     TelegramBinding, TelegramIngressDenied, TelegramPairingClaim, accept_telegram_update, read_telegram_pairing_claim,
 )
@@ -21,10 +23,17 @@ ALICE_ID = (1 << 45) + 123
 SECRET = "fixture-only-secret"
 
 
-@pytest.fixture
-def store(tmp_path):
-    engine = create_engine("sqlite:///" + str(tmp_path / "telegram.sqlite"))
-    Base.metadata.create_all(engine, tables=[Session.__table__, TelegramEnrollment.__table__, TelegramSessionLink.__table__])
+@pytest.fixture(params=["SQLite", "PostgreSQL17"])
+def store(tmp_path, request):
+    if request.param == "PostgreSQL17":
+        dsn = os.getenv("MNERYS_M21_PG_TEST_DSN")
+        if not dsn or os.getenv("MNERYS_M21_PG_TEST_ISOLATED") != "1":
+            pytest.skip("Disposable PostgreSQL 17 fixture not supplied")
+        engine = isolated_postgresql_engine(dsn)
+    else:
+        engine = create_engine("sqlite:///" + str(tmp_path / "telegram.sqlite"))
+    tables = [Session.__table__, TelegramEnrollment.__table__, TelegramSessionLink.__table__]
+    Base.metadata.create_all(engine, tables=tables)
     factory = sessionmaker(engine, expire_on_commit=False)
     with factory.begin() as db:
         for identifier, owner in (("one", "alice"), ("another", "alice"), ("two", "bob")):
@@ -35,7 +44,10 @@ def store(tmp_path):
     try:
         yield enrollment, factory, wall_clock
     finally:
-        engine.dispose()
+        try:
+            Base.metadata.drop_all(engine, tables=tables)
+        finally:
+            engine.dispose()
 
 
 def _proof(owner="alice", session_id="one", kind="browser"):
