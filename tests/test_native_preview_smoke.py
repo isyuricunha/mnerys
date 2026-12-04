@@ -39,6 +39,7 @@ def test_authenticated_native_preview_smoke(monkeypatch):
     def urlopen(req, timeout=10):
         path = req.full_url.rsplit("/", 1)[-1]
         paths.append(path)
+        assert req.get_header("Cache-control") == "no-cache"
         if path == "health":
             return StubResponse(200, b'{"status":"healthy"}')
         if path == "login":

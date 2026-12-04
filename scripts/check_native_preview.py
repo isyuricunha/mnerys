@@ -60,8 +60,9 @@ def check_preview(base_url: str, timeout: float = 10, *, expect_source: str | No
 
     def get(path: str):
         accept = "application/json" if path.startswith("/api/") else "text/html"
+        probe = request.Request(url + path, headers={"Accept": accept, "Cache-Control": "no-cache"})
         try:
-            with opener.open(request.Request(url + path, headers={"Accept": accept}), timeout=timeout) as response:
+            with opener.open(probe, timeout=timeout) as response:
                 return response.status, response.read(128_000)
         except error.HTTPError as exc:
             with exc:

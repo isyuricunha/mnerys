@@ -388,9 +388,9 @@ def _probe_json(status: int, body: bytes) -> dict:
 
 
 def checks(base: str, revision: str) -> None:
-    # Read this application, not some endpoint a redirect points at. Ask any
-    # intermediary to revalidate rather than reusing a stale cached response.
-    opener = request.build_opener(_NoProbeRedirect())
+    # Read this private application directly, without an ambient proxy or
+    # redirects. Require cache revalidation for every post-promotion probe.
+    opener = request.build_opener(request.ProxyHandler({}), _NoProbeRedirect())
 
     def fetch(path: str) -> tuple[int, bytes]:
         probe = request.Request(base + path, headers={"Cache-Control": "no-cache"})

@@ -339,7 +339,7 @@ def test_postgres_backend_change_not_silently_ignored():
 
 
 @pytest.mark.parametrize("variant", ["exact", "legacy-release-dir", "stale", "redirect", "invalid-json-shape"])
-def test_live_release_check_requires_the_target_source_commit(variant):
+def test_live_release_check_requires_the_target_source_commit(variant, monkeypatch):
     import json
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from threading import Thread
@@ -385,6 +385,10 @@ def test_live_release_check_requires_the_target_source_commit(variant):
         thread.start()
         try:
             endpoint = f"http://127.0.0.1:{app.server_port}"
+            # A proxy-routed HTTP request contains an absolute URI, unlike
+            # direct requests. The same disposable listener rejects that URI.
+            monkeypatch.setenv("http_proxy", endpoint)
+            monkeypatch.setenv("no_proxy", "")
             if variant in ("exact", "legacy-release-dir"):
                 deployment.checks(endpoint, current[:12] if variant == "legacy-release-dir" else current)
                 assert all(cache == "no-cache" for _, cache in seen)

@@ -84,7 +84,9 @@ On an authorized machine, check the private preview endpoint using:
 python3 scripts/check_native_preview.py --base-url "http://<TAILSCALE_HOST>:<PREVIEW_PORT>"
 ```
 
-The check connects directly to the selected preview and refuses redirects.
+Both the check and the post-promotion probes connect directly to the
+selected preview without ambient HTTP proxies, refuse redirects, and
+request cache revalidation.
 Add `--expect-source <full Git commit>` to confirm the exact revision
 reported by that process. A successful unauthenticated smoke check
 confirms health, the login page, and that readiness requires authorization;
