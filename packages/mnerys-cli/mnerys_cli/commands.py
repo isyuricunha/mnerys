@@ -341,6 +341,14 @@ def cmd_sessions(args: argparse.Namespace) -> int:
             role = _terminal_text(row["role"])
             content = _terminal_text(row["content"], multiline=True)
             print(f"{role}: {content}")
+        if not result["history"]:
+            if result["total"] == 0:
+                print("No saved messages.")
+            else:
+                print("No visible messages on this page.")
+                if result["offset"] >= result["total"]:
+                    latest = max(result["total"] - result["limit"], 0)
+                    print(f"Latest available page: use --offset {latest}.")
         if result["has_more_after"]:
             print(f"More history: use --offset {result['offset'] + result['limit']}.")
     else:

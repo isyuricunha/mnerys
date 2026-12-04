@@ -232,6 +232,10 @@ The panel verifies the visible conversation and shows the exact history
 and continuation commands without embedding a Gateway URL or credentials.
 Use a CLI profile signed in to the same server and account. Copying the
 history command is read-only; add your own quoted message to send a turn.
+If a saved history offset is now at or beyond the end, the human-readable
+output suggests the latest available offset for the current page size.
+It does not fetch a different page automatically. JSON still reports the
+confirmed page and pagination fields even when the page is empty.
 
 The list and history use the same account's persisted conversations.
 The list excludes archived, internal, and unclaimed legacy conversations.
