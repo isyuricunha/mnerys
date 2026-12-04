@@ -1049,8 +1049,12 @@ including a stale-write refusal. Web and CLI can review any outstanding
 step; Web also confirms any reset before replacing shared marks and
 rejects a reset if the other client updated them during confirmation.
 A fresh authenticated install and a separate process loading the same
-installation preserve checklist progress. The full configuration and real provider acceptance gates
-below remain open.
+installation preserve checklist progress. Native desktop and mobile
+Chromium and the installed CLI separately verified skip, resume, review
+and finish with the same stored revisions across a restart. Opening the
+checklist does not write progress; another signed-in account has its own
+checklist. The full configuration and real provider acceptance gates
+remain open.
 
 - Introduce incremental Web/CLI onboarding for user/agent identity,
   language, provider/model, credential mode, memory backend, tool
@@ -1384,7 +1388,13 @@ The base CLI authenticated to a disposable native Gateway without
 triggering inference, and its installed AGPL license matched the
 repository. Python 3.10.22 refused the candidate wheel as required
 by its Python 3.11 minimum. This is candidate evidence, not a change
-to historical release metadata.
+to historical release metadata. An isolated per-user CLI install also
+rehearsed upgrade, rollback and reinstall using the official published
+v0.19.0 wheel and a source-built candidate with a native Gateway.
+The legacy connection worked throughout. A connection created by
+the newer client had to be reconnected after downgrading, without
+changing the saved Gateway conversation. This is client rollback
+evidence, not a server, database or container rollback test.
 
 Separately, on 2026-12-04 the public GHCR tags `v0` and `v0.19.0` returned
 the same OCI index. The published Linux AMD64 and ARM64 manifests and
