@@ -22,13 +22,13 @@ _BROWSER_CASE = r"""
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 
-const { base, account, url } = JSON.parse(process.env.MNERYS_WORKFLOW_HISTORY_FIXTURE);
+const { base, account, url, emptyUrl } = JSON.parse(process.env.MNERYS_WORKFLOW_HISTORY_FIXTURE);
 const browser = await chromium.launch({
   headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
 });
 try {
-  for (const width of [375, 1150]) {
-    const context = await browser.newContext({ viewport: { width, height: 760 } });
+  for (const width of [320, 1150]) {
+    const context = await browser.newContext({ viewport: { width, height: width === 320 ? 568 : 760 } });
     try {
       await context.route('**/*', route => new URL(route.request().url()).origin === base
         ? route.continue() : route.abort());
@@ -49,7 +49,7 @@ try {
         await card.getByTitle('Actions', { exact: true }).click();
         await page.getByText('History', { exact: true }).click();
       };
-      if (width === 375) {
+      if (width === 320) {
         let release;
         const held = new Promise(resolve => { release = resolve; });
         const path = '**/api/tasks/orchard/runs?*';
@@ -85,6 +85,23 @@ try {
       await page.keyboard.press('Tab');
       assert.equal(await page.evaluate(() => document.activeElement.getAttribute('href')), '/tasks');
       assert.equal(await page.getByRole('button').count(), 0);
+
+      if (width === 320) {
+        assert.equal((await page.goto(emptyUrl, { waitUntil: 'domcontentloaded' })).status(), 200);
+        const history = page.getByRole('main');
+        await history.getByRole('heading', { name: 'Workflow history', exact: true }).waitFor();
+        await history.getByText('No saved runs.', { exact: true }).waitFor();
+        await history.getByText('Schedule: active', { exact: true }).waitFor();
+        assert.equal(await history.getByRole('list').count(), 0);
+        assert.equal(await history.getByRole('button').count(), 0);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+        const back = history.getByRole('link', { name: 'Back to tasks', exact: true });
+        await page.keyboard.press('Tab');
+        assert.ok(await back.evaluate(node => node === document.activeElement && node.matches(':focus-visible')));
+        const [returned] = await Promise.all([page.waitForNavigation(), page.keyboard.press('Enter')]);
+        assert.equal(returned.status(), 200);
+        assert.equal(new URL(page.url()).pathname, '/tasks');
+      }
     } finally {
       await context.close();
     }
@@ -193,6 +210,7 @@ def test_installed_cli_opens_exact_read_only_workflow_run_history(live_env, tmp_
                     cwd=REPO, capture_output=True, text=True, timeout=45, env={
                         **os.environ, "MNERYS_WORKFLOW_HISTORY_FIXTURE": json.dumps({
                             "base": endpoint, "account": account, "url": url,
+                            "emptyUrl": cli("workflows", "link", "seedlings").strip(),
                         }),
                     },
                 )
