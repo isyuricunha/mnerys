@@ -46,7 +46,11 @@ prompt or verify inference.
 requires a healthy endpoint and the authenticated Gateway v1 model
 catalog; a generic success response is not enough. An empty catalog
 means no registered models are visible. A failed connection check
-does not print the server's raw error body or run inference.
+does not print the server's raw error body or run inference. A fresh
+wheel installation was checked against a loopback HTTP service with a
+healthy response but no Gateway catalog: an endpoint override sent no
+stored credential, and a failed verified reconnect preserved the original
+profile.
 
 A local Linux AMD64 rehearsal installed the same source-built lightweight
 wheel in fresh CPython 3.12 and 3.13 environments. Both clients authenticated
