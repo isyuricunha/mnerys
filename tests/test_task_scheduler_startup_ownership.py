@@ -82,6 +82,86 @@ async def test_starting_second_worker_leaves_active_receipt_alone(store, monkeyp
         await first.stop()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edit", ("pause", "reschedule", "still_due", "claimed", "unchanged"))
+async def test_startup_only_defers_workflows_still_due_at_write(store, monkeypatch, edit):
+    """Check the persisted schedule and ownership at the actual write."""
+    from sqlalchemy import event
+
+    from src import task_run_leases
+
+    now = datetime(2090, 12, 3, 12, 0)
+    due_at = now - timedelta(minutes=1)
+    replacement = now + timedelta(hours=1)
+    with store.begin() as db:
+        engine = db.get_bind()
+        for identifier in ("selected", "different"):
+            task = db.get(database.ScheduledTask, identifier)
+            task.trigger_type = "schedule"
+            task.schedule = "daily"
+            task.next_run = due_at
+
+    intercepted = False
+
+    def owner_edit_before_startup_write(_conn, _cursor, statement, _params, _context, _many):
+        nonlocal intercepted
+        if intercepted or not statement.upper().startswith("UPDATE SCHEDULED_TASKS SET NEXT_RUN"):
+            return
+        intercepted = True
+        if edit != "unchanged":
+            with store.begin() as db:
+                task = db.get(database.ScheduledTask, "selected")
+                if edit == "pause":
+                    task.status = "paused"
+                elif edit == "reschedule":
+                    task.next_run = replacement
+                elif edit == "still_due":
+                    task.next_run = due_at - timedelta(hours=1)
+                else:
+                    db.add(database.TaskRun(
+                        id="other-worker", task_id=task.id, status="running", started_at=now,
+                    ))
+                    db.flush()
+                    db.add(database.TaskRunLease(
+                        run_id="other-worker", holder="live-fixture", scheduled_for=due_at,
+                        expires_epoch=task_run_leases.db_epoch(db) + 120,
+                    ))
+
+    async def inert_loop():
+        await asyncio.Event().wait()
+
+    worker = TaskScheduler(None)
+    monkeypatch.setattr("src.task_scheduler._utcnow", lambda: now)
+    monkeypatch.setattr(worker, "_loop", inert_loop)
+    monkeypatch.setattr(worker, "_note_pings_loop", inert_loop)
+
+    event.listen(engine, "before_cursor_execute", owner_edit_before_startup_write)
+    try:
+        await worker.start()
+    finally:
+        event.remove(engine, "before_cursor_execute", owner_edit_before_startup_write)
+        await worker.stop()
+
+    assert intercepted, "Fixture must intercept the actual startup write"
+    with store() as db:
+        chosen = db.get(database.ScheduledTask, "selected")
+        unaffected = db.get(database.ScheduledTask, "different")
+        deferred = now + timedelta(seconds=60)
+        if edit == "pause":
+            assert (chosen.status, chosen.next_run) == ("paused", due_at)
+        elif edit == "reschedule":
+            assert (chosen.status, chosen.next_run) == ("active", replacement)
+        elif edit == "claimed":
+            assert (chosen.status, chosen.next_run) == ("active", due_at)
+        else:
+            assert (chosen.status, chosen.next_run) == ("active", deferred)
+        assert (unaffected.status, unaffected.next_run) == ("active", deferred)
+        assert db.query(database.TaskRun.id, database.TaskRun.status).all() == (
+            [("other-worker", "running")] if edit == "claimed" else []
+        )
+        assert db.query(database.NotificationLog).count() == 0
+
+
 async def _wait_for_lease(store):
     async with asyncio.timeout(5):
         while True:

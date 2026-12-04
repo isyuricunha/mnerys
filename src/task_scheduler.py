@@ -643,20 +643,21 @@ class TaskScheduler:
                 db = _SL()
                 try:
                     now = _utcnow()
-                    overdue = db.query(_ST).filter(
+                    # Check eligibility in the write itself. Flushing rows
+                    # selected earlier could overwrite a concurrent pause or
+                    # restore an old deadline over a newer owner edit.
+                    deferred = db.query(_ST).filter(
                         _ST.status == "active",
                         _ST.next_run.isnot(None),
                         _ST.next_run < now,
                         _background_owner_filter(_ST.owner),
                         ~_ST.id.in_(task_run_leases.tracked_runs()),
-                    ).all()
-                    if overdue:
-                        for t in overdue:
-                            t.next_run = now + timedelta(seconds=60)
+                    ).update({_ST.next_run: now + timedelta(seconds=60)}, synchronize_session=False)
+                    if deferred:
                         db.commit()
                         logger.info(
                             "Pushed next_run forward by 60s for %d overdue active tasks on startup",
-                            len(overdue),
+                            deferred,
                         )
                 finally:
                     db.close()
