@@ -1,10 +1,11 @@
 """One native signed-in account and SQLite turn across four real clients."""
 import base64
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from io import BytesIO
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from threading import Event, Lock, Thread
@@ -34,6 +35,16 @@ ANSWER = "The native Gateway saved this fixture answer."
 PAUSED = "Telegram link paused: restore the conversation in Mnerys to continue."
 CANCELLED = "The turn for that message was cancelled."
 CONFIRMATION = "The turn for that message completed. Telegram acknowledged the reply."
+DELIVERY_STATUS = {
+    "unknown": (
+        "The turn for that message completed, but delivery of the full reply could not be confirmed. "
+        "Check the conversation in Mnerys."
+    ),
+    "rejected": (
+        "The turn for that message completed, but Mnerys could not send the full reply to Telegram. "
+        "Read the saved answer in Mnerys."
+    ),
+}
 
 
 def _until(predicate, phase, *, seconds=18):
@@ -96,7 +107,7 @@ class _Transcript:
 
 
 @contextmanager
-def _loopback_services(*, hold_model=False):
+def _loopback_services(*, hold_model=False, delivery_error=None):
     state = _Transcript()
     release_model = Event()
     from tests.test_gateway_cli_image_uploads import picture
@@ -107,10 +118,10 @@ def _loopback_services(*, hold_model=False):
         def log_message(self, *_args):
             pass
 
-        def _response(self, body, *, content_type="application/json"):
+        def _response(self, body, *, content_type="application/json", status=200):
             if isinstance(body, dict):
                 body = json.dumps(body).encode()
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -179,6 +190,15 @@ def _loopback_services(*, hold_model=False):
                 elif method in {"sendMessage", "sendChatAction"} and data.get("chat_id") == CHAT_ID:
                     if method == "sendMessage":
                         state.replies.append(data["text"])
+                        if data["text"] == ANSWER and delivery_error == "unknown":
+                            # The request reached the fixture, but no response
+                            # confirms whether the remote side acted on it.
+                            self.close_connection = True
+                            return
+                        if data["text"] == ANSWER and delivery_error == "rejected":
+                            self._response({"ok": False, "error_code": 403,
+                                            "description": "Private fixture rejection"}, status=403)
+                            return
                         result = {"message_id": len(state.replies), "chat": {"id": CHAT_ID}}
                     else:
                         result = True
@@ -241,13 +261,14 @@ asyncio.run(main())
 """
 
 
-@pytest.mark.parametrize("scenario", ("text", "document", "cancelled", "photo"))
+@pytest.mark.parametrize("scenario", ("text", "document", "cancelled", "photo", "unknown", "rejected"))
 def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env, tmp_path, scenario):
     with_document = scenario == "document"
     cancel = scenario == "cancelled"
     with_photo = scenario == "photo"
+    delivery_error = scenario if scenario in DELIVERY_STATUS else None
     model = VISION_MODEL if with_photo else "native-text-fixture"
-    wheel_python = None if cancel else install_tui_wheel(live_env, tmp_path)
+    wheel_python = None if cancel or delivery_error else install_tui_wheel(live_env, tmp_path)
     data = tmp_path / "native-data"
     port = _free_port()
     endpoint = f"http://127.0.0.1:{port}"
@@ -261,6 +282,16 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
         "CHROMADB_PORT": "9", "CHROMADB_CONNECT_TIMEOUT": "0.01",
         "MNERYS_TELEGRAM_ENABLED": "1", "MNERYS_TELEGRAM_BOT_TOKEN": f"{BOT_ID}:{uuid4().hex}",
     }
+
+    def reply_receipt(turn_id):
+        # Read the exact saved part from the disposable native database,
+        # without mutating it or inferring delivery from the saved answer.
+        with closing(sqlite3.connect(f"file:{data / 'app.db'}?mode=ro", uri=True)) as db:
+            return db.execute(
+                "SELECT status, sent_message_id FROM telegram_reply_deliveries "
+                "WHERE bot_id = ? AND turn_id = ? AND chat_id = ? ORDER BY part",
+                (BOT_ID, turn_id, CHAT_ID),
+            ).fetchall()
 
     @contextmanager
     def run_server(service_port):
@@ -302,7 +333,7 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
     headers = {"Origin": endpoint, "Sec-Fetch-Site": "same-origin"}
     account = {"username": "telegram-owner-fixture", "password": new_fixture_password()}
     with (
-        _loopback_services(hold_model=cancel) as (service_port, state),
+        _loopback_services(hold_model=cancel, delivery_error=delivery_error) as (service_port, state),
         httpx.Client(base_url=endpoint, headers=headers, trust_env=False, timeout=8) as browser,
     ):
         with run_server(service_port):
@@ -373,9 +404,13 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
                     initial_history = browser.get(f"/api/v1/sessions/{sid}").json()["history"]
                     photo_ref, = initial_history[0]["metadata"]["attachments"]
                     assert photo_ref["id"] and photo_ref["name"] == "image-attachment.jpg"
-                archive_url = f"/api/v1/sessions/{sid}/archive"
-                archived = browser.post(archive_url, json={"archived": True})
-                assert archived.status_code == 200 and archived.json()["archived"] is True
+                if delivery_error:
+                    _until(lambda: reply_receipt(tid) == [(delivery_error, None)],
+                           "terminal reply delivery receipt")
+                else:
+                    archive_url = f"/api/v1/sessions/{sid}/archive"
+                    archived = browser.post(archive_url, json={"archived": True})
+                    assert archived.status_code == 200 and archived.json()["archived"] is True
 
         before_restart_poll = len(state.snapshot()[1])
         with run_server(service_port):
@@ -393,6 +428,23 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
                 assert "No completed response is available" in web.text and ANSWER not in web.text
                 assert state.snapshot()[0][replies_prefix:] == [CANCELLED]
                 assert len(state.snapshot()[2]) == 1
+                return
+
+            if delivery_error:
+                state.input(34, "/turnstatus", reply_to=original)
+                expected = [ANSWER, DELIVERY_STATUS[delivery_error]]
+                _until(lambda: state.snapshot()[0][replies_prefix:] == expected,
+                       "exact original delivery status after restart")
+                _until(lambda: 35 in state.snapshot()[1], "committed delivery status cursor")
+                assert reply_receipt(tid) == [(delivery_error, None)]
+                status = json.loads(cli("turns", "status", tid, "--json"))
+                assert (status["turn_id"], status["session_id"], status["status"]) == (tid, sid, "completed")
+                web = browser.get(f"/turns/{tid}")
+                assert web.status_code == 200 and tid in web.text and ANSWER in web.text
+                replies, _, prompts = state.snapshot()
+                assert replies[replies_prefix:] == expected
+                prompt, = prompts
+                assert prompt.splitlines()[-1] == QUESTION
                 return
 
             assert browser.get(f"/api/v1/sessions/{sid}").json()["session"]["archived"] is True
