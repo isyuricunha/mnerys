@@ -19,6 +19,7 @@ from mnerys_cli.tui.events import TurnTracker
 from mnerys_cli.tui.pump import TurnPump
 from mnerys_cli.tui.search import SearchScreen, SearchSelection
 from mnerys_cli.tui.notifications import NotificationHistoryScreen
+from mnerys_cli.tui.onboarding import OnboardingStatusScreen
 from mnerys_cli.tui.saved_turns import SavedTurnsScreen
 from mnerys_cli.tui.workflows import WorkflowListScreen
 from mnerys_cli.tui.widgets import (
@@ -235,6 +236,7 @@ class ChatScreen(Screen[None]):
         Binding("ctrl+r", "refresh_reasoning", "Refresh reasoning", priority=True, show=False),
         Binding("ctrl+f", "open_search", "Search saved messages", priority=True, show=False),
         Binding("ctrl+s", "open_sessions", "Sessions", priority=True, show=False),
+        Binding("f2", "open_onboarding", "Setup checklist", priority=True, show=False),
         Binding("f4", "open_workflows", "Saved workflows", priority=True, show=False),
         Binding("f6", "open_saved_turns", "Saved turns", priority=True, show=False),
         Binding("f7", "open_notification_history", "Notification history", priority=True, show=False),
@@ -472,6 +474,9 @@ class ChatScreen(Screen[None]):
             SavedHistoryScreen(self.client, self.session_id, self._history_offset),
             callback=lambda _: self._focus_composer(),
         )
+
+    def action_open_onboarding(self) -> None:
+        self.app.push_screen(OnboardingStatusScreen(self.client))
 
     def action_open_workflows(self) -> None:
         self.app.push_screen(

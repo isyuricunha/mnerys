@@ -98,6 +98,10 @@ class AsyncGatewayClient:
         )
         return GatewayClient._require_saved_turn_view(response, turn_id, after_text)
 
+    async def onboarding(self) -> dict:
+        response = await self._request("GET", "/api/v1/onboarding", timeout=5)
+        return GatewayClient._onboarding_response(response)
+
     async def workflow_list(self, *, status: str, limit: int) -> dict:
         if status not in ("active", "paused"):
             raise MnerysCliError("Choose active or paused workflows")

@@ -120,6 +120,7 @@ class HelpScreen(ModalScreen[None]):
                 ("r", "re-check the Gateway connection"),
                 ("ctrl+s", "open the session list"),
                 ("ctrl+f", "search saved messages"),
+                ("F2", "read setup checklist progress"),
                 ("F4", "list active or paused saved workflows"),
                 ("F6", "read saved turns for this conversation"),
                 ("F7", "read recent workflow notification receipts"),
