@@ -510,7 +510,12 @@ another. The Web picker saves against the revision it opened with, even
 when a focus refresh already displays a newer CLI edit in the toolbar.
 Late folder results cannot replace a newer selection. Evidence includes the
 CWD contract, session persistence and security tests plus the installed
-CLI and desktop/mobile Chromium workspace checks.
+CLI and desktop/mobile Chromium workspace checks. Setting a directory
+from the CLI now requires a nonblank value and a saved directory in the
+receipt; only `--clear-cwd` clears it. The terminal UI opens the active
+conversation's saved directory with **F3**, using only the exact
+Gateway read. Neither terminal client treats this metadata as proof of
+local access or additional permission.
 
 **Increment 2 status (verified): Hermes-style approval decisions.** The
 Gateway approval system now answers every gated action with four consistent
@@ -866,7 +871,10 @@ Chromium verified a write that committed before its response was changed;
 the browser reported it as unconfirmed without retrying. Local profile memory management is owner-only and separate
 from persona documents and the account memory bank. The Web profile editor
 exposes these controls under **Local memory**, including a local JSON
-download and destination-confirmed restore. The scoped API supports
+download and destination-confirmed restore. The Web view now requires
+the selected profile's exact bank before rendering or preparing a
+download. An unconfirmed consent or retention write clears the bank
+view without overwriting the draft or retrying the write. The scoped API supports
 explicit opt-in/out, saving a memory, exporting the bank, and forgetting
 a memory. An exported bank can be restored into an explicitly
 chosen enabled profile; a conflicting record ID aborts the entire import.
@@ -937,6 +945,10 @@ the model or resending the answer. The test uses disposable SQLite and
 loopback Bot API and model fixtures, not live services. An owner-archived
 conversation stays paused across restart. Restoring it through Web
 recovers the original delivery status without invoking the model again.
+If shared model policy or the message allowance refuses a new turn,
+a currently linked private chat receives only the matching recovery
+guidance. The resolved update is recorded before sending; an uncertain
+acknowledgement is not retried. This was checked with a simulated Bot API.
 A second native fixture accepts a UTF-8 text document and uses one
 local model turn, then recovers the caption and reply after restart.
 Web retains the attachment reference; CLI history returns visible
@@ -1098,6 +1110,10 @@ without retrying and leaves the refresh control available; an explicit
 retry reads the Gateway inventory, not provider readiness. The keyboard
 TUI opens the same read-only account checklist with **F2**, can refresh
 without changing a review mark, and preserves the conversation draft.
+An imported preferences section merges against the current account state
+under the store lock instead of undoing unrelated edits from another client.
+It does not import onboarding or another account's records. Invalid
+preference records are refused without replacing them.
 The full configuration and real provider acceptance gates remain open.
 
 - Introduce incremental Web/CLI onboarding for user/agent identity,
@@ -1501,6 +1517,9 @@ configured provider. Browser first-admin setup, token creation and
 a fresh sign-in after restart shared the same saved checklist with
 the installed CLI. This check used Linux AMD64 and local SQLite; it
 does not establish provider, vector-store, clean-OS or ARM readiness.
+Backup verification and check-only restore reject an archive that cannot
+represent a consistent file tree, without extracting it or touching the
+destination. Structural verification alone is not a SQLite restore check.
 A separate fresh CPython 3.12 installation exposed an HTTP 500 with
 FastAPI 0.165.1 and OpenTelemetry API 1.46.0 even though dependency
 metadata passed. The requirements now exclude that incompatible API

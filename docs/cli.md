@@ -226,6 +226,10 @@ checklist. **R** fetches the current progress from the Gateway and
 **Esc** returns to the conversation without changing the draft.
 Use the Web or the CLI commands above to change the checklist.
 
+In a TUI conversation, **F3** reads the saved working directory for
+that conversation. **R** refreshes it; **Esc** returns to the draft.
+It does not probe the terminal machine or change directory access.
+
 ## Saved conversations
 
 ```bash
