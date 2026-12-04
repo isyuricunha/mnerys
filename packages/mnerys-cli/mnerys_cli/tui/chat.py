@@ -521,13 +521,6 @@ class ChatScreen(Screen[None]):
         if selected.session_id == self.session_id and not self._session_archived:
             await self._focus_composer()
             return
-        if self._sending or self._tracker_is_live():
-            await self.conversation.mount(SystemNotice(
-                "Finish or cancel the active turn before switching conversations.", tone="pending",
-            ))
-            self.conversation.scroll_end(animate=False, force=True)
-            await self._focus_composer()
-            return
         await self._replace_chat(selected.session_id, meta, initial_history=opened)
 
     async def action_open_sessions(self) -> None:
@@ -556,6 +549,7 @@ class ChatScreen(Screen[None]):
         screen = SessionsScreen(
             self.client, self.session_id, on_model_changed=on_model_changed,
             on_archive_changed=on_archive_changed,
+            can_create=lambda: not self._conversation_busy(),
         )
         self.app.push_screen(screen, callback=self._on_session_picked)
 
@@ -600,7 +594,19 @@ class ChatScreen(Screen[None]):
             return
         await self._replace_chat(selected, meta, initial_history=opened)
 
+    def _conversation_busy(self) -> bool:
+        return self._sending or self._tracker_is_live()
+
     async def _replace_chat(self, selected: str, meta: dict, *, initial_history: dict | None = None) -> None:
+        if self.app.screen is not self:
+            return
+        if self._conversation_busy():
+            await self.conversation.mount(SystemNotice(
+                "Finish or cancel the active turn before switching conversations.", tone="pending",
+            ))
+            self.conversation.scroll_end(animate=False, force=True)
+            await self._focus_composer()
+            return
         name = str(meta.get("name") or "")
         new_chat = ChatScreen(
             self.client, selected, session_name=name, initial_history=initial_history,

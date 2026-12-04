@@ -53,12 +53,16 @@ class SessionsScreen(ModalScreen[str]):
             self.session_id = session_id
             self.name = name
 
-    def __init__(self, client, current_session_id: str, *, on_model_changed=None, on_archive_changed=None):
+    def __init__(
+        self, client, current_session_id: str, *, on_model_changed=None, on_archive_changed=None,
+        can_create=None,
+    ):
         super().__init__()
         self.client = client
         self.current_session_id = current_session_id
         self.on_model_changed = on_model_changed
         self.on_archive_changed = on_archive_changed
+        self.can_create = can_create
         self._archive_view = False
         self._archive_busy = False
         self._reload_generation = 0
@@ -193,6 +197,9 @@ class SessionsScreen(ModalScreen[str]):
         await self._notify("type a name and press enter to create")
 
     async def _create_from_input(self) -> None:
+        if self.can_create is not None and not self.can_create():
+            await self._notify("Finish or cancel the active turn before creating a conversation.")
+            return
         name_box = self.query_one("#new-session-input", Input)
         name = name_box.value.strip() or "New session"
         try:

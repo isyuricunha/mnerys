@@ -155,3 +155,55 @@ async def test_unavailable_selection_keeps_current_conversation_and_draft(tmp_pa
             assert app.screen is original
             composer = app.screen.query_one(ChatInput)
             assert composer.has_focus and composer.text == "draft"
+
+
+@pytest.mark.asyncio
+async def test_session_picker_preserves_live_turn_controls_until_cancel(tmp_path, monkeypatch):
+    gateway = build_v1_app(monkeypatch, tmp_path, seed_session_id="web-1")
+    FakeManager().create_session(
+        session_id="other", name="Another conversation",
+        endpoint_url="http://model.invalid", model="fixture", owner=OWNER,
+    )
+    async with AsyncGatewayClient("http://gateway.test", "tok", transport=httpx.ASGITransport(app=gateway)) as client:
+        app = _Harness(client, "web-1")
+        async with app.run_test(size=(100, 32)) as pilot:
+            await _screen_contains(pilot, "hello from the web")
+            chat = app.screen
+            chat.post_message(ChatInput.Submitted("wait-turn"))
+            await _screen_contains(pilot, "turn streaming")
+            pump = chat.active_pump
+            assert pump is not None
+
+            await pilot.press("ctrl+s")
+            await _screen_contains(pilot, "Another conversation")
+            attempts = []
+
+            async def record_post(request):
+                if request.method == "POST" and request.url.path == "/api/v1/sessions":
+                    attempts.append(request)
+
+            client._client.event_hooks["request"].append(record_post)
+            await pilot.press("n", "n", "e", "w", "enter")
+            await _screen_contains(pilot, "Finish or cancel the active turn before creating a conversation.")
+            assert not attempts
+            await pilot.press("escape")
+            assert app.screen is chat
+
+            async def select_other():
+                await pilot.press("ctrl+s")
+                await _screen_contains(pilot, "Another conversation")
+                picker = app.screen
+                picker.list_view.index = next(index for index, row in enumerate(picker.list_view.children)
+                                              if row.id == "session-other")
+                await pilot.press("enter")
+
+            await select_other()
+            assert app.screen is chat
+            await _screen_contains(pilot, "Finish or cancel the active turn before switching conversations.")
+            assert chat.active_pump is pump and chat._tracker_is_live()
+            await pilot.press("escape")
+            await _screen_contains(pilot, "turn cancelled")
+            receipt = await client.turn_snapshot(pump.turn_id)
+            assert receipt["turn_id"] == pump.turn_id and receipt["status"] == "cancelled"
+            await select_other()
+            assert app.screen.session_id == "other"
