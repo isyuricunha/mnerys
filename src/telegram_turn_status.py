@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from core.database import GatewayTurn, Session, TelegramReplyTarget, TelegramSessionLink
 from src.gateway_admission import AdmissionDenied
 from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryError, TelegramRateLimited
@@ -34,6 +36,10 @@ _COMPLETED_DELIVERY_MESSAGES = {
     ),
 }
 _UNAVAILABLE = "No saved turn status is available for that message. Check the conversation in Mnerys."
+_READ_FAILED = (
+    "Mnerys could not read the saved turn status right now. "
+    "Try /turnstatus again in reply to your original message."
+)
 
 
 class SqlTelegramTurnStatus:
@@ -105,16 +111,22 @@ def reply_to_turn_status(
         return
     if current != update.binding or not is_current_telegram_owner(services, current.owner_id):
         return
-    saved = statuses.read(update)
+    try:
+        saved = statuses.read(update)
+    except SQLAlchemyError:
+        # The command has been consumed; distinguish a read error without replaying it
+        # or disclosing the database details.
+        message = _READ_FAILED
+    else:
+        message = _UNAVAILABLE
+        if saved is not None:
+            status, delivery_status = saved
+            message = _MESSAGES.get(status, _UNAVAILABLE)
+            if status == "completed":
+                message = _COMPLETED_DELIVERY_MESSAGES.get(delivery_status, message)
     # Do not notify a route revoked or archived while the lookup was in flight.
     if enrollment.get(key) != current or not is_current_telegram_owner(services, current.owner_id):
         return
-    message = _UNAVAILABLE
-    if saved is not None:
-        status, delivery_status = saved
-        message = _MESSAGES.get(status, _UNAVAILABLE)
-        if status == "completed":
-            message = _COMPLETED_DELIVERY_MESSAGES.get(delivery_status, message)
     try:
         api.send_text(update.chat_id, message)
     except TelegramRateLimited:

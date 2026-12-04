@@ -3,7 +3,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import inspect
+from sqlalchemy import event, inspect
 from sqlalchemy.orm import sessionmaker
 
 from core.database import GatewayApproval, GatewayTurn, GatewayTurnEvent, Session, TelegramReplyTarget, TelegramSessionLink
@@ -131,6 +131,51 @@ async def test_status_selects_exact_own_message_not_latest_turn(route, monkeypat
         "The turn for that message is running.",
         "The turn for that message completed. This does not confirm Telegram delivery.",
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("archive_after_failure", (False, True))
+async def test_status_distinguishes_storage_outage_and_checks_link_before_reply(
+    route, monkeypatch, archive_after_failure,
+):
+    factory, _, _, project = route
+    original = _owner_message(5)
+    turn = project(original, 20)
+    engine = factory.kw["bind"]
+    lookups = 0
+
+    def outage_once(_connection, _cursor, statement, parameters, _context, _executemany):
+        nonlocal lookups
+        if "FROM telegram_reply_targets JOIN gateway_turns" in statement:
+            lookups += 1
+            if lookups == 1:
+                if archive_after_failure:
+                    with factory.begin() as db:
+                        session_id = db.get(GatewayTurn, turn).session_id
+                        db.get(Session, session_id).archived = True
+                return "SELECT * FROM fixture_missing_status_table", ()
+        return statement, parameters
+
+    event.listen(engine, "before_cursor_execute", outage_once, retval=True)
+    try:
+        items = [_command(original)]
+        if not archive_after_failure:
+            items += [_command(original, 31), _command(_owner_message(6), 32)]
+        outgoing = await _poll(route, items, monkeypatch)
+    finally:
+        event.remove(engine, "before_cursor_execute", outage_once)
+    if archive_after_failure:
+        assert outgoing == []
+        assert lookups == 1
+    else:
+        assert outgoing == [
+            "Mnerys could not read the saved turn status right now. Try /turnstatus again in reply to your original message.",
+            "The turn for that message is running.",
+            UNKNOWN,
+        ]
+        assert lookups == 3
+    with factory() as db:
+        assert db.query(GatewayTurn.id).all() == [(turn,)]
 
 
 @pytest.mark.asyncio
