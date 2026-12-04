@@ -75,6 +75,7 @@ class _Transcript:
         self.file_lookups = []
         self.downloads = []
         self.model_messages = []
+        self.bot_methods = []
 
     def input(self, update_id, text, *, reply_to=None, native_command=False, document=None, photo=False):
         message = {
@@ -111,6 +112,10 @@ class _Transcript:
         with self.lock:
             return self.chat_actions[:]
 
+    def bot_requests(self):
+        with self.lock:
+            return self.bot_methods[:]
+
     def snapshot(self):
         with self.lock:
             assert not self.errors, self.errors
@@ -120,6 +125,7 @@ class _Transcript:
 @contextmanager
 def _loopback_services(
     *, hold_model=False, pause_response=False, delivery_error=None, answer=ANSWER, unacknowledged=ANSWER,
+    webhook_url="",
 ):
     state = _Transcript()
     from tests.test_gateway_cli_image_uploads import picture
@@ -188,10 +194,11 @@ def _loopback_services(
                 return
             method = self.path.rsplit("/", 1)[-1]
             with state.lock:
+                state.bot_methods.append(method)
                 if method == "getMe":
                     result = {"id": BOT_ID, "is_bot": True, "username": "cross_client_fixture_bot"}
                 elif method == "getWebhookInfo":
-                    result = {"url": ""}
+                    result = {"url": webhook_url}
                 elif method == "getFile" and data == {"file_id": FILE_KEY}:
                     state.file_lookups.append(data["file_id"])
                     result = {"file_id": FILE_KEY, "file_unique_id": FILE_KEY + "_stable",
