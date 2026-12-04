@@ -1114,7 +1114,9 @@ lease expiry to order each class and does not dispatch jobs. An isolated
 backlog test verifies this ordering in SQLite and PostgreSQL 17.
 If an inert manual run finishes after a concurrent pause or change to its
 schedule, recovery of that terminal receipt does not overwrite the new
-schedule. The existing behavior when the schedule is unchanged remains.
+schedule. A deferred run also keeps a superseding pause or deadline
+and records that it did not schedule a retry. The existing behavior when
+the schedule is unchanged remains.
 
 - Deliver shared workflow definitions, scheduled/conditional jobs,
   long-running resumable tasks, notifications, MCP-powered integrations
@@ -1234,7 +1236,10 @@ limit, and the CLI rejects an unconfirmed filter rather than treating an old
 server's full list as a confirmed match. The installed keyboard TUI
 opens the same owner-scoped filter with F4, then A for Active or P for
 Paused. It shows up to 20 summaries and R refreshes the current filter.
-The local Gateway exercise confirms that this view reads but does not
+Enter opens up to 20 saved runs for the selected workflow only. The TUI
+requires the exact identity in the response, and distinguishes queue
+time, start, finish, a pending stop and an unconfirmed worker outcome.
+The local Gateway exercise confirms that these views read but do not
 start, pause, or retry workflows.
 
 The Web Activity stop control names the exact run it is stopping. It

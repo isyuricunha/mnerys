@@ -472,8 +472,11 @@ summaries as the authorized Web log, but omits notification bodies. These
 reads do not consume pending Web notices or retry an action. In the TUI,
 press **F4** to see up to 20 workflow summaries. **A** lists active
 workflows, **P** lists paused workflows, and **R** refreshes the selected
-list. Use the arrow keys to scroll and **Esc** to return to your draft.
-This view does not change workflows or run them.
+list. Use the arrow keys to select a workflow and **Enter** to read up
+to 20 saved runs for that exact workflow. The history separates queue
+time from start and finish and does not treat a stop request as a stopped
+run. **R** refreshes the history, and **Esc** returns to the workflow
+list and then to your draft. These views do not change or run workflows.
 
 For notification history in the TUI, press **F7** from a conversation to see the latest 20 workflow notification
 receipts (workflow, status, and saved timestamp). Press **M** to load 20 more
