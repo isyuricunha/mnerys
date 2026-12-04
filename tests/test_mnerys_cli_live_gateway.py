@@ -103,6 +103,10 @@ def _profile_env(root: Path) -> dict[str, str]:
         "USERPROFILE": str(home),
         "APPDATA": str(home / "AppData" / "Roaming"),
         "XDG_CONFIG_HOME": str(home / ".config"),
+        # The fixture Gateway only listens on loopback. Do not initialize
+        # a host proxy (including SOCKS extras) for its installed clients.
+        "NO_PROXY": "*",
+        "no_proxy": "*",
     }
 
 
