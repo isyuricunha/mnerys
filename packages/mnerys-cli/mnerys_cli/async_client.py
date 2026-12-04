@@ -98,6 +98,26 @@ class AsyncGatewayClient:
         )
         return GatewayClient._require_saved_turn_view(response, turn_id, after_text)
 
+    async def workflow_list(self, *, status: str, limit: int) -> dict:
+        if status not in ("active", "paused"):
+            raise MnerysCliError("Choose active or paused workflows")
+        response = await self._request(
+            "GET", "/api/v1/workflows", params={"status": status, "limit": limit}, timeout=5,
+        )
+        page = GatewayClient._require_workflow_view(response, "workflows", limit, status_filter=status)
+        rows = page["workflows"]
+        if (
+            page["has_more"] and len(rows) != limit
+            or any(
+                not isinstance(row["id"], str) or not row["id"]
+                or any(row[key] is not None and not isinstance(row[key], str) for key in ("name", "next_run"))
+                for row in rows
+            )
+            or len({row["id"] for row in rows}) != len(rows)
+        ):
+            raise MnerysCliError("Gateway returned an invalid workflow list")
+        return page
+
     async def notification_history(self, *, limit: int) -> dict:
         response = await self._request(
             "GET", "/api/v1/workflows/notifications", params={"limit": limit}, timeout=5,

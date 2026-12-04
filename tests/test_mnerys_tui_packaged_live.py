@@ -68,6 +68,22 @@ async def main():
             await wait_until(lambda: selector.value == "low" and not selector.disabled, "reasoning changed in Web")
             composer = original.query_one(ChatInput)
             composer.load_text("unsent packaged draft")
+            await pilot.press("f4")
+            await wait_until(
+                lambda: any("No active workflows." in str(widget.render())
+                            for widget in app.screen.query("#workflow-list-notice")),
+                "read-only active workflow filter",
+            )
+            await pilot.press("p")
+            await wait_until(
+                lambda: any("Example reminder · reminder" in str(widget.render())
+                            for widget in app.screen.query("#workflow-list-rows")),
+                "exact paused workflow owned by the signed-in account",
+            )
+            assert "Hidden from Alice" not in str(app.screen.query_one("#workflow-list-rows").render())
+            await pilot.press("escape")
+            await wait_until(lambda: app.screen is original and focused_chat(original), "composer after workflows")
+            assert composer.text == "unsent packaged draft"
             await pilot.press("f8")
             await wait_until(lambda: isinstance(app.screen, ConversationLinkScreen), "confirmed conversation link")
             assert app.screen.url == os.environ["MNERYS_EXPECTED_LINK"]
