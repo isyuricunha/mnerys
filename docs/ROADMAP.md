@@ -1103,8 +1103,12 @@ A successful action workflow delivers its result to the owner's pending
 Web notifications when that output was explicitly enabled at admission
 and remains enabled at completion. Its saved receipt remains readable
 after consuming the notice; CLI/TUI receipt metadata omits the body.
-SQLite and PostgreSQL 17 cover the queue and stored receipt, not browser
-display. Silent defaults remain unchanged. General workflow definitions,
+SQLite and PostgreSQL 17 cover the queue and stored receipt. A separate
+signed-in Chromium test uses a disposable native action and verifies
+that the owner sees the result once as an in-app toast when system
+notification permission is unavailable. A different owner sees nothing,
+and the toast does not write another receipt; the installed CLI reads
+the original metadata. Silent defaults remain unchanged. General workflow definitions,
 longer resumable runs and Telegram notification delivery remain open. On
 startup, an existing one-time workflow that began before a crash pauses
 for review instead of silently repeating potentially completed effects;
@@ -1255,7 +1259,12 @@ For model edits, the highlighted conversation must also be the
 open active conversation. The keyboard picker shows its exact ID.
 In Web agent settings, if a selected profile can no longer be read,
 the picker and unsaved draft stay on the previously loaded profile;
-signed-in Chromium covers desktop and phone viewports.
+signed-in Chromium covers desktop and phone viewports. The Web Default
+Chat provider and model wait for the exact save receipt before the next
+selection in that tab. If the save cannot be confirmed, the UI reads
+the stored value instead of retrying the write. Native Chromium tested
+desktop and phone viewports; simultaneous writes from multiple tabs
+are not covered.
 In the Web workspace picker, typing a path does not allow saving it
 until it has been browsed and confirmed; older browse responses cannot
 overwrite newer input. The installed CLI verified the persisted folder in
