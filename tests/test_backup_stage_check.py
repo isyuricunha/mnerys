@@ -1,5 +1,6 @@
 """The native backup CLI can prove staged SQLite integrity without activating it."""
 
+import gzip
 import io
 import json
 import os
@@ -94,3 +95,59 @@ def test_verify_accepts_implicit_and_out_of_order_directories(tmp_path, explicit
         assert result.returncode == 0, result.stderr
         assert json.loads(result.stdout)["ok"] is True
     assert not (tmp_path / "live").exists()
+
+
+@pytest.mark.parametrize("interruption", ("missing-terminator", "single-end-block", "extra-data"))
+def test_incomplete_native_archive_does_not_pass_verification_or_restore(tmp_path, interruption):
+    live = tmp_path / "live"
+    live.mkdir()
+    expected = {"first.txt": b"first saved note", "second.txt": b"second saved note"}
+    for name, contents in expected.items():
+        (live / name).write_bytes(contents)
+
+    def invoke(*args):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), *args], capture_output=True, text=True,
+            env={**os.environ, "ODYSSEUS_DATA_DIR": str(live)}, cwd=tmp_path, timeout=15,
+        )
+
+    good = tmp_path / "known-good.tgz"
+    snapshot = invoke("snapshot", "--out", str(good))
+    assert snapshot.returncode == 0, snapshot.stderr
+    original_bytes = good.read_bytes()
+    raw = gzip.decompress(original_bytes)
+    with tarfile.open(fileobj=io.BytesIO(raw)) as tar:
+        first, second = tar.getmembers()
+        assert first.name.endswith("first.txt") and second.name.endswith("second.txt")
+        prefix = raw[:second.offset]
+    block = bytes(tarfile.BLOCKSIZE)
+    if interruption == "missing-terminator":
+        broken_bytes = prefix
+    elif interruption == "single-end-block":
+        broken_bytes = prefix + block
+    else:
+        broken_bytes = raw + b"unrecorded transfer data"
+    bad = tmp_path / "interrupted.tgz"
+    bad.write_bytes(gzip.compress(broken_bytes))
+    assert gzip.decompress(bad.read_bytes()) == broken_bytes
+
+    for command, flags in (
+        ("verify", ()), ("restore", ("--check",)),
+        ("restore", ("--yes", "--writer-stopped")),
+    ):
+        result = invoke(command, str(bad), *flags)
+        assert result.returncode != 0
+        assert not result.stdout
+        expected_error = "missing end-of-archive" if interruption != "extra-data" else "unexpected data"
+        assert expected_error in result.stderr
+        if command == "restore":
+            assert "current data is unchanged" in result.stderr
+        assert {file.name: file.read_bytes() for file in live.iterdir()} == expected
+        assert good.read_bytes() == original_bytes
+        assert not list(tmp_path.glob("live.before-restore-*"))
+        assert not list(tmp_path.glob(".mnerys-restore-*"))
+
+    verified = invoke("verify", str(good))
+    assert verified.returncode == 0 and json.loads(verified.stdout)["members"] == 2
+    staged = invoke("restore", str(good), "--check")
+    assert staged.returncode == 0 and json.loads(staged.stdout)["restored"] is False

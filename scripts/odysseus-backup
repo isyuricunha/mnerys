@@ -253,12 +253,21 @@ def _backup_entry(p):
 
 @contextmanager
 def _read_complete_archive(path: Path):
-    """Read tar members and force gzip checksum/trailer verification."""
+    """Require the native tar terminator and verify the gzip stream to EOF."""
     with gzip.open(path, "rb") as compressed:
         with tarfile.open(fileobj=compressed, mode="r:") as tar:
             yield tar
-        while compressed.read(1024 * 1024):
-            pass
+            # TarFile tolerates EOF or an invalid later header here. Its
+            # offset is the next header boundary, not gzip's read position.
+            compressed.seek(tar.offset)
+            terminator = bytes(2 * tarfile.BLOCKSIZE)
+            if compressed.read(len(terminator)) != terminator:
+                raise tarfile.ReadError("incomplete tar archive: missing end-of-archive blocks")
+            # Native and GNU tar writers pad their final record with zeroes.
+            # Drain in bounded chunks so gzip validates the final checksum.
+            while chunk := compressed.read(1024 * 1024):
+                if chunk.count(0) != len(chunk):
+                    raise tarfile.ReadError("unexpected data after tar end-of-archive blocks")
 
 
 def cmd_verify(args):
