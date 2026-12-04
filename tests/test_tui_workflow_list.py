@@ -11,6 +11,7 @@ from core.database import ScheduledTask, TaskRun, TaskRunControl, TaskRunLease
 from mnerys_cli.async_client import AsyncGatewayClient
 from mnerys_cli.errors import MnerysCliError
 from mnerys_cli.tui.chat import ChatInput
+from src.database_schema import TaskRunUnconfirmedOutcome
 from src.gateway_workflow_views import GatewayWorkflowViews
 from tests.remote_gateway.v1_app_router import OWNER, build_v1_app
 from tests.test_mnerys_tui_continuity import _Harness
@@ -19,7 +20,7 @@ from tests.test_tui_archive_native import _screen_contains
 
 async def test_workflow_scope_filters_before_limit_and_never_changes_tasks(tmp_path, monkeypatch):
     app = build_v1_app(monkeypatch, tmp_path, seed_session_id="web-1")
-    for model in (ScheduledTask, TaskRun, TaskRunLease, TaskRunControl):
+    for model in (ScheduledTask, TaskRun, TaskRunLease, TaskRunControl, TaskRunUnconfirmedOutcome):
         model.__table__.create(app.state.test_engine, checkfirst=True)
     factory = sessionmaker(bind=app.state.test_engine)
     app.state.gateway_workflow_views = GatewayWorkflowViews(factory)
