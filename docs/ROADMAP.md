@@ -1349,7 +1349,14 @@ on Linux AMD64 with CPython 3.13.5. Both wheel hashes matched the
 published wheel exactly. A fresh Python 3.13.5 environment installed the
 rebuilt base client without Textual or Uvicorn and reported v0.19.0.
 This checks an additional Python runtime and the historical source
-archive, not every supported version or the newer package metadata.
+archive, not every supported version or the newer package metadata. A
+separate offline rehearsal used the documented per-user source install
+on CPython 3.11.18 for both base CLI and the optional Textual extra.
+The base CLI authenticated to a disposable native Gateway without
+triggering inference, and its installed AGPL license matched the
+repository. Python 3.10.22 refused the candidate wheel as required
+by its Python 3.11 minimum. This is candidate evidence, not a change
+to historical release metadata.
 
 Separately, on 2026-12-04 the public GHCR tags `v0` and `v0.19.0` returned
 the same OCI index. The published Linux AMD64 and ARM64 manifests and
