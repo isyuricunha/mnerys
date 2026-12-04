@@ -1,6 +1,8 @@
 """Terminal consumers distinguish absent inventory from confirmed empty inventory."""
 
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from threading import Thread
 
 import httpx
 import pytest
@@ -11,7 +13,7 @@ from mnerys_cli.errors import MnerysCliError
 
 from tests.helpers.accounts import new_fixture_password
 from tests.test_mcp_native_live import _native_app
-from tests.test_mnerys_cli_live_gateway import live_env
+from tests.test_mnerys_cli_live_gateway import _cli, live_env
 
 
 @pytest.mark.parametrize("catalog, payload, unavailable, expected", (
@@ -19,13 +21,21 @@ from tests.test_mnerys_cli_live_gateway import live_env
     ("agents", {"agents": None}, True, None),
     ("agents", {"agents": [{"name": "not an ID"}]}, True, None),
     ("agents", {"agents": [{"id": "chat", "modes": "agent"}]}, True, None),
+    ("agents", {"agents": [{"id": "chat "}]}, True, None),
+    ("agents", {"agents": [{"id": "chat", "modes": ["agent", "agent"]}]}, True, None),
+    ("agents", {"agents": [{"id": "chat", "modes": ["agent "]}]}, True, None),
+    ("agents", {"agents": [{"id": "chat", "modes": ["agent"]}, {"id": "chat", "modes": ["chat"]}]},
+     True, None),
     ("agents", {"agents": []}, False, []),
     ("agents", {"agents": [{"id": "chat"}]}, False, [{"id": "chat"}]),
     ("agents", {"agents": [{"id": "chat", "modes": ["chat", "agent"], "unrelated": "ignored"}]},
      False, [{"id": "chat", "modes": ["chat", "agent"]}]),
     ("tools", {}, True, None),
     ("tools", {"tools": [" "]}, True, None),
+    ("tools", {"tools": [""]}, True, None),
     ("tools", {"tools": [{"name": "manage_notes"}]}, True, None),
+    ("tools", {"tools": ["manage_notes", "manage_notes"]}, True, None),
+    ("tools", {"tools": [" manage_notes"]}, True, None),
     ("tools", {"tools": []}, False, []),
     ("tools", {"tools": ["manage_notes"]}, False, ["manage_notes"]),
 ))
@@ -79,3 +89,53 @@ def test_installed_discovery_matches_the_native_signed_in_gateway_without_privat
         assert "chat  [modes: chat, agent]" in human
         with httpx.Client(base_url=endpoint, trust_env=False, timeout=5) as paired:
             assert paired.get("/api/v1/agent-profiles", headers={"Authorization": f"Bearer {token}"}).status_code == 403
+
+
+def test_installed_inventory_rejects_ambiguous_identifiers_without_partial_stdout(live_env):
+    inventories = {
+        "/api/v1/tools": {"tools": ["manage_notes", "manage_notes"]},
+        "/api/v1/agents": {"agents": [{"id": "chat", "modes": ["agent"]},
+                                     {"id": "chat", "modes": ["chat"]}]},
+    }
+    calls = []
+    witness = new_fixture_password()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            authenticated = self.headers.get("Authorization") == f"Bearer {witness}"
+            calls.append((self.command, self.path, authenticated))
+            catalog = inventories.get(self.path)
+            status = 401 if not authenticated else 404 if catalog is None else 200
+            body = json.dumps(catalog if status == 200 else {}).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        endpoint = f"http://127.0.0.1:{server.server_port}"
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for category in ("tools", "agents"):
+                result = _cli(live_env, category, "list", "--json", token=witness,
+                              env={"MNERYS_ENDPOINT": endpoint}, check=False)
+                assert (result.returncode, result.stdout) == (1, "")
+                assert f"Gateway did not confirm advertised {category}" in result.stderr
+            inventories["/api/v1/tools"] = {"tools": ["manage_notes", "[b]literal[/b]"]}
+            inventories["/api/v1/agents"] = {"agents": []}
+            for category in ("tools", "agents"):
+                result = _cli(live_env, category, "list", "--json", token=witness,
+                              env={"MNERYS_ENDPOINT": endpoint})
+                assert json.loads(result.stdout) == inventories[f"/api/v1/{category}"][category]
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+    assert calls == [
+        ("GET", "/api/v1/tools", True), ("GET", "/api/v1/agents", True),
+        ("GET", "/api/v1/tools", True), ("GET", "/api/v1/agents", True),
+    ]

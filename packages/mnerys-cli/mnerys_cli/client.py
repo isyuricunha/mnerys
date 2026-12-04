@@ -1069,7 +1069,11 @@ class GatewayClient:
     @staticmethod
     def _require_advertised_inventory(response: httpx.Response, category: str) -> list:
         def is_label(value):
-            return isinstance(value, str) and bool(value.strip()) and value.isprintable()
+            return isinstance(value, str) and bool(value) and value.isprintable() and value == value.strip()
+
+        def is_unique_labels(values):
+            return (isinstance(values, list) and all(is_label(value) for value in values)
+                    and len(set(values)) == len(values))
 
         try:
             payload = response.json()
@@ -1077,17 +1081,22 @@ class GatewayClient:
             if response.status_code != 200 or not isinstance(values, list):
                 raise ValueError
             if category == "tools":
-                if not all(is_label(value) for value in values):
+                if not is_unique_labels(values):
                     raise ValueError
                 return values
             result = []
+            seen = set()
             for value in values:
                 if not isinstance(value, dict) or not is_label(value.get("id")):
                     raise ValueError
-                summary = {"id": value["id"]}
+                identifier = value["id"]
+                if identifier in seen:
+                    raise ValueError
+                seen.add(identifier)
+                summary = {"id": identifier}
                 if "modes" in value:
                     modes = value["modes"]
-                    if not isinstance(modes, list) or not all(is_label(mode) for mode in modes):
+                    if not is_unique_labels(modes):
                         raise ValueError
                     summary["modes"] = modes
                 result.append(summary)
