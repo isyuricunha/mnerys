@@ -162,6 +162,51 @@ def test_reconfigured_anonymous_profile_never_reuses_previous_credential(tmp_pat
     assert resolve_endpoint(fresh, "other") == ("https://other.invalid", "synthetic-other")
 
 
+@pytest.mark.parametrize("broken", ["missing", "empty", "invalid-pointer"])
+def test_managed_profile_requires_its_configured_credential(
+    tmp_path, monkeypatch, capsys, broken,
+):
+    from mnerys_cli.cli import main
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.delenv("MNERYS_ENDPOINT", raising=False)
+    monkeypatch.delenv("MNERYS_TOKEN", raising=False)
+    save_profile("work", "https://work.invalid", "work-fixture")
+    save_profile("other", "https://other.invalid", "other-fixture")
+    metadata, creds = profile_paths()
+    saved = load_profiles()
+    entry = saved["profiles"]["work"]
+    path = creds / "v2" / (entry["credential_id"] + ".token")
+    if broken == "missing":
+        path.unlink()
+    elif broken == "empty":
+        path.write_text("  ", encoding="utf-8")
+    else:
+        entry["credential_id"] = "invalid-fixture-id"
+        metadata.write_text(json.dumps(saved), encoding="utf-8")
+    requests = []
+
+    def receive(request):
+        requests.append((request.url.host, request.headers.get("authorization")))
+        return _ok_json({"models": []})
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token, **kw: GatewayClient(
+        endpoint, token, transport=_transport(receive), **kw,
+    ))
+    assert main(["models", "--profile", "work"]) == 3
+    assert requests == []
+    output = capsys.readouterr()
+    assert "reconnect" in output.err
+    assert "invalid-fixture-id" not in output.err and "work-fixture" not in output.err
+    assert main(["models", "--profile", "other"]) == 0
+    monkeypatch.setenv("MNERYS_TOKEN", "override-fixture")
+    assert main(["models", "--profile", "work"]) == 0
+    assert requests == [
+        ("other.invalid", "Bearer other-fixture"),
+        ("work.invalid", "Bearer override-fixture"),
+    ]
+
+
 def test_profile_write_failure_preserves_old_binding_and_cleans_candidate(tmp_path, monkeypatch):
     from mnerys_cli import config
 

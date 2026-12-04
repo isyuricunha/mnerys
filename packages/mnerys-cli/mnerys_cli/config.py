@@ -123,10 +123,14 @@ def _managed_credential_path(creds: Path, identifier: object) -> Path | None:
 
 def _read_credential(profile: str, entry: dict, entries: dict) -> str | None:
     _, creds = _paths(None)
-    if "credential_id" in entry:
-        path = _managed_credential_path(creds, entry["credential_id"])
-        if path is None:
+    managed = "credential_id" in entry
+    if managed:
+        identifier = entry["credential_id"]
+        if identifier is None:
             return None  # Explicitly anonymous; never try a stale legacy file.
+        path = _managed_credential_path(creds, identifier)
+        if path is None:
+            raise ConfigError("The saved profile credential reference is invalid; reconnect this profile")
     else:
         legacy_name = _credential_name(profile)
         if any(other != profile and isinstance(value, dict) and "credential_id" not in value
@@ -135,11 +139,16 @@ def _read_credential(profile: str, entry: dict, entries: dict) -> str | None:
             raise ConfigError("Ambiguous legacy credentials; reconnect the affected profile")
         path = creds / legacy_name
     try:
-        return path.read_text(encoding="utf-8").strip() or None
+        token = path.read_text(encoding="utf-8").strip()
     except FileNotFoundError:
+        if managed:
+            raise ConfigError("The saved profile credential is missing; reconnect this profile") from None
         return None
     except (OSError, UnicodeError):
         raise ConfigError("The mnerys profile credential could not be read") from None
+    if managed and not token:
+        raise ConfigError("The saved profile credential is empty; reconnect this profile")
+    return token or None
 
 
 def _credential_name(profile: str) -> str:

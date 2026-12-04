@@ -327,6 +327,30 @@ def test_live_verified_connect_preserves_saved_profile_on_denial(live_env):
 
 
 
+def test_installed_cli_reconnects_missing_managed_profile_credential(live_env):
+    import json
+
+    name = "credential-recovery"
+    saved_env = {"MNERYS_ENDPOINT": "", "MNERYS_TOKEN": ""}
+    assert _cli(live_env, "connect", "--profile", name, "--verify").returncode == 0
+    profile_file, = [
+        path for path in (live_env["root"] / "home").rglob("profiles.json")
+        if name in json.loads(path.read_text(encoding="utf-8"))["profiles"]
+    ]
+    record = json.loads(profile_file.read_text(encoding="utf-8"))
+    credential_id = record["profiles"][name]["credential_id"]
+    (profile_file.parent / "credentials" / "v2" / (credential_id + ".token")).unlink()
+
+    missing = _cli(live_env, "models", "--profile", name, env=saved_env, check=False)
+    assert missing.returncode == 3
+    assert "credential is missing; reconnect this profile" in missing.stderr
+    assert credential_id not in missing.stderr
+    assert json.loads(profile_file.read_text(encoding="utf-8")) == record
+
+    assert _cli(live_env, "connect", "--profile", name, "--verify").returncode == 0
+    assert _cli(live_env, "models", "--profile", name, env=saved_env).returncode == 0
+
+
 def test_live_installed_cli_pauses_and_resumes_shared_onboarding(live_env):
     import json
 

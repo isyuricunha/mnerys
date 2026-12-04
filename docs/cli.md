@@ -189,7 +189,10 @@ option (by default, `default`; it does not use `MNERYS_PROFILE` to pick the
 write target). It does not affect server conversations, models or
 preferences. An empty token replaces the
 saved credential rather than sending a previous token to the new endpoint.
-Existing unambiguous legacy profiles keep working until reconfigured.
+A profile saved with a token stops locally if that credential is missing,
+empty, or has an invalid saved reference. It does not connect anonymously.
+Reconnect that profile to restore its credential. Existing unambiguous
+legacy profiles keep working until reconfigured.
 
 Add `--verify` to check the endpoint and supplied credential against
 the authenticated Gateway v1 model catalog before saving. A failed
