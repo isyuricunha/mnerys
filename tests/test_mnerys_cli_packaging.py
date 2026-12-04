@@ -40,7 +40,10 @@ def built_distributions(tmp_path_factory):
     if not uv:
         pytest.skip("uv is required for packaging acceptance")
     out = tmp_path_factory.mktemp("dist")
-    _run([uv, "build", "--out-dir", str(out)], PACKAGE_DIR)
+    # Bare `uv build` builds the wheel from the sdist, which would compare
+    # two builds from the same source archive and miss omitted source files.
+    for kind in ("--wheel", "--sdist"):
+        _run([uv, "build", kind, "--out-dir", str(out)], PACKAGE_DIR)
     files = sorted(out.iterdir())
     wheels = [p for p in files if p.suffix == ".whl"]
     sources = [p for p in files if p.name.endswith((".tar.gz", ".zip"))]
@@ -253,9 +256,36 @@ def _git_exact_tag() -> str | None:
     return candidate if re.fullmatch(r"v\d+\.\d+\.\d+", candidate) else None
 
 
-def test_sdist_rebuilds_the_same_version_without_git(built_distributions, tmp_path):
-    """Extract the sdist away from any repository and rebuild the wheel."""
-    _wheel, sdist = built_distributions
+def _wheel_package_files(wheel: Path) -> dict[str, bytes]:
+    with zipfile.ZipFile(wheel) as archive:
+        package_entries = [
+            entry for entry in archive.infolist()
+            if not entry.is_dir() and entry.filename.startswith("mnerys_cli/")
+        ]
+        names = [entry.filename for entry in package_entries]
+        assert names and len(names) == len(set(names))
+        return {entry.filename: archive.read(entry) for entry in package_entries}
+
+
+def _wheel_install_contract(wheel: Path) -> tuple[str, tuple[str, ...], bytes]:
+    with zipfile.ZipFile(wheel) as archive:
+        (wheel_name,) = [
+            name for name in archive.namelist() if name.endswith(".dist-info/WHEEL")
+        ]
+        (entry_points_name,) = [
+            name for name in archive.namelist() if name.endswith(".dist-info/entry_points.txt")
+        ]
+        metadata = email.message_from_bytes(archive.read(wheel_name))
+        return (
+            metadata["Root-Is-Purelib"],
+            tuple(metadata.get_all("Tag", [])),
+            archive.read(entry_points_name),
+        )
+
+
+def test_sdist_rebuilds_the_same_install_contract_without_git(built_distributions, tmp_path):
+    """The published source archive must rebuild a complete equivalent wheel."""
+    wheel, sdist = built_distributions
     uv = shutil.which("uv")
     if not uv:
         pytest.skip("uv is required for packaging acceptance")
@@ -276,6 +306,19 @@ def test_sdist_rebuilds_the_same_version_without_git(built_distributions, tmp_pa
     assert rebuilt["Version"] == source["Version"]
     assert rebuilt["Requires-Python"] == source["Requires-Python"] == ">=3.11"
     _assert_wheel_license(rebuilt_wheel, (REPO / "LICENSE").read_bytes())
+    direct = _wheel_core_metadata(wheel)
+    for field in ("Requires-Dist", "Provides-Extra"):
+        assert sorted(rebuilt.get_all(field, [])) == sorted(direct.get_all(field, []))
+    purelib, tags, entry_points = _wheel_install_contract(wheel)
+    assert purelib == "true" and tags == ("py3-none-any",)
+    assert b"mnerys = mnerys_cli.cli:main" in entry_points
+    assert _wheel_install_contract(rebuilt_wheel) == (purelib, tags, entry_points)
+
+    expected_files = _wheel_package_files(wheel)
+    actual_files = _wheel_package_files(rebuilt_wheel)
+    assert actual_files.keys() == expected_files.keys()
+    changed_files = sorted(name for name, content in expected_files.items() if actual_files[name] != content)
+    assert not changed_files, f"sdist rebuilt different package files: {changed_files}"
 
 
 def test_reinstall_preserves_profiles_and_tokens(built_distributions, tmp_path):
