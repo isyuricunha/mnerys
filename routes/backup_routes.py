@@ -207,10 +207,11 @@ def setup_backup_routes(memory_manager, preset_manager, skills_manager) -> APIRo
 
         # ── Preferences ──
         if "preferences" in body and isinstance(body["preferences"], dict):
-            from routes.prefs_routes import _load_for_user, _save_for_user
-            current = _load_for_user(user)
-            current.update(body["preferences"])
-            _save_for_user(user, current)
+            from routes.prefs_routes import merge_user_preferences
+            try:
+                merge_user_preferences(user, body["preferences"])
+            except (OSError, ValueError):
+                raise HTTPException(503, "Preferences are unavailable") from None
             imported.append("preferences")
 
         if not imported:

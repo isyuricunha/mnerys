@@ -128,7 +128,7 @@ def _load_strict() -> dict:
     return snapshot
 
 
-def _onboarding_preferences(snapshot: dict, owner: str) -> dict:
+def _named_preferences(snapshot: dict, owner: str) -> dict:
     prefs = snapshot.get("_users", {}).get(owner, {})
     if not isinstance(prefs, dict):
         raise ValueError("Invalid owner preference record")
@@ -155,7 +155,7 @@ def _progress_for_account(prefs: dict, created: float):
 def read_onboarding_for_owner(owner: str, created: float):
     if not isinstance(owner, str) or not owner:
         raise ValueError("Owner required for onboarding")
-    return _progress_for_account(_onboarding_preferences(_load_strict(), owner), created)
+    return _progress_for_account(_named_preferences(_load_strict(), owner), created)
 
 
 @store_transaction(lambda: PREFS_FILE)
@@ -163,7 +163,7 @@ def update_onboarding_for_owner(owner: str, created: float, **transition):
     if not isinstance(owner, str) or not owner:
         raise ValueError("Owner required for onboarding")
     snapshot = _load_strict()
-    prefs = _onboarding_preferences(snapshot, owner)
+    prefs = _named_preferences(snapshot, owner)
     current = _progress_for_account(prefs, created)
     following = current.transition(**transition)
     if following != current:
@@ -191,6 +191,23 @@ def set_user_preference(user: Optional[str], key: str, value):
     prefs[key] = value
     _write_for_user(snapshot, user, prefs)
     return value
+
+
+@store_transaction(lambda: PREFS_FILE)
+def merge_user_preferences(user: Optional[str], imported: dict) -> None:
+    """Restore only supplied public keys against the latest persisted preferences."""
+    snapshot = _load_strict()
+    if user is not None:
+        prefs = _named_preferences(snapshot, user)
+    else:
+        first_owner = next(iter(snapshot.get("_users", {})), None)
+        if first_owner is not None:
+            _named_preferences(snapshot, first_owner)  # Legacy ownerless writes still use this slot.
+        prefs = _prefs_for_user(snapshot, None)
+    updates = {key: value for key, value in imported.items() if key not in {_ONBOARDING_KEY, "_users"}}
+    if updates:
+        prefs.update(updates)
+        _write_for_user(snapshot, user, prefs)
 
 
 def setup_prefs_routes():
