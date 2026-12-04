@@ -912,8 +912,18 @@ def cmd_serve(args: argparse.Namespace) -> int:
     if args.debug:
         command.append("--reload")
     print(f"Launching Mnerys local server on {args.host}:{args.port}")
-    print(f"App dir: {app_dir}")
+    print(f"App dir: {app_dir}", flush=True)
     try:
+        if os.name == "posix":
+            # Keep the supervisor's PID on Uvicorn. An intermediate child
+            # would keep listening when only the CLI receives SIGTERM.
+            previous_dir = Path.cwd()
+            try:
+                os.chdir(app_dir)
+                os.execvp(python, command)
+            finally:
+                # Reached only if the executable could not be replaced.
+                os.chdir(previous_dir)
         result = subprocess.run(command, cwd=app_dir, check=False)
     except KeyboardInterrupt:
         print("\n[server stopped]", file=sys.stderr)

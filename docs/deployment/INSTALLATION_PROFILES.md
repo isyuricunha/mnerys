@@ -86,8 +86,11 @@ The remote client does not contain the server. To use `mnerys serve` from a
 separate client installation, set `MNERYS_APP_DIR` to the server checkout containing `app.py` and
 `MNERYS_APP_PYTHON` to the Python executable with the server dependencies.
 A missing runtime directory or a Python executable that cannot start is a
-configuration error; the launcher does not report the server as healthy. The [native deployment
-guide](NATIVE_PREVIEW.md) covers supervised service operation. For the optional
+configuration error; the launcher does not report the server as healthy.
+On POSIX, the launcher replaces itself with Uvicorn, so a supervisor can
+send its stop signal to the tracked process instead of leaving a child
+listener running. The [native deployment guide](NATIVE_PREVIEW.md) covers
+supervised service operation. For the optional
 database backend, follow [PostgreSQL 17 setup and migration](POSTGRESQL17.md).
 Switching a database URL alone does not copy data.
 
