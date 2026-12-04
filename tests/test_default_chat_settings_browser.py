@@ -54,12 +54,24 @@ try {
         if (reject) return route.abort('failed');
         return route.continue();
       });
-      await page.goto(base, {waitUntil: 'domcontentloaded'});
-      if (options.isMobile) await page.locator('#hamburger-btn').click();
-      await page.locator('#rail-settings:visible, #user-bar-settings:visible').first().click();
       const ai = page.locator('#settings-modal [data-settings-tab="ai"]');
-      if (options.isMobile && !await ai.isVisible()) await page.locator('#settings-sidebar-toggle').click();
-      await ai.click();
+      const openDefaultChat = async () => {
+        // Startup applies the responsive sidebar mode before removing its
+        // loader. Use the signed-in sidebar control only after that settles.
+        await page.locator('#app-loader').waitFor({state: 'detached'});
+        await page.locator('#user-bar-name').filter({hasText: account.username}).waitFor({state: 'attached'});
+        if (await page.locator('#sidebar.hidden').count()) {
+          const hamburger = page.locator('#hamburger-btn');
+          if (await hamburger.isVisible()) await hamburger.click();
+          else await page.locator('#rail-settings').click();
+        }
+        await page.locator('#sidebar:not(.hidden) #user-bar-settings').click();
+        await page.locator('#settings-modal').waitFor({state: 'visible'});
+        if (options.isMobile && !await ai.isVisible()) await page.locator('#settings-sidebar-toggle').click();
+        await ai.click();
+      };
+      await page.goto(base, {waitUntil: 'domcontentloaded'});
+      await openDefaultChat();
       const model = page.locator('#set-defaultModelSelect');
       const provider = page.locator('#set-defaultEpSelect');
       const status = page.locator('#set-defaultChatMsg');
@@ -116,10 +128,7 @@ try {
       assert.equal(writes.length, 2, 'catalog refresh must not write a default');
 
       await page.reload({waitUntil: 'domcontentloaded'});
-      if (options.isMobile) await page.locator('#hamburger-btn').click();
-      await page.locator('#rail-settings:visible, #user-bar-settings:visible').first().click();
-      if (options.isMobile && !await ai.isVisible()) await page.locator('#settings-sidebar-toggle').click();
-      await ai.click();
+      await openDefaultChat();
       await status.getByText('The stored default is not in the current catalog.', {exact: true}).waitFor();
       assert.equal(await model.inputValue(), '', 'fresh settings load must not display a substitute');
       omitStoredEndpoint = true;
