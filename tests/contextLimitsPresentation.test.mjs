@@ -47,7 +47,10 @@ test('TUI and CLI consume the same owner scoped limits resource', () => {
   const a = readFileSync(new URL('../packages/mnerys-cli/mnerys_cli/async_client.py', import.meta.url), 'utf8');
   const b = readFileSync(new URL('../packages/mnerys-cli/mnerys_cli/client.py', import.meta.url), 'utf8');
   const t = readFileSync(new URL('../packages/mnerys-cli/mnerys_cli/tui/chat.py', import.meta.url), 'utf8');
-  assert.match(a, /\/api\/v1\/sessions\/\{session_id\}\/limits/);
+  assert.match(a, /await self\._request\("GET", GatewayClient\._model_limits_path\(session_id\)\)/);
+  assert.match(a, /return GatewayClient\._require_model_limits\(response, session_id\)/);
+  assert.match(b, /self\._request\("GET", self\._model_limits_path\(session_id\)\)/);
+  assert.match(b, /return self\._require_model_limits\(response, session_id\)/);
   assert.match(b, /\/api\/v1\/sessions\/\{session_id\}\/limits/);
   assert.match(t, /max_output_tokens/);
   assert.match(t, /on_model_changed/);
