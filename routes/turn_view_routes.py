@@ -48,6 +48,7 @@ def turn_view(request: Request, turn_id: str) -> HTMLResponse:
     owner = saved_view_browser_owner(request, resource="turn")
     view = read_saved_turn(request, turn_id, owner)
     status = _STATUS.get(view["status"], "Unavailable")
+    interrupted = view["status"] == "interrupted"
     text = view["text"]
     result = (
         f'<section id="saved-turn-answer" aria-labelledby="answer"{" hidden" if not text else ""}>'
@@ -72,6 +73,8 @@ def turn_view(request: Request, turn_id: str) -> HTMLResponse:
 <a href="{home}">Back to Mnerys</a>
 <h1>Saved turn</h1>
 <p><strong id="saved-turn-status" aria-live="polite">{status}</strong> · <span>Read only</span></p>
+<p id="saved-turn-effects" class="hint" role="status"{" hidden" if not interrupted else ""}>
+Effects could not be confirmed. Verify what happened before trying again.</p>
 <p class="turn-id"><span>Turn ID:</span> <code>{turn_id}</code></p>
 <p class="turn-id"><span>Follow from CLI:</span> <code>mnerys turns watch {turn_id} --live</code></p>
 <p><a href="{recent}">Recent turns in this conversation</a> · <a href="{approvals}">Approval history</a></p>

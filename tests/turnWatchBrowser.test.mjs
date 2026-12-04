@@ -157,6 +157,8 @@ test('Web and installed CLI read the same interrupted review after durable recon
     await page.getByText('Awaiting review', {exact:true}).waitFor();
     const check = page.getByRole('button', {name:'Check review status'});
     await check.waitFor();
+    const warning = page.getByText('Effects could not be confirmed. Verify what happened before trying again.');
+    assert.equal(await warning.isVisible(), false);
     assert.deepEqual(requests, []);
 
     const pending = await cliRead('test-token', 'status', turnId);
@@ -179,9 +181,15 @@ test('Web and installed CLI read the same interrupted review after durable recon
     const reconciled = await owner.request.post(base + '/__fixture__/reconcile-saved-review');
     assert.deepEqual(await reconciled.json(), {interrupted:1});
     await page.bringToFront();
-    await check.click();
+    await check.focus();
+    await page.keyboard.press('Enter');
     await page.getByText('Interrupted', {exact:true}).waitFor();
+    await warning.waitFor();
     assert.deepEqual(requests, [['GET', apiPath]]);
+    await page.reload();
+    await warning.waitFor();
+    assert.deepEqual(requests, [['GET', apiPath]], 'initial render does not replay the turn');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     assert.equal(await page.locator('#saved-turn-preview').isVisible(), false);
     assert.equal(await page.locator('#saved-turn-answer').isVisible(), false);
     const interrupted = await cliRead('test-token', 'status', turnId);

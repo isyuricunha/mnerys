@@ -3,6 +3,7 @@
   const button = document.getElementById('saved-turn-watch');
   const detail = document.getElementById('saved-turn-watch-detail');
   const status = document.getElementById('saved-turn-status');
+  const effects = document.getElementById('saved-turn-effects');
   const answer = document.getElementById('saved-turn-answer');
   const responseText = answer?.querySelector('pre');
   const empty = document.getElementById('saved-turn-empty');
@@ -75,6 +76,7 @@
       if (!active || epoch !== generation) return;
       const label = labels.get(view.status);
       if (status.textContent !== label) status.textContent = label;
+      if (effects) effects.hidden = view.status !== 'interrupted';
       cursor = view.next_after_text;
       if (view.status === 'running' && view.preview && previewChars < 32768) {
         const chunk = Array.from(view.preview).slice(0, 32768 - previewChars);
