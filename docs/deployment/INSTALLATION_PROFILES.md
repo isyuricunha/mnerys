@@ -144,6 +144,32 @@ build. If an existing install explicitly points at another project, it
 keeps that override; verify and back up the existing data before switching.
 A container manifest does not validate runtime support or GPU drivers.
 
+## Upgrading a server with an existing database
+
+A remote CLI or TUI upgrade does not change the Gateway's database. For a
+native server or Compose upgrade, review the candidate's schema changes
+before starting its app process. In particular, if the database already
+has the older Telegram reply-target table, follow the explicit
+[turn-status migration](../architecture/TELEGRAM_CLIENT.md#upgrading-an-existing-database).
+PostgreSQL startup validates that table even when Telegram is disabled.
+Fresh databases do not need this migration.
+
+Rehearse on a separate restore with the candidate's migration script.
+Stop application writers before taking the rehearsal or cutover backup.
+Keep the data directory and key material together; for PostgreSQL, also
+preserve a matching database archive and test both restores. A Compose
+host-side SQLite migration needs the file under the resolved host
+`APP_DATA_DIR` mount, not the container's `/app/data` path. For PostgreSQL,
+verify that the explicit `DATABASE_URL` points to the intended database
+from the migration environment. Keep the URL private.
+
+After migration, recheck the schema and start the candidate against the
+restored copy. Verify Web sign-in and read a known conversation with the
+installed CLI. If startup or verification fails, keep writers stopped and
+restore the original release with the pre-upgrade files and database
+backup. Recreating a container or switching its image does not roll back
+the database.
+
 ## Verification and recovery
 
 Local Linux AMD64 tests exercised a fresh client environment and native app,
