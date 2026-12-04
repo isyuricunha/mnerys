@@ -19,10 +19,25 @@ const { base, account, active, archive } = JSON.parse(process.env.MNERYS_ARCHIVE
 const browser = await chromium.launch({
   headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
 });
+const archivePath = '/api/history/' + archive;
+let start;
+let unblock;
+const started = new Promise(resolve => { start = resolve; });
+const held = new Promise(resolve => { unblock = resolve; });
+let holdNext = false;
+let context;
 try {
-  const context = await browser.newContext({ viewport: { width: 1200, height: 850 } });
-  await context.route('**/*', route => new URL(route.request().url()).origin === base
-    ? route.continue() : route.abort());
+  context = await browser.newContext({ viewport: { width: 1200, height: 850 } });
+  await context.route('**/*', async route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== base) return route.abort();
+    if (holdNext && url.pathname === archivePath) {
+      holdNext = false;
+      start();
+      await held;
+    }
+    await route.continue();
+  });
   const login = await context.request.post(base + '/api/auth/login', {
     headers: { Origin: base, 'Sec-Fetch-Site': 'same-origin' }, data: account,
   });
@@ -61,34 +76,31 @@ try {
   await visitActive();
   assert.equal(await composer.isEnabled(), true);
 
-  let start;
-  let unblock;
-  const started = new Promise(resolve => { start = resolve; });
-  const held = new Promise(resolve => { unblock = resolve; });
-  const archivePath = '/api/history/' + archive;
-  await page.route(url => url.pathname === archivePath, async route => {
-    start();
-    await held;
-    await route.continue();
-  }, { times: 1 });
-  try {
-    await openArchive();
-    await started;
-    await visitActive();
-    const oldResponse = page.waitForResponse(response => new URL(response.url()).pathname === archivePath);
-    unblock();
-    await (await oldResponse).finished();
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    assert.equal(await page.evaluate(() => window.sessionModule.getCurrentSessionId()), active,
-      'A late archive preview must not replace the newly selected conversation');
-    assert.equal(await page.locator('#chat-history').getByText('Historic lavender garden', { exact: true }).count(), 0);
-    assert.equal(await composer.isEnabled(), true);
-  } finally {
-    unblock();
-  }
+  // Keep one interception layer while navigation and background requests run.
+  holdNext = true;
+  await openArchive();
+  await started;
+  await visitActive();
+  const oldResponse = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === base && url.pathname === archivePath;
+  });
+  unblock();
+  assert.equal(await (await oldResponse).finished(), null);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await page.evaluate(() => window.sessionModule.getCurrentSessionId()), active,
+    'A late archive preview must not replace the newly selected conversation');
+  assert.equal(await page.locator('#chat-history').getByText('Historic lavender garden', { exact: true }).count(), 0);
+  assert.equal(await composer.isEnabled(), true);
   console.log('Archive peek checked');
 } finally {
-  await browser.close();
+  unblock();
+  try {
+    // Drain context interception before Chromium starts cancelling requests.
+    await context?.unrouteAll({ behavior: 'wait' });
+  } finally {
+    await browser.close();
+  }
 }
 """
 
