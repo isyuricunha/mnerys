@@ -117,6 +117,54 @@ The connector's private text round-trip, restart and shared Gateway
 history were verified against disposable SQLite and PostgreSQL 17 with a
 synthetic Bot API transport. A live bot remains a separate acceptance step.
 
+## First live private-text pilot
+
+**Not yet verified on a live bot.** This staging procedure covers the
+private text and delivery slice of M5.7, not the full milestone. Run it
+only with explicit authorization for the test bot, staging Gateway and
+operator accounts, a bounded provider call, and one controlled Gateway
+restart. Follow [dedicated staging setup](#operator-setup-for-dedicated-staging);
+leave Notes approvals off. Use a fresh conversation, a private test chat,
+an approved staging model, an installed CLI connected to the same owner,
+and no personal data or attachments.
+
+Before pairing, record the candidate commit or distribution version,
+server installation profile, client versions, database family and the
+maximum wait for a reply and status check. Verify the expected staging
+Gateway is healthy, readiness is protected, the browser is signed in as
+the owner, and the CLI profile uses that same server. Record the empty
+conversation baseline; do not change production or use a production bot.
+
+| Step | Action | Required observation |
+| --- | --- | --- |
+| 1. Establish the boundary | Send `/status` from the private test chat before pairing. Then create and confirm the link in signed-in Web and send a fresh `/status`. Wait for the polling cursor to pass each update when checking for silence. | No status response or conversation change before pairing. After confirmation, only the reviewed conversation is linked; the active status reply has no conversation details and creates no turn. |
+| 2. Send exactly one message | Send one harmless prompt such as `Reply only with PILOT-<marker>`. Wait within the agreed deadline, then reply to that original message with `/turnstatus`. | One new saved turn and one short final reply. The Telegram status distinguishes the saved turn outcome from delivery; a completed turn alone cannot pass this delivery check. Record the Bot API acknowledgement state separately from seeing the reply in the test chat. No tool action or intermediate content. |
+| 3. Compare exact receipts | Open the exact saved turn in signed-in Web and use the [installed CLI](../cli.md#reopen-a-turn) to list the conversation's turns and check that turn ID. Reopen it in TUI with **F6** if claiming TUI coverage. | Same conversation, turn, completed state and saved answer; read operations add no turn. A separate test account that does not own it cannot open the saved turn. Do not disclose the IDs or saved URL in Telegram. |
+| 4. Restart and reread | With the turn settled, perform the authorized staging restart. Reopen the exact saved turn in Web and CLI, then send a new `/turnstatus` reply on the original Telegram message inside its 24-hour window. | Same saved turn and delivery receipt after restart. Only the requested status reply is new; neither a duplicate answer nor a new turn appears. |
+| 5. Revoke and verify | Unlink the reviewed route in Web, verify it is absent, and send a fresh `/status` and one harmless probe from that formerly linked chat. Confirm the updates were processed before interpreting silence. | No status or model reply and no new turn. The previously saved conversation and answer remain intact. Confirm the test route is gone and stop the dedicated connector when done. |
+
+On any timeout, unexpected recipient, duplicate, or ownership mismatch,
+stop after recording the failing step; do not resend the original prompt,
+reset the cursor, or re-pair to make the run pass. A bot receipt with
+ambiguous delivery stays **unconfirmed**, not failed or successful.
+Remove the test link or stop the isolated connector as authorized.
+Record each step as pass, fail, or not run, with timestamps or bounded
+elapsed times and sanitized state observations. Keep tokens, verification
+codes, raw updates, private IDs, saved URLs and message contents out of
+shared evidence. If cursor advancement cannot be verified, a silent
+response check is inconclusive.
+
+**What this does not close:** [native process tests](../../tests/test_telegram_cross_client.py)
+exercise restart, archive, exact receipts, attachment handling and failed
+or uncertain sends using loopback transports. The [native Notes test](../../tests/test_telegram_notes_native_process.py)
+uses an inert operation and simulated Bot API; live Notes review needs a
+separately authorized pilot. Neither those tests nor this text pilot prove
+general approval parity, shared multi-worker ownership, scheduled
+Telegram delivery, or provider/tool coverage across clients. M5.10 and
+M6 still need their own cross-client acceptance; a staging restart does
+not certify clean-machine installation, production rollback or the other
+[M7 installation profiles](../deployment/INSTALLATION_PROFILES.md).
+
 ## Client parity and recovery
 
 Parity means using the same persisted conversation and turn where the
