@@ -147,6 +147,12 @@ and use `docker compose up -d --no-build` to avoid substituting a local
 build. If an existing install explicitly points at another project, it
 keeps that override; verify and back up the existing data before switching.
 A container manifest does not validate runtime support or GPU drivers.
+A local Docker Compose v5.7.0 configuration render checked the CPU and
+standalone AMD/NVIDIA files with synthetic settings. The GPU files
+matched the corresponding base-plus-overlay render. The default ports
+stayed on loopback, and custom host ports did not change the internal
+service addresses. This check did not use a Docker daemon, launch
+containers, verify hardware, or pull images.
 
 ## Upgrading a server with an existing database
 
