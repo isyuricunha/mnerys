@@ -392,6 +392,62 @@ def test_conversation_link_confirms_only_exact_owner_id_without_creating_or_send
                         ("GET", "/api/v1/sessions/unknown/settings")]
 
 
+@pytest.mark.parametrize(("revision", "name"), [
+    (None, "Updated name"), (3, "Updated name"), (5, "Updated name"), (4, "Other name"),
+])
+def test_cli_session_edit_rejects_an_unconfirmed_receipt_without_retry(
+    revision, name, monkeypatch, capsys, tmp_path,
+):
+    from mnerys_cli.cli import main
+
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    seen = []
+
+    def respond(request):
+        seen.append((request.method, request.url.path, request.content))
+        if request.method == "GET":
+            return _ok_json({"id": "saved-chat", "revision": 3})
+        return _ok_json({"id": "saved-chat", "name": name, "revision": revision})
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token, **kwargs: GatewayClient(
+        endpoint, token, transport=_transport(respond), **kwargs,
+    ))
+    arguments = ["sessions", "edit", "saved-chat", "--name", "Updated name", "--json"]
+    assert main(arguments) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "did not confirm the conversation edit" in captured.err
+    assert [(method, path) for method, path, _ in seen] == [
+        ("GET", "/api/v1/sessions/saved-chat/settings"), ("PATCH", "/api/v1/sessions/saved-chat"),
+    ]
+    assert json.loads(seen[1][2]) == {"name": "Updated name", "expected_revision": 3}
+
+
+@pytest.mark.parametrize("option", ["--name", "--model", "--endpoint-id"])
+def test_cli_session_edit_rejects_blank_values_before_connecting(option, monkeypatch, capsys):
+    from mnerys_cli.cli import main
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda *_, **__: pytest.fail("Opened a Gateway client"))
+    assert main(["sessions", "edit", "saved-chat", option, " "]) == 2
+    assert option + " requires a nonblank value" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("expected", "receipt"), [(3, 4), (None, None)])
+def test_cli_session_edit_preserves_confirmed_and_legacy_receipts(expected, receipt):
+    def respond(request):
+        assert request.method == "PATCH" and request.url.path == "/api/v1/sessions/saved-chat"
+        return _ok_json({"id": "saved-chat", "name": "Updated name", "revision": receipt})
+
+    patch = {"name": "Updated name"}
+    if expected is not None:
+        patch["expected_revision"] = expected
+    with GatewayClient("http://gateway.test", "synthetic", transport=_transport(respond)) as client:
+        assert client.edit_session("saved-chat", **patch) == {
+            "id": "saved-chat", "name": "Updated name", "revision": receipt,
+        }
+
+
 def test_explicit_conversation_creation_uses_one_gateway_request(monkeypatch, capsys, tmp_path):
     from mnerys_cli.cli import main
 

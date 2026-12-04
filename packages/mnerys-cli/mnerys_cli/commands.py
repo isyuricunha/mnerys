@@ -278,8 +278,12 @@ def cmd_sessions(args: argparse.Namespace) -> int:
             raise UsageError("Provide only the conversation ID and an optional reviewed revision")
     elif args.view != "edit" and (patch or args.expected_revision is not None):
         raise UsageError("Changes are only supported by 'mnerys sessions edit' or 'mnerys sessions new'")
-    if args.view == "edit" and (not patch or args.expected_revision is not None and args.expected_revision < 0):
-        raise UsageError("Provide at least one setting to edit and a valid revision if specified")
+    if args.view == "edit":
+        if not patch or args.expected_revision is not None and args.expected_revision < 0:
+            raise UsageError("Provide at least one setting to edit and a valid revision if specified")
+        for option, value in (("--name", args.name), ("--model", args.model), ("--endpoint-id", args.endpoint_id)):
+            if value is not None and not value.strip():
+                raise UsageError(f"{option} requires a nonblank value")
     _require_profile(args)
     with _client_for(args) as client:
         if args.view == "new":

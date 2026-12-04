@@ -440,6 +440,14 @@ def test_live_installed_cli_settings_edit_is_revision_guarded(live_env):
     assert ignored.returncode == 1
     assert json.loads(_cli(live_env, "sessions", "settings", "session-1", "--json").stdout) == again
 
+    # The native Gateway commits even a repeated explicit setting as an
+    # update. A genuine same-valued edit still returns the next revision.
+    repeated = _cli(live_env, "sessions", "edit", "session-1", "--name", "CLI edit",
+                    "--reasoning", "high", "--expected-revision", "1", "--json")
+    assert json.loads(repeated.stdout)["revision"] == 2
+    reread = json.loads(_cli(live_env, "sessions", "settings", "session-1", "--json").stdout)
+    assert reread == again | {"revision": 2}
+
 
 def test_live_installed_cli_can_reopen_a_finished_turn_without_starting_another(live_env):
     import json

@@ -495,7 +495,24 @@ class GatewayClient:
 
     def edit_session(self, session_id: str, **patch) -> dict:
         path = "/api/v1/sessions/" + quote(session_id, safe="")
-        return self._require_session_settings(self._request("PATCH", path, json_body=patch), session_id)
+        result = self._require_session_settings(self._request("PATCH", path, json_body=patch), session_id)
+        revision = patch.get("expected_revision")
+        # Exact fields whose canonical values do not depend on the Gateway
+        # model registry or its filesystem. Model aliases and nonempty CWDs
+        # are resolved by the Gateway, not compared to raw CLI arguments.
+        confirmed = {key: patch[key].strip() for key in ("name", "endpoint_id") if key in patch}
+        if "reasoning_effort" in patch:
+            confirmed["reasoning_effort"] = patch["reasoning_effort"].strip().lower() or None
+        if patch.get("cwd") == "":
+            confirmed["cwd"] = None
+        if (
+            (revision is not None and result.get("revision") != revision + 1)
+            or any(key not in result or result[key] != value for key, value in confirmed.items())
+        ):
+            raise MnerysCliError(
+                "Gateway did not confirm the conversation edit. Check its settings before retrying."
+            )
+        return result
 
     @staticmethod
     def _require_session_settings(response: httpx.Response, session_id: str) -> dict:
