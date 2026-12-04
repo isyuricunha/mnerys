@@ -287,8 +287,20 @@ export function initAgentProfiles(apiBase, getSessionId, returnFocus) {
     }, memorySay);
   });
 
+  function resetDialog() {
+    showDraft(null);
+    say('');
+    use.replaceChildren();
+    edit.replaceChildren();
+    loaded = false;
+    fields.disabled = true;
+  }
+
   trigger.addEventListener('click', () => {
     if (dialog.open) return;
+    // A native close event is queued. Reset before opening so the next
+    // dialog never carries over a draft the user already chose to discard.
+    resetDialog();
     sessionId = getSessionId();
     dialog.showModal();
     reload.click();
@@ -298,12 +310,8 @@ export function initAgentProfiles(apiBase, getSessionId, returnFocus) {
     if (busy || !okayToDiscard()) event.preventDefault();
   });
   dialog.addEventListener('close', () => {
-    showDraft(null);
-    status.textContent = '';
-    use.replaceChildren();
-    edit.replaceChildren();
-    loaded = false;
-    fields.disabled = true;
+    if (dialog.open) return;  // Queued close from an earlier opening.
+    resetDialog();
     returnFocus?.focus();
   });
   reload.addEventListener('click', () => {

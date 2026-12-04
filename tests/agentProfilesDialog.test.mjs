@@ -126,6 +126,37 @@ for (const width of [1280, 360]) {
       await modal.getByRole('button', { name: 'Delete profile' }).click();
       await modal.getByText('Profile deleted.').waitFor();
       assert.equal((await page.request.get(origin + '/api/v1/agent-profiles/' + profileId)).status(), 404);
+      // Native close cleanup is queued. A fresh opening must not inherit a
+      // draft that the user already agreed to discard on the previous close.
+      await modal.getByRole('button', {name: 'New profile'}).click();
+      await modal.getByLabel('Name', {exact: true}).fill('Discard this temporary draft');
+      let confirmations = 0;
+      const discard = async dialog => { confirmations++; await dialog.accept(); };
+      page.on('dialog', discard);
+      let resumeRead;
+      const waiting = new Promise(resolve => { resumeRead = resolve; });
+      const listUrl = origin + '/api/v1/agent-profiles';
+      await page.route(listUrl, async route => {
+        await waiting;
+        await route.continue();
+      });
+      try {
+        await page.evaluate(() => new Promise(resolve => {
+          document.getElementById('agent-profiles-dialog').addEventListener('close', () => resolve(), {once: true});
+          document.getElementById('agent-profiles-close').click();
+          document.getElementById('overflow-agent-profiles-btn').click();
+        }));
+        assert.equal(confirmations, 1);
+        await modal.getByText('Loading profiles…', {exact: true}).waitFor({timeout: 1000});
+        assert.equal(await modal.locator('#agent-profiles-form').isVisible(), false);
+        assert.equal(await modal.getByRole('button', {name: 'New profile'}).isEnabled(), false);
+      } finally {
+        resumeRead();
+        page.off('dialog', discard);
+      }
+      await modal.getByText('Profile selection applies', {exact: false}).waitFor();
+      assert.equal(await modal.getByRole('button', {name: 'New profile'}).isEnabled(), true);
+      await page.unroute(listUrl);
       await page.keyboard.press('Escape');
       await modal.waitFor({ state: 'hidden' });
       // The native dialog queues its close event after hiding and restoring
