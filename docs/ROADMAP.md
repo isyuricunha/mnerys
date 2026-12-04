@@ -997,7 +997,10 @@ that is still blocked by a busy session. It does not remove configured
 webhooks. A separate bounded delivery pass recovers completed replies
 from SQLite after restart and does not export running or pending-approval
 contents. The [opt-in connector](architecture/TELEGRAM_CLIENT.md) runs
-these loops only after schema, bot identity and transport checks; owner
+these loops only after schema, bot identity and transport checks. The
+connector rejects concurrent startup on the same instance before those
+checks finish, keeping readiness unavailable until verified. A stopped
+instance can restart; this is not multi-process coordination. Owner
 HTTP endpoints and the Web composer support same-origin enrollment
 and revocation, tested in the desktop and mobile browser. Active turns
 send Telegram's native typing indicator without exporting draft text
@@ -1084,7 +1087,10 @@ discovery before saving; an unsuccessful check preserves the previous
 profile. An explicit token source takes precedence over an inherited token;
 empty standard input with the stdin option means no token. An installed
 wheel verified these outcomes and rollback against a native loopback
-Gateway. Saved connection selection uses an explicit profile, then
+Gateway. A missing, empty or malformed managed credential now stops
+locally instead of quietly using an anonymous connection. An intentional
+anonymous profile or explicit token override still works. Saved connection
+selection uses an explicit profile, then
 `MNERYS_PROFILE`, then the last connected profile. Two isolated native
 Gateways confirmed that the installed CLI selects the intended catalog;
 a missing selected profile makes no fallback request. These checks
@@ -1125,7 +1131,12 @@ An imported preferences section merges against the current account state
 under the store lock instead of undoing unrelated edits from another client.
 It does not import onboarding or another account's records. Invalid
 preference records are refused without replacing them.
-The full configuration and real provider acceptance gates remain open.
+A saved Default Chat endpoint is not silently replaced if it becomes
+unavailable. The Web settings preserve the saved model/endpoint pair
+and show that it is absent from the catalog; the Gateway does not send
+that model to a different endpoint. Older settings without an explicit
+endpoint retain their existing owner-scoped fallback. The full
+configuration and real provider acceptance gates remain open.
 
 - Introduce incremental Web/CLI onboarding for user/agent identity,
   language, provider/model, credential mode, memory backend, tool
@@ -1350,7 +1361,11 @@ requested settings it can compare exactly. An unconfirmed edit is not
 retried.
 Installed `chat --json` emits one JSON result only after confirming
 the saved final text and completion event. Failure or cancellation
-does not print a partial or successful JSON result.
+does not print a partial or successful JSON result. The TUI confirms an
+exact new-conversation identity before opening it. If startup creation
+is uncertain, refreshing checks the saved list without repeating the
+write; manual creation retains the typed name and requires reopening
+the list before retrying.
 In the keyboard TUI, an archived search result is verified before
 opening. If it disappeared, the original composer keeps its draft
 and focus; a concurrently restored hit stays read-only.
@@ -1577,7 +1592,7 @@ signed provenance, or boot either image with Compose.
 - Define stable CLI configuration and API compatibility/versioning before public distribution.
 - Use Conventional Commits and GitHub Actions + semantic-release starting from `0.1.0`, when release criteria are met. Maintain version-family container tags such as `v0`, `v1` and `v2` in addition to immutable version tags.
 - Preserve AGPL-3.0 obligations and third-party notices. Keep the mascot artwork under its separate license.
-- Run reliability, security and installation checks before promoting a public release.
+- Run reliability, security and installation checks before promoting a public release. Native preview probes bypass ambient proxies and redirects, and ask for cache revalidation; loopback tests verify the selected service and commit, not a private rollout.
 
 **Done when:** a clean machine can install each documented profile, connect to the correct backend, recover from a failed update, and use published releases without any private maintainer configuration.
 
