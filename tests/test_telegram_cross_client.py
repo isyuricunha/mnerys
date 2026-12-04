@@ -261,14 +261,15 @@ asyncio.run(main())
 """
 
 
-@pytest.mark.parametrize("scenario", ("text", "document", "cancelled", "photo", "unknown", "rejected"))
+@pytest.mark.parametrize("scenario", ("text", "document", "cancelled", "photo", "unknown", "rejected", "relinked"))
 def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env, tmp_path, scenario):
     with_document = scenario == "document"
     cancel = scenario == "cancelled"
     with_photo = scenario == "photo"
+    relinked = scenario == "relinked"
     delivery_error = scenario if scenario in DELIVERY_STATUS else None
     model = VISION_MODEL if with_photo else "native-text-fixture"
-    wheel_python = None if cancel or delivery_error else install_tui_wheel(live_env, tmp_path)
+    wheel_python = None if cancel or delivery_error or relinked else install_tui_wheel(live_env, tmp_path)
     data = tmp_path / "native-data"
     port = _free_port()
     endpoint = f"http://127.0.0.1:{port}"
@@ -407,6 +408,14 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
                 if delivery_error:
                     _until(lambda: reply_receipt(tid) == [(delivery_error, None)],
                            "terminal reply delivery receipt")
+                elif relinked:
+                    links_url = "/api/v1/telegram/links"
+                    old_link, = browser.get(links_url, params={"session_id": sid}).json()["links"]
+                    revoked = browser.post("/api/v1/telegram/link/revoke", json={
+                        "session_id": sid, "linked_session_id": sid, "chat_id": CHAT_ID,
+                        "incarnation_id": old_link["incarnation_id"], "link_id": old_link["link_id"],
+                    })
+                    assert revoked.status_code == 200 and revoked.json() == {"revoked": True}
                 else:
                     archive_url = f"/api/v1/sessions/{sid}/archive"
                     archived = browser.post(archive_url, json={"archived": True})
@@ -445,6 +454,52 @@ def test_native_telegram_turn_survives_restart_and_opens_in_web_cli_tui(live_env
                 assert replies[replies_prefix:] == expected
                 prompt, = prompts
                 assert prompt.splitlines()[-1] == QUESTION
+                return
+
+            if relinked:
+                assert browser.get(links_url, params={"session_id": sid}).json()["links"] == []
+                pair = browser.post("/api/v1/telegram/pairing/start", json={"session_id": sid})
+                assert pair.status_code == 201
+                offer = pair.json()
+                code, = parse_qs(urlsplit(offer["start_url"]).query)["start"]
+                state.input(34, "/start " + code)
+                _until(lambda: len(state.snapshot()[0]) == replies_prefix + 2, "fresh pairing challenge")
+                challenge = state.snapshot()[0][-1]
+                assert challenge.startswith("Mnerys verification code: ")
+                linked = browser.post("/api/v1/telegram/pairing/confirm", json={
+                    "session_id": sid, "pairing_id": offer["pairing_id"],
+                    "verification_code": challenge.rsplit(" ", 1)[1],
+                })
+                assert linked.status_code == 200 and linked.json() == {"session_id": sid, "linked": True}
+                fresh_link, = browser.get(links_url, params={"session_id": sid}).json()["links"]
+                assert fresh_link["active"] and fresh_link["link_id"] != old_link["link_id"]
+                linked_at = int(time.time())
+                _until(lambda: int(time.time()) > linked_at, "first valid message after re-pairing", seconds=3)
+
+                state.input(35, "/turnstatus", reply_to=original)
+                # A message older than the current link is silently ignored.
+                expected = [ANSWER, challenge]
+                _until(lambda: 36 in state.snapshot()[1], "committed old receipt query")
+                assert state.snapshot()[0][replies_prefix:] == expected
+                assert len(state.snapshot()[2]) == 1
+                assert json.loads(cli("turns", "list", "--session", sid, "--json")) == saved
+                web = browser.get(f"/turns/{tid}")
+                assert web.status_code == 200 and tid in web.text and ANSWER in web.text
+
+                fresh_question = "A different synthetic question after re-pairing"
+                fresh = state.input(36, fresh_question)
+                expected = [*expected, ANSWER]
+                _until(lambda: state.snapshot()[0][replies_prefix:] == expected, "fresh Telegram answer")
+                _until(lambda: 37 in state.snapshot()[1], "committed fresh turn cursor")
+                state.input(37, "/turnstatus", reply_to=fresh)
+                expected = [*expected, CONFIRMATION]
+                _until(lambda: state.snapshot()[0][replies_prefix:] == expected, "fresh exact delivery status")
+                _until(lambda: 38 in state.snapshot()[1], "committed fresh receipt query")
+                rows = json.loads(cli("turns", "list", "--session", sid, "--json"))["turns"]
+                fresh_turn, = [row for row in rows if row["turn_id"] != tid]
+                assert len(rows) == 2 and fresh_turn["status"] == "completed"
+                assert [prompt.splitlines()[-1] for prompt in state.snapshot()[2]] == [QUESTION, fresh_question]
+                assert state.snapshot()[0][replies_prefix:] == expected
                 return
 
             assert browser.get(f"/api/v1/sessions/{sid}").json()["session"]["archived"] is True
