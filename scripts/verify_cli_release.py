@@ -51,7 +51,7 @@ def wheel_core_version(path: Path) -> tuple[str, str]:
     return name, version
 
 
-def sdist_core_version(path: Path) -> str:
+def sdist_core_version(path: Path) -> tuple[str, str]:
     with tarfile.open(path, "r:gz") as archive:
         member = next(
             (
@@ -69,10 +69,11 @@ def sdist_core_version(path: Path) -> str:
         if reader is None:
             _fail(f"{path.name}: PKG-INFO member is not readable")
         message = email.message_from_bytes(reader.read())
+    name = (message.get("Name") or "").strip()
     version = (message.get("Version") or "").strip()
     if not version:
         _fail(f"{path.name}: sdist PKG-INFO carries no Version field")
-    return version
+    return name, version
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -111,15 +112,17 @@ def main(argv: list[str] | None = None) -> int:
             failures.append(
                 f"{wheel.name}: wheel metadata Version {version!r} != {expected!r}",
             )
-        else:
+        elif name == DISTRIBUTION_NAME:
             print(f"ok: {wheel.name}: Version {version}")
     for sdist in sdists:
-        version = sdist_core_version(sdist)
+        name, version = sdist_core_version(sdist)
+        if name != DISTRIBUTION_NAME:
+            failures.append(f"{sdist.name}: sdist PKG-INFO Name is {name!r}")
         if version != expected:
             failures.append(
                 f"{sdist.name}: sdist PKG-INFO Version {version!r} != {expected!r}",
             )
-        else:
+        elif name == DISTRIBUTION_NAME:
             print(f"ok: {sdist.name}: Version {version}")
 
     if failures:

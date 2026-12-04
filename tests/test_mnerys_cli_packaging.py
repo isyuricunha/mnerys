@@ -433,3 +433,30 @@ def test_verify_script_matches_the_tag_or_fails(tmp_path):
         tmp_path, check=False,
     )
     assert bad_tag.returncode == 1, "non-release tags must be rejected"
+
+@pytest.mark.parametrize("name_field", ["Name: unrelated-package\n", ""])
+def test_verify_script_rejects_sdist_without_the_expected_distribution_name(
+    tmp_path, name_field,
+):
+    import io
+
+    wheel_path = tmp_path / "mnerys_cli-0.14.1-py3-none-any.whl"
+    with zipfile.ZipFile(wheel_path, "w") as archive:
+        archive.writestr(
+            "mnerys_cli-0.14.1.dist-info/METADATA",
+            "Metadata-Version: 2.1\nName: mnerys-cli\nVersion: 0.14.1\n",
+        )
+    sdist_path = tmp_path / "mnerys_cli-0.14.1.tar.gz"
+    with tarfile.open(sdist_path, "w:gz") as archive:
+        pkginfo = f"Metadata-Version: 2.1\n{name_field}Version: 0.14.1\n".encode()
+        info = tarfile.TarInfo("mnerys_cli-0.14.1/PKG-INFO")
+        info.size = len(pkginfo)
+        archive.addfile(info, io.BytesIO(pkginfo))
+
+    outcome = _run([
+        sys.executable, str(REPO / "scripts" / "verify_cli_release.py"),
+        "--tag", "v0.14.1", "--dist-dir", str(tmp_path), "--require-sdist",
+    ], tmp_path, check=False)
+    assert outcome.returncode == 1
+    assert "sdist PKG-INFO Name" in outcome.stderr
+    assert "verified:" not in outcome.stdout
