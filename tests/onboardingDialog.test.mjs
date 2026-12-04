@@ -185,6 +185,30 @@ test('keyboard, mobile layout, and progress shared with the CLI', async () => {
     await page.keyboard.press('Enter');
     await dialog.waitFor({state: 'hidden'});
 
+    // An HTTP 200 with a well-formed but contradictory receipt is not proof
+    // of the requested transition, even when its revision has advanced.
+    await page.unroute(base + endpoint);
+    await page.getByRole('button', {name: 'Setup checklist'}).click();
+    await status.getByText(/In progress.*2 of 6 reviewed/).waitFor();
+    const beforeSkip = cli();
+    const priorWrites = posted.length;
+    await page.route(base + endpoint, async route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      const saved = await route.fetch();
+      assert.equal(saved.status(), 200);
+      const body = await saved.json();
+      assert.equal(body.status, 'skipped');
+      assert.equal(body.revision, beforeSkip.revision + 1);
+      await route.fulfill({response: saved, json: {...body, status: 'in_progress'}});
+    });
+    await dialog.getByRole('button', {name: 'Skip for now'}).click();
+    await status.getByText('The change was not confirmed. Reload progress before retrying.').waitFor({timeout: 1500});
+    assert.equal(await dialog.getByRole('button', {name: 'Mark step reviewed'}).count(), 0);
+    assert.equal(cli().status, 'skipped');
+    await reload.click();
+    await status.getByText(/Skipped for now.*2 of 6 reviewed/).waitFor();
+    assert.equal(posted.length, priorWrites + 1, 'reconciliation reads without resending skip');
+
     const guest = await browser.newPage({viewport: {width: 360, height: 700}});
     await guest.goto(base);
     await guest.getByRole('button', {name: 'Setup checklist'}).click();

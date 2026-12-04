@@ -14,13 +14,18 @@ const STATUSES = {
   completed: 'Review complete',
 };
 
+const ACTION_STATUSES = {
+  resume: 'in_progress', review: 'in_progress', skip: 'skipped', restart: 'in_progress', finish: 'completed',
+};
+
 function validProgress(value) {
   return value && Object.hasOwn(STATUSES, value.status)
     && Number.isSafeInteger(value.revision) && value.revision >= 0
     && Array.isArray(value.steps) && value.steps.length > 0
     && value.steps.every(step => typeof step === 'string')
     && new Set(value.steps).size === value.steps.length
-    && Array.isArray(value.reviewed) && value.reviewed.every(step => value.steps.includes(step));
+    && Array.isArray(value.reviewed) && value.reviewed.every(step => value.steps.includes(step))
+    && new Set(value.reviewed).size === value.reviewed.length;
 }
 
 export function initOnboarding(apiBase) {
@@ -283,19 +288,25 @@ export function initOnboarding(apiBase) {
   async function change(action, reviewedRevision) {
     if (!dialog.open || !progress || loading || restartRevision !== null) return;
     const id = generation;
-    const payload = {action, revision: reviewedRevision ?? progress.revision};
+    const before = progress;
+    const payload = {action, revision: reviewedRevision ?? before.revision};
     if (action === 'review') {
       payload.step = choice.value;
       if (!progress.steps.includes(payload.step) || progress.reviewed.includes(payload.step)) return;
     }
+    const marks = new Set(action === 'restart' ? [] : before.reviewed);
+    if (action === 'review') marks.add(payload.step);
     loading = true;
     render();
     try {
       const value = await request(payload);
       if (!current(id)) return;
-      if (![payload.revision, payload.revision + 1].includes(value.revision)
-          || (action === 'review' && !value.reviewed.includes(payload.step))
-          || (action === 'restart' && (value.status !== 'in_progress' || value.reviewed.length))) {
+      // Enabled actions all change this exact revision. An unrelated or
+      // stale receipt may be well-formed but cannot confirm this write.
+      if (value.revision !== payload.revision + 1 || value.status !== ACTION_STATUSES[action]
+          || value.steps.length !== before.steps.length
+          || !value.steps.every((step, index) => step === before.steps[index])
+          || value.reviewed.length !== marks.size || !value.reviewed.every(step => marks.has(step))) {
         throw new Error('Checklist update not confirmed');
       }
       progress = value;
