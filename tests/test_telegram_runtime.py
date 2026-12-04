@@ -1,6 +1,7 @@
 """Opt-in Bot API lifecycle and same-origin owner enrollment, no real bot."""
 import asyncio
 import json
+from threading import Event
 from types import SimpleNamespace
 
 from fastapi import FastAPI
@@ -72,6 +73,8 @@ async def test_runtime_refuses_existing_webhook_without_changing_it_or_polling(d
     runtime = TelegramRuntime(SimpleNamespace(gateway_turn_records=object()), database, lambda _: None, api)
     await runtime.run()
     assert runtime.username is None and calls == ["getMe", "getWebhookInfo"]
+    await runtime.run()
+    assert runtime.username is None and calls == ["getMe", "getWebhookInfo"] * 2
 
 
 @pytest.mark.asyncio
@@ -102,6 +105,59 @@ async def test_runtime_becomes_ready_after_identity_check_and_cancels_cleanly(da
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+    assert runtime.username is None
+
+
+@pytest.mark.asyncio
+async def test_runtime_blocks_duplicate_start_during_identity_check_and_can_restart(database):
+    initial_identity = asyncio.Event()
+    polling = asyncio.Event()
+    release_identity = Event()
+    loop = asyncio.get_running_loop()
+    calls = []
+
+    def post(path, body):
+        method = path.rsplit("/", 1)[-1]
+        calls.append(method)
+        if method == "getMe":
+            if calls.count("getMe") == 1:
+                loop.call_soon_threadsafe(initial_identity.set)
+                assert release_identity.wait(timeout=5)
+            return _reply({"id": BOT, "is_bot": True, "username": "mnerys_fixture_bot"})
+        if method == "getWebhookInfo":
+            return _reply({"url": ""})
+        if method == "getUpdates":
+            loop.call_soon_threadsafe(polling.set)
+            return _reply([])
+        pytest.fail("No sends without a verified target")
+
+    api = TelegramBotApi(TOKEN, transport=post)
+    runtime = TelegramRuntime(SimpleNamespace(gateway_turn_records=object()), database, lambda _: None, api)
+    running = asyncio.create_task(runtime.run())
+    try:
+        await asyncio.wait_for(initial_identity.wait(), 5)
+        assert runtime.username is None
+        with pytest.raises(RuntimeError, match="already active"):
+            await asyncio.wait_for(runtime.run(), timeout=1)
+        assert calls == ["getMe"] and runtime.username is None
+        release_identity.set()
+        await asyncio.wait_for(polling.wait(), 5)
+        assert runtime.username == "mnerys_fixture_bot"
+    finally:
+        release_identity.set()
+        running.cancel()
+        await asyncio.gather(running, return_exceptions=True)
+    assert runtime.username is None
+
+    polling.clear()
+    restarted = asyncio.create_task(runtime.run())
+    try:
+        await asyncio.wait_for(polling.wait(), 5)
+        assert runtime.username == "mnerys_fixture_bot"
+        assert calls.count("getMe") == calls.count("getWebhookInfo") == 2
+    finally:
+        restarted.cancel()
+        await asyncio.gather(restarted, return_exceptions=True)
     assert runtime.username is None
 
 

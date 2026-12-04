@@ -48,6 +48,7 @@ class TelegramRuntime:
         self._turn_statuses = SqlTelegramTurnStatus(sessions)
         self.notes_reviews = TelegramNotesTransport(services, sessions, load_session, api) if enable_notes_reviews else None
         self.username: str | None = None
+        self._running = False
 
     def _verify_schema(self) -> None:
         with self._sessions() as db:
@@ -65,8 +66,17 @@ class TelegramRuntime:
 
     async def run(self) -> None:
         """Validate opt-in credentials before any polling or owner enrollment."""
-        if self.username is not None:
+        if self._running:
             raise RuntimeError("Telegram runtime is already active")
+        # Reserve the runtime before the first await. The public username
+        # signals verified readiness, not ownership of the startup attempt.
+        self._running = True
+        try:
+            await self._run_lifecycle()
+        finally:
+            self._running = False
+
+    async def _run_lifecycle(self) -> None:
         try:
             await asyncio.to_thread(self._verify_schema)
             username = await asyncio.to_thread(self._api.verify_identity)
