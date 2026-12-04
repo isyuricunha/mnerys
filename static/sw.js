@@ -62,7 +62,7 @@ const PRECACHE = [
   '/static/css/documents-gallery-editor.css?v=20261203workspacereview1',
   '/static/css/email-calendar-notes-tasks.css?v=20261203workspacereview1',
   '/static/css/cookbook-research-memory-settings.css?v=20261203workspacereview1',
-  '/static/app.js?v=20261204clihandoffarchive1',
+  '/static/app.js?v=20261203workspacereview1',
   '/static/js/storage.js',
   '/static/js/appConfig.js',
   '/static/js/ui.js?v=20260916largetoolscroll1',
