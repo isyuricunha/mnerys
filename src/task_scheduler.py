@@ -1276,6 +1276,43 @@ class TaskScheduler:
                 return
 
             task_type = task.task_type or "llm"
+            # Capture scheduling fields independently of updated_at: normal
+            # result delivery can attach a session, which is not a schedule edit.
+            admitted_schedule = {
+                name: getattr(task, name) for name in (
+                    "owner", "status", "next_run", "trigger_type", "schedule",
+                    "scheduled_time", "scheduled_day", "scheduled_date",
+                    "cron_expression", "crew_member_id",
+                )
+            }
+
+            def finish_schedule(finished_at, *, skipped=False):
+                from sqlalchemy import func
+
+                owned = db.query(ScheduledTask).filter(
+                    ScheduledTask.id == task_id, ScheduledTask.owner == admitted_schedule["owner"],
+                )
+                bookkeeping = {ScheduledTask.last_run: finished_at}
+                if not skipped:
+                    bookkeeping[ScheduledTask.run_count] = func.coalesce(ScheduledTask.run_count, 0) + 1
+                changes = dict(bookkeeping)
+                next_run = None
+                if (admitted_schedule["trigger_type"] or "schedule") == "schedule":
+                    next_run = compute_next_run(
+                        admitted_schedule["schedule"], admitted_schedule["scheduled_time"],
+                        admitted_schedule["scheduled_day"], admitted_schedule["scheduled_date"],
+                        after=finished_at, cron_expression=admitted_schedule["cron_expression"],
+                        tz_name=_resolve_task_timezone(db, task),
+                    )
+                    if next_run is None and admitted_schedule["schedule"] == "once" and not skipped:
+                        changes[ScheduledTask.status] = "completed"
+                changes[ScheduledTask.next_run] = next_run
+                # Guard against a pause or replacement deadline while the
+                # callback was in flight. Its receipt can still settle.
+                exact = owned.filter(*(getattr(ScheduledTask, name) == value
+                                       for name, value in admitted_schedule.items() if name != "owner"))
+                if not exact.update(changes, synchronize_session=False):
+                    owned.update(bookkeeping, synchronize_session=False)
 
             from src.builtin_actions import TaskDeferred, TaskNoop
 
@@ -1373,17 +1410,7 @@ class TaskScheduler:
                 run.status = "skipped"
                 run.result = str(noop)
                 run.finished_at = _utcnow()
-                task.last_run = _utcnow()
-                if (task.trigger_type or "schedule") == "schedule":
-                    task.next_run = compute_next_run(
-                        task.schedule, task.scheduled_time,
-                        task.scheduled_day, task.scheduled_date,
-                        after=_utcnow(),
-                        cron_expression=task.cron_expression,
-                        tz_name=_resolve_task_timezone(db, task),
-                    )
-                else:
-                    task.next_run = None
+                finish_schedule(run.finished_at, skipped=True)
                 db.commit()
                 return
             finally:
@@ -1406,24 +1433,8 @@ class TaskScheduler:
                 run.model = completed_model
             run.finished_at = _utcnow()
 
-            # Update task
-            task.last_run = _utcnow()
-            task.run_count = (task.run_count or 0) + 1
+            finish_schedule(run.finished_at)
             self._task_defer_counts.pop(task_id, None)
-
-            # Compute next run only for schedule-triggered tasks
-            if (task.trigger_type or "schedule") == "schedule":
-                task.next_run = compute_next_run(
-                    task.schedule, task.scheduled_time,
-                    task.scheduled_day, task.scheduled_date,
-                    after=_utcnow(),
-                    cron_expression=task.cron_expression,
-                    tz_name=_resolve_task_timezone(db, task),
-                )
-                if task.next_run is None and task.schedule == "once":
-                    task.status = "completed"
-            else:
-                task.next_run = None
 
             db.commit()
             logger.info(f"Task '{task.name}' completed (run {run_id})")

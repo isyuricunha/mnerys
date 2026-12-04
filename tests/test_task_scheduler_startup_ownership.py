@@ -393,3 +393,63 @@ def test_bounded_recovery_prefers_expired_running_receipts_over_queued_backlog(s
         assert db.query(database.TaskRun).filter_by(task_id="different", status="queued").count() == 0
         assert db.get(database.TaskRun, "exact-automatic").finished_at == now
         assert db.get(database.TaskRun, "unrelated-live").status == "running"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change,outcome", [
+    ("pause", "success"), ("reschedule", "success"), ("reschedule", "skipped"), ("unchanged", "success"),
+])
+async def test_manual_run_completion_respects_concurrent_schedule_change(store, monkeypatch, change, outcome):
+    """An exact receipt may finish without replacing current schedule ownership."""
+    now = datetime(2090, 12, 3, 12, 0)
+    old_due = now - timedelta(minutes=1)
+    replacement_due = now + timedelta(hours=4)
+    with store.begin() as db:
+        task = db.get(database.ScheduledTask, "selected")
+        task.schedule = "once"
+        task.trigger_type = "schedule"
+        task.scheduled_date = old_due
+        task.next_run = old_due
+
+    entered, release = asyncio.Event(), asyncio.Event()
+    effects = []
+
+    async def execute(_task, run_id):
+        effects.append(run_id)
+        entered.set()
+        await release.wait()
+        if outcome == "skipped":
+            raise TaskNoop("Nothing to do in the fixture")
+        return "Inert success", True
+
+    async def discard_result(*_args, **_kwargs):
+        pass
+
+    monkeypatch.setattr("src.task_scheduler._utcnow", lambda: now)
+    worker = TaskScheduler(None)
+    monkeypatch.setattr(worker, "_execute_action", execute)
+    monkeypatch.setattr(worker, "_deliver_task_result", discard_result)
+    pending = asyncio.create_task(worker._execute_task("selected", bypass_model_slot=True))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        with store.begin() as db:
+            task = db.get(database.ScheduledTask, "selected")
+            if change == "pause":
+                task.status = "paused"
+            elif change == "reschedule":
+                task.scheduled_date = replacement_due
+                task.next_run = replacement_due
+    finally:
+        release.set()
+        await asyncio.wait_for(pending, timeout=5)
+    with store() as db:
+        receipt, = db.query(database.TaskRun).filter_by(task_id="selected").all()
+        assert effects == [receipt.id] and receipt.status == outcome and receipt.finished_at == now
+        task = db.get(database.ScheduledTask, "selected")
+        assert task.last_run == now
+        if change == "pause":
+            assert task.status == "paused" and task.next_run == old_due
+        elif change == "reschedule":
+            assert task.status == "active" and task.next_run == replacement_due
+        else:
+            assert task.status == "completed" and task.next_run is None
