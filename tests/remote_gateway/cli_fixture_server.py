@@ -51,6 +51,8 @@ from src.turn_service import TurnService
 def _principal(request):
     if request.headers.get("authorization") == "Bearer test-token":
         return Principal("alice", "bearer", frozenset({"chat"}))
+    if request.headers.get("authorization") == "Bearer other-test-token":
+        return Principal("bob", "bearer", frozenset({"chat"}))
     owner = {"owner-cookie": "alice", "other-cookie": "bob"}.get(request.cookies.get("odysseus_session"))
     return Principal(owner, "browser", frozenset())
 
@@ -272,3 +274,38 @@ app.mount("/static", StaticFiles(directory=Path(__file__).resolve().parents[2] /
 @app.get("/api/health")
 async def health():
     return {"status": "ok"}
+
+
+
+# Deliberately isolated from turn execution/admission: these controls only
+# exist in the loopback fixture. Web and CLI use the normal read routes.
+@app.post("/__fixture__/saved-review")
+def seed_saved_review():
+    turn_id = uuid.uuid4().hex
+    approval_id = uuid.uuid4().hex
+    records = app.state.gateway_turn_records
+    records.open_turn(
+        turn_id=turn_id, owner="alice", session_id="session-1",
+        incarnation_id="epoch-a", policy_version="web-recovery-v1",
+    )
+    records.record_approval(
+        approval_id=approval_id, owner="alice", session_id="session-1",
+        incarnation_id="epoch-a", turn_id=turn_id, tool_name="fixture_review",
+        operation_digest="a" * 64, resource_identity=None, effective_authority=None,
+        expires_at=None, web_projection=True,
+    )
+    assert records.finalize_with_event(
+        turn_id=turn_id, owner="alice", status="awaiting_approval",
+        kind="turn.awaiting_approval", payload={"approval_id": approval_id},
+    )
+    # Mark only these test rows as owned by a process before the next cutoff.
+    with factory.begin() as db:
+        db.get(GatewayTurn, turn_id).created_at = datetime(2000, 1, 1)
+        db.get(GatewayApproval, approval_id).created_at = datetime(2000, 1, 1)
+    return {"turn_id": turn_id}
+
+
+@app.post("/__fixture__/reconcile-saved-review")
+def reconcile_saved_review():
+    records = SqlTurnRecords(factory, GatewayTurn, GatewayTurnEvent, GatewayApproval)
+    return {"interrupted": records.interrupt_stale_turns(before=datetime(2001, 1, 1, tzinfo=timezone.utc))}

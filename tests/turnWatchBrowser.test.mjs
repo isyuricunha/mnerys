@@ -120,3 +120,87 @@ for (const [finalState, finalLabel] of [['approval_decided', 'Review recorded'],
     }
   });
 }
+
+test('Web and installed CLI read the same interrupted review after durable reconciliation', async () => {
+  const base = process.env.MNERYS_WATCH_BROWSER_FIXTURE;
+  const cli = process.env.MNERYS_WATCH_CLI_FIXTURE;
+  assert.ok(base && cli);
+  const browser = await chromium.launch({
+    headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
+  });
+  async function cliRead(token, verb, turnId) {
+    const {stdout} = await runCli(cli, ['turns', verb, turnId, '--json'], {
+      env: {...process.env, MNERYS_ENDPOINT: base, MNERYS_TOKEN: token},
+      timeout: 8000,
+    });
+    return JSON.parse(stdout);
+  }
+  try {
+    const owner = await browser.newContext({viewport: {width: 340, height: 680}});
+    owner.setDefaultTimeout(4500);
+    await owner.addCookies([{name:'odysseus_session', value:'owner-cookie', url:base}]);
+    const bob = await browser.newContext({viewport: {width: 340, height: 680}});
+    await bob.addCookies([{name:'odysseus_session', value:'other-cookie', url:base}]);
+    const seeded = await owner.request.post(base + '/__fixture__/saved-review');
+    assert.equal(seeded.status(), 200);
+    const {turn_id: turnId} = await seeded.json();
+    const viewPath = '/turns/' + turnId;
+    const apiPath = '/api/v1' + viewPath + '/saved-view';
+    const page = await owner.newPage();
+    const requests = [];
+    page.on('request', req => {
+      if (new URL(req.url()).pathname.startsWith('/api/')) {
+        requests.push([req.method(), new URL(req.url()).pathname]);
+      }
+    });
+    assert.equal((await page.goto(base + viewPath)).status(), 200);
+    await page.getByText('Awaiting review', {exact:true}).waitFor();
+    const check = page.getByRole('button', {name:'Check review status'});
+    await check.waitFor();
+    assert.deepEqual(requests, []);
+
+    const pending = await cliRead('test-token', 'status', turnId);
+    assert.equal(pending.turn_id, turnId);
+    assert.equal(pending.session_id, 'session-1');
+    assert.equal(pending.status, 'awaiting_approval');
+    const pendingReplay = await cliRead('test-token', 'replay', turnId);
+    assert.deepEqual(pendingReplay.events.map(event => event.kind), ['approval.requested', 'turn.awaiting_approval']);
+    const approvals = await owner.newPage();
+    assert.equal((await approvals.goto(base + viewPath + '/approvals')).status(), 200);
+    const approval = approvals.locator('li').filter({hasText:'fixture_review'});
+    assert.match(await approval.textContent(), /Recorded as pending/);
+
+    assert.equal((await bob.request.get(base + viewPath)).status(), 404);
+    assert.equal((await bob.request.get(base + apiPath)).status(), 404);
+    await assert.rejects(cliRead('other-test-token', 'status', turnId), {code:1, stderr:/Turn not found/});
+    assert.deepEqual(await cliRead('test-token', 'replay', turnId), pendingReplay);
+
+    // Model startup reconciliation without executing any tool or live provider.
+    const reconciled = await owner.request.post(base + '/__fixture__/reconcile-saved-review');
+    assert.deepEqual(await reconciled.json(), {interrupted:1});
+    await page.bringToFront();
+    await check.click();
+    await page.getByText('Interrupted', {exact:true}).waitFor();
+    assert.deepEqual(requests, [['GET', apiPath]]);
+    assert.equal(await page.locator('#saved-turn-preview').isVisible(), false);
+    assert.equal(await page.locator('#saved-turn-answer').isVisible(), false);
+    const interrupted = await cliRead('test-token', 'status', turnId);
+    assert.equal(interrupted.turn_id, turnId);
+    assert.equal(interrupted.session_id, 'session-1');
+    assert.equal(interrupted.status, 'interrupted');
+    const replay = await cliRead('test-token', 'replay', turnId);
+    assert.deepEqual(replay.events.slice(0, -1), pendingReplay.events);
+    assert.equal(replay.events.at(-1).kind, 'turn.failed');
+    assert.deepEqual(replay.events.at(-1).payload, {
+      code:'interrupted', effects:'unknown', retryable:false,
+    });
+    await approvals.reload();
+    assert.match(await approval.textContent(), /Superseded/);
+    assert.equal((await bob.request.get(base + apiPath)).status(), 404);
+    assert.deepEqual(await cliRead('test-token', 'replay', turnId), replay);
+    const retry = await owner.request.post(base + '/__fixture__/reconcile-saved-review');
+    assert.deepEqual(await retry.json(), {interrupted:0});
+  } finally {
+    await browser.close();
+  }
+});
