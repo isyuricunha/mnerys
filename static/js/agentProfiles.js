@@ -5,6 +5,8 @@ const DEFAULT = ':default';
 const NONE = ':none';
 const MEMORY_FORMAT = 'mnerys-profile-memory-v1';
 const MAX_BACKUP_BYTES = 20 * 1024 * 1024;
+const BANK_UNCONFIRMED = 'Could not confirm the selected profile’s memory bank. Refresh before trying again.';
+const SETTINGS_UNCONFIRMED = 'Memory settings were not confirmed. Copy your draft before reloading profiles.';
 const MEMORY_CONFLICTS = new Set([
   "Forget this profile's saved memories before deleting it",
   'Enable local memory for this profile before adding memories',
@@ -39,12 +41,13 @@ export function initAgentProfiles(apiBase, getSessionId, returnFocus) {
   const memory = suffix => by('agent-profile-memory' + (suffix ? '-' + suffix : ''));
   const memoryPanel = memory(), memoryForm = memory('form'), memoryText = memory('text');
   const memoryToggle = memory('toggle'), memoryFile = memory('file'), memoryList = memory('list');
-  const memoryExport = memory('export'), memoryImport = memory('import');
+  const memoryExport = memory('export'), memoryImport = memory('import'), memoryLoad = memory('load');
   const retention = memory('retention'), maxAge = memory('max-age');
   const savedMaxAge = () => current?.memory_max_age_days == null ? '' : String(current.memory_max_age_days);
   const base = apiBase + '/api/v1';
   let defaultId = null, current = null, activeDoc = '', sessionId = null;
   let loaded = false, busy = false, dirty = false, backup = null;
+  let memorySettingsUnconfirmed = false;
   const memorySay = message => { memory('status').textContent = message; };
   const say = message => { status.textContent = message; };
   const option = (label, value) => new Option(label, value);
@@ -124,6 +127,7 @@ export function initAgentProfiles(apiBase, getSessionId, returnFocus) {
         edit.replaceChildren();
         say('Sign in as the account owner to manage profiles.');
       }
+      else if (error.bankUnconfirmed) report(BANK_UNCONFIRMED);
       else if (error.status === 404) report('This item no longer exists. Refresh before trying again.');
       else if (error.status === 400 || error.status === 422) report(report === memorySay
         ? 'Invalid data. Check the entry or choose a valid Mnerys backup.' : 'Invalid profile details. Check the supplied fields.');
@@ -147,8 +151,47 @@ export function initAgentProfiles(apiBase, getSessionId, returnFocus) {
 
   const memoryPath = () => profilePath(current.id) + '/memories';
 
+  async function requestMemories() {
+    const selectedId = current.id;
+    const snapshot = await request(memoryPath());
+    if (snapshot?.format !== MEMORY_FORMAT || snapshot.profile_id !== selectedId
+        || typeof snapshot.enabled !== 'boolean'
+        || !Array.isArray(snapshot.memories) || snapshot.memories.length > 512
+        || snapshot.memories.some(row => !row || typeof row.id !== 'string' || !row.id
+          || typeof row.category !== 'string' || typeof row.text !== 'string'
+          || !Number.isSafeInteger(row.timestamp) || row.timestamp < 0)) {
+      throw Object.assign(new Error('Memory bank read not confirmed'), {bankUnconfirmed: true});
+    }
+    // Only the public backup shape belongs in the UI or a local download.
+    return {format: MEMORY_FORMAT, profile_id: selectedId, enabled: snapshot.enabled,
+      memories: snapshot.memories.map(({id, category, text, timestamp}) => ({id, category, text, timestamp}))};
+  }
+
+  async function writeMemorySetting(path, key, expected) {
+    const expectedRevision = current.revision;
+    let receipt;
+    try {
+      receipt = await request(profilePath(current.id) + path, json('PUT', {
+        [key]: expected, expected_revision: expectedRevision,
+      }));
+    } catch (error) {
+      if (error.status && error.status < 500) throw error;
+    }
+    if (receipt?.[key] !== expected || typeof receipt.revision !== 'string'
+        || !/^[a-f0-9]{64}$/.test(receipt.revision) || receipt.revision === expectedRevision) {
+      // A bank GET has no revision and cannot reconcile the document draft.
+      memorySettingsUnconfirmed = true;
+      showMemories(null);
+      memorySay(SETTINGS_UNCONFIRMED);
+      return false;
+    }
+    current.revision = receipt.revision;
+    return true;
+  }
+
   function showMemories(snapshot) {
     backup = snapshot;
+    memoryLoad.disabled = memorySettingsUnconfirmed;
     memoryToggle.disabled = memoryExport.disabled = !snapshot;
     memoryToggle.textContent = snapshot?.enabled ? 'Disable local memory' : 'Enable local memory';
     memoryForm.hidden = memoryImport.disabled = !snapshot?.enabled;
@@ -173,7 +216,7 @@ export function initAgentProfiles(apiBase, getSessionId, returnFocus) {
             + '?expected_revision=' + encodeURIComponent(current.revision), { method: 'DELETE' });
           await reloadMemories('Memory forgotten.');
         }, memorySay);
-        if (memoryPanel.open) memory('load').focus();
+        if (memoryPanel.open) memoryLoad.focus();
       });
       item.append(category, detail, forget);
       memoryList.append(item);
@@ -181,6 +224,7 @@ export function initAgentProfiles(apiBase, getSessionId, returnFocus) {
   }
 
   function resetMemory() {
+    memorySettingsUnconfirmed = false;
     memoryPanel.open = false;
     memoryForm.reset();
     maxAge.value = savedMaxAge();
@@ -190,8 +234,9 @@ export function initAgentProfiles(apiBase, getSessionId, returnFocus) {
   }
 
   async function reloadMemories(success = '') {
+    if (memorySettingsUnconfirmed) return;
     try {
-      showMemories(await request(memoryPath()));
+      showMemories(await requestMemories());
       memorySay(success || (backup.memories.length ? '' : 'No saved memories.'));
     } catch (error) {
       showMemories(null);
@@ -201,21 +246,17 @@ export function initAgentProfiles(apiBase, getSessionId, returnFocus) {
   }
 
   memoryPanel.addEventListener('toggle', () => {
-    if (memoryPanel.open && current?.revision && !backup) run(reloadMemories, memorySay);
+    if (memoryPanel.open && current?.revision && !backup && !memorySettingsUnconfirmed) run(reloadMemories, memorySay);
   });
-  memory('load').addEventListener('click', () => {
-    if (current?.revision) run(reloadMemories, memorySay);
+  memoryLoad.addEventListener('click', () => {
+    if (current?.revision && !memorySettingsUnconfirmed) run(reloadMemories, memorySay);
   });
   memoryToggle.addEventListener('click', () => {
     if (!current?.revision || !backup) return;
     run(async () => {
-      const next = await request(profilePath(current.id) + '/memory-consent', json('PUT', {
-        enabled: !backup.enabled, expected_revision: current.revision,
-      }));
-      // Only a successful optimistic write can advance the saved revision;
-      // a memory read must not silently rebase a profile document draft.
-      current.revision = next.revision;
-      await reloadMemories(next.enabled ? 'Local memory enabled.' : 'Local memory disabled.');
+      const enabled = !backup.enabled;
+      if (!await writeMemorySetting('/memory-consent', 'enabled', enabled)) return;
+      await reloadMemories(enabled ? 'Local memory enabled.' : 'Local memory disabled.');
     }, memorySay);
   });
   retention.addEventListener('submit', event => {
@@ -226,11 +267,8 @@ export function initAgentProfiles(apiBase, getSessionId, returnFocus) {
     if (value !== null && (current.memory_max_age_days == null || value < current.memory_max_age_days)
       && !window.confirm('Set a ' + value + '-day limit for this profile? Entries at or beyond that age will be removed from this bank.')) return;
     run(async () => {
-      const saved = await request(profilePath(current.id) + '/memory-retention', json('PUT', {
-        max_age_days: value, expected_revision: current.revision,
-      }));
-      current.revision = saved.revision;
-      current.memory_max_age_days = saved.max_age_days;
+      if (!await writeMemorySetting('/memory-retention', 'max_age_days', value)) return;
+      current.memory_max_age_days = value;
       maxAge.value = savedMaxAge();
       await reloadMemories('Memory retention saved.');
     }, memorySay);
@@ -249,9 +287,9 @@ export function initAgentProfiles(apiBase, getSessionId, returnFocus) {
     }, memorySay);
   });
   memoryExport.addEventListener('click', () => {
-    if (!current?.revision) return;
+    if (!current?.revision || !backup) return;
     run(async () => {
-      const data = await request(memoryPath());
+      const data = await requestMemories();
       const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
       const link = document.createElement('a');
       link.href = url;

@@ -81,6 +81,59 @@ for (const width of [1280, 360]) {
       await modal.getByText('Local memory', { exact: true }).click();
       await modal.getByText('Off. Future turns', { exact: false }).waitFor();
       assert.equal(await modal.getByRole('button', { name: 'Restore backup' }).isEnabled(), false);
+      const bankUrl = saveUrl + '/memories';
+      const bankStatus = modal.locator('#agent-profile-memory-status');
+      const refreshBank = modal.getByRole('button', {name: 'Refresh memories'});
+      await page.route(bankUrl, async route => {
+        const response = await route.fetch();
+        assert.equal(response.status(), 200);
+        await route.fulfill({response, json: {...await response.json(), profile_id: 'different-profile',
+          memories: [{id: 'foreign-fixture', category: 'fact', text: 'Different bank fixture text.', timestamp: 1}]}});
+      }, {times: 1});
+      await refreshBank.click();
+      await bankStatus.getByText('Could not confirm the selected profile’s memory bank. Refresh before trying again.',
+        {exact: true}).waitFor({timeout: 1500});
+      assert.equal(await modal.getByText('Different bank fixture text.', {exact: true}).count(), 0);
+      assert.equal(await modal.getByRole('button', {name: 'Download backup'}).isEnabled(), false);
+      await refreshBank.click();
+      await modal.getByText('Off. Future turns', {exact: false}).waitFor();
+      // A genuine settings write can succeed even when its response does not
+      // confirm the desired value. Do not update the draft's reviewed revision.
+      const consentUrl = saveUrl + '/memory-consent';
+      let consentWrites = 0;
+      let bankReadsAfterWrite = 0;
+      const countRequest = request => {
+        if (request.url() === consentUrl && request.method() === 'PUT') consentWrites++;
+        if (request.url() === bankUrl && request.method() === 'GET') bankReadsAfterWrite++;
+      };
+      page.on('request', countRequest);
+      await page.route(consentUrl, async route => {
+        const response = await route.fetch();
+        assert.equal(response.status(), 200);
+        const receipt = await response.json();
+        assert.equal(receipt.enabled, true);
+        await route.fulfill({response, json: {...receipt, enabled: false}});
+      }, {times: 1});
+      await draft.fill('Draft survives an unconfirmed consent change.');
+      await modal.getByRole('button', {name: 'Enable local memory'}).click();
+      await bankStatus.getByText('Memory settings were not confirmed. Copy your draft before reloading profiles.',
+        {exact: true}).waitFor({timeout: 1500});
+      assert.equal(await draft.inputValue(), 'Draft survives an unconfirmed consent change.');
+      assert.equal(await modal.getByLabel('Profile ID', {exact: true}).inputValue(), profileId);
+      assert.equal(await modal.getByRole('button', {name: 'Download backup'}).isEnabled(), false);
+      assert.equal(await refreshBank.isEnabled(), false);
+      assert.equal((await (await page.request.get(saveUrl)).json()).memory_enabled, true);
+      assert.equal(consentWrites, 1);
+      assert.equal(bankReadsAfterWrite, 0, 'an unconfirmed write does not silently reconcile');
+      page.off('request', countRequest);
+      page.once('dialog', dialog => dialog.accept());
+      await modal.getByRole('button', {name: 'Reload profiles'}).click();
+      await modal.getByText('Profile selection applies', {exact: false}).waitFor();
+      await edit.selectOption(profileId);
+      await modal.getByText('Local memory', {exact: true}).click();
+      await modal.getByText('On. Future turns', {exact: false}).waitFor();
+      await modal.getByRole('button', {name: 'Disable local memory'}).click();
+      await modal.getByText('Local memory disabled.').waitFor();
       await modal.getByLabel('Document text').fill('Draft survives a consent change.');
       await modal.getByRole('button', { name: 'Enable local memory' }).click();
       await modal.getByText('Local memory enabled.').waitFor();

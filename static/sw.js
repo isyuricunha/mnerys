@@ -7,7 +7,7 @@
 //   - Other static assets (images/fonts/libs): cache-first with bg refresh.
 //   - API / non-GET: never cached.
 // Bump CACHE_NAME whenever the precache list or SW logic changes.
-const CACHE_NAME = 'mnerys-v44-onboard-catalog';
+const CACHE_NAME = 'mnerys-v45-memory-bank';
 const OWNED_CACHE = /^mnerys-v[0-9]+-[a-z0-9-]+$/;
 
 // KaTeX resolves these from its own stylesheet, so caching the CSS without them
@@ -88,13 +88,13 @@ const PRECACHE = [
   '/static/js/chatRenderer.js?v=20261204prefnotice1',
   '/static/js/codeRunner.js?v=20260831richtexttools91',
   '/static/js/chatStream.js?v=20261204prefnotice1',
-  '/static/js/chat.js?v=20261204onboardcatalog1',
+  '/static/js/chat.js?v=20261204memorybank1',
   '/static/js/savedTurnLink.mjs',
   '/static/js/telegramLink.js?v=20261204telegramfocus1',
   '/static/js/onboarding.js?v=20261204onboardcatalog1',
   '/static/js/sessionCliHandoff.js?v=20261204clihandoffarchive1',
   '/static/js/webReminders.js?v=20261203reminderlife1',
-  '/static/js/agentProfiles.js?v=20261204profileconfirm1',
+  '/static/js/agentProfiles.js?v=20261204memorybank1',
   '/static/js/cookbook.js',
   '/static/js/search-chat.js',
   '/static/js/compare/index.js?v=20261204prefnotice1',
