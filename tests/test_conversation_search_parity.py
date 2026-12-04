@@ -91,3 +91,24 @@ def test_installed_cli_search_agrees_with_the_signed_in_web_search(live_env, tmp
             )
             assert result.returncode == 0, result.stdout + result.stderr
             assert [item["id"] for item in json.loads(cli("sessions", "archived", "--json"))["sessions"]] == [archived]
+
+        # Change scope in one client, then verify both clients see the same
+        # persisted hit in exactly one scope without recreating the message.
+        def search_in_both(archived_scope):
+            response = web.post("/api/search", json={"q": "50% lavender", "archived": archived_scope})
+            assert response.status_code == 200
+            flags = ("--archived",) if archived_scope else ()
+            installed = json.loads(cli("sessions", "search", "50% lavender", *flags, "--json"))
+            assert installed == response.json()
+            assert installed["partial"] is False
+            return installed["results"]
+
+        moved = json.loads(cli("sessions", "archive", sid, "--json"))
+        assert moved["id"] == sid and moved["archived"] is True
+        assert search_in_both(False) == []
+        assert search_in_both(True) == terminal["results"]
+
+        restored = web.post(f"/api/session/{sid}/unarchive")
+        assert restored.status_code == 200 and restored.json()["status"] == "unarchived"
+        assert search_in_both(True) == []
+        assert search_in_both(False) == terminal["results"]
