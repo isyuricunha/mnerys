@@ -80,12 +80,15 @@ def test_native_compose_renders_local_install_contract(profile, custom, _compose
     rendered = _compose_render(profile, variables=variables)
     services = rendered["services"]
     app = services["odysseus"]
-    assert app["image"] == variables.get("ODYSSEUS_IMAGE", DEFAULT_IMAGE)
-    assert app["environment"]["ODYSSEUS_TTS_CACHE_MAX_BYTES"] == ("0" if custom else "")
-    assert app["environment"]["AUTH_ENABLED"] == "true"
-    assert app["environment"]["LOCALHOST_BYPASS"] == "false"
-    assert app["environment"]["CHROMADB_PORT"] == "8000"
-    assert app["environment"]["SEARXNG_INSTANCE"] == "http://searxng:8080"
+    assert app["image"] == ("mnerys:test-local" if custom else DEFAULT_IMAGE)
+    expected_environment = {
+        "ODYSSEUS_TTS_CACHE_MAX_BYTES": "0" if custom else "",
+        "AUTH_ENABLED": "true",
+        "LOCALHOST_BYPASS": "false",
+        "CHROMADB_PORT": "8000",
+        "SEARXNG_INSTANCE": "http://searxng:8080",
+    }
+    assert expected_environment.items() <= app["environment"].items()
     assert app["depends_on"]["searxng"]["condition"] == "service_healthy"
     assert app["depends_on"]["chromadb"]["condition"] == "service_started"
     assert any(mount["target"] == "/app/data" and mount["type"] == "bind" for mount in app["volumes"])
