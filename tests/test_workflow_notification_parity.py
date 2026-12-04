@@ -4,13 +4,14 @@ import json
 import os
 import shutil
 import subprocess
+import time
 
 import httpx
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from core.database import NotificationLog
+from core.database import Document, NotificationLog
 from tests.helpers.accounts import new_fixture_password
 from tests.test_mcp_native_live import _native_app
 from tests.test_mnerys_cli_live_gateway import REPO, live_env
@@ -202,3 +203,147 @@ def test_native_web_and_installed_terminal_share_stable_history(live_env, tmp_pa
                 assert db.query(NotificationLog).count() == 3
         finally:
             engine.dispose()
+
+
+
+_ACTION_BROWSER_CASE = r"""
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+
+const { base, owner, other, name, body, taskId } = JSON.parse(process.env.MNERYS_ACTION_NOTICE_FIXTURE);
+const browser = await chromium.launch({
+  headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
+});
+const noticePoll = response => new URL(response.url()).pathname === '/api/tasks/notifications';
+async function openAs(account) {
+  const context = await browser.newContext({ viewport: { width: 1150, height: 760 } });
+  await context.route('**/*', route => new URL(route.request().url()).origin === base
+    ? route.continue() : route.abort());
+  const signed = await context.request.post(base + '/api/auth/login', {
+    headers: { Origin: base, 'Sec-Fetch-Site': 'same-origin' }, data: account,
+  });
+  assert.equal(signed.status(), 200);
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  const repeatedLogs = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/tasks/notification-logs') {
+      const record = request.postDataJSON();
+      if (record?.body?.includes(body)) repeatedLogs.push(record.body);
+    }
+  });
+  const poll = page.waitForResponse(noticePoll);
+  await page.goto(base, { waitUntil: 'domcontentloaded' });
+  const response = await poll;
+  assert.equal(response.status(), 200);
+  return { context, page, repeatedLogs, notes: (await response.json()).notifications };
+}
+try {
+  const foreign = await openAs(other);
+  assert.deepEqual(foreign.notes, []);
+  assert.equal(await foreign.page.getByText(name + ': ' + body, {exact: true}).count(), 0);
+  const foreignLog = await foreign.context.request.get(base + '/api/tasks/notification-logs');
+  assert.equal(foreignLog.status(), 200);
+  assert.deepEqual((await foreignLog.json()).notifications, []);
+  await foreign.context.close();
+
+  const mine = await openAs(owner);
+  assert.notEqual(await mine.page.evaluate(() => Notification.permission), 'granted');
+  const [notice] = mine.notes;
+  assert.equal(mine.notes.length, 1);
+  assert.equal(notice.task_id, taskId);
+  assert.equal(notice.task_name, name);
+  assert.equal(notice.body, body);
+  const toast = mine.page.locator('#toast.show').filter({hasText: name + ': ' + body});
+  await toast.waitFor();
+  assert.equal(await toast.textContent(), name + ': ' + body);
+  const repoll = mine.page.waitForResponse(noticePoll);
+  await mine.page.reload({ waitUntil: 'domcontentloaded' });
+  const nextResponse = await repoll;
+  assert.equal(nextResponse.status(), 200);
+  assert.deepEqual((await nextResponse.json()).notifications, []);
+  assert.equal(await toast.count(), 0);
+  assert.deepEqual(mine.repeatedLogs, [], 'rendering the saved receipt must not log another copy');
+
+  const history = await mine.context.request.get(base + '/api/tasks/notification-logs');
+  assert.equal(history.status(), 200);
+  assert.deepEqual((await history.json()).notifications.map(row => [row.task_id, row.body]), [[taskId, body]]);
+  await mine.context.close();
+} finally {
+  await browser.close();
+}
+"""
+
+
+def test_configured_action_displays_once_without_duplicating_the_saved_receipt(live_env, tmp_path):
+    node = shutil.which("node")
+    if node is None or not (REPO / "node_modules/playwright").is_dir():
+        pytest.skip("Chromium harness is not installed")
+    owner = {"username": "action-notice-owner", "password": new_fixture_password()}
+    other = {"username": "action-notice-reader", "password": new_fixture_password()}
+    name = "Discard empty fixture document"
+    body = "Removed 1 of 1: Orchard empty fixture (empty) · 0 kept"
+    with _native_app(live_env["entry"], tmp_path) as (web, cli, endpoint):
+        assert web.post("/api/auth/setup", json=owner).status_code == 200
+        assert web.post("/api/auth/login", json=owner).status_code == 200
+        assert web.post("/api/auth/users", json=other).status_code == 200
+        grant = web.post("/api/tokens", data={"name": "Action receipt fixture", "profile": "chat"})
+        assert grant.status_code == 200
+        cli("connect", "--endpoint", endpoint, "--token-stdin", "--verify", secret=grant.json()["token"])
+
+        # The built-in tidy action operates only on one deliberately empty,
+        # aged synthetic document in this test's private SQLite database.
+        engine = create_engine(f"sqlite:///{tmp_path / 'native' / 'app.db'}")
+        try:
+            with sessionmaker(bind=engine).begin() as db:
+                db.add(Document(id="empty-notice-fixture", title="Orchard empty fixture",
+                                owner=owner["username"], current_content="",
+                                created_at=datetime(2000, 1, 1)))
+        finally:
+            engine.dispose()
+        response = web.post("/api/tasks", json={
+            "name": name, "task_type": "action", "action": "tidy_documents",
+            "schedule": "daily", "output_target": "notification", "notifications_enabled": True,
+        })
+        assert response.status_code == 200
+        task_id = response.json()["id"]
+        assert web.post(f"/api/tasks/{task_id}/run").status_code == 200
+
+        # Foreground HTTP requests can suspend a scheduler run. Observe the
+        # SQLite receipt directly until the manually triggered action settles.
+        engine = create_engine(f"sqlite:///{tmp_path / 'native' / 'app.db'}")
+        try:
+            factory = sessionmaker(bind=engine)
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                with factory() as db:
+                    if db.query(NotificationLog).filter_by(task_id=task_id).count():
+                        break
+                time.sleep(0.05)
+            else:
+                pytest.fail("The local action did not persist a notification receipt")
+        finally:
+            engine.dispose()
+        rows = web.get("/api/tasks/notification-logs").json()["notifications"]
+        receipt, = rows
+        assert (receipt["task_id"], receipt["status"], receipt["body"]) == (task_id, "success", body)
+        rows = web.get(f"/api/tasks/{task_id}/runs").json()["runs"]
+        assert len(rows) == 1 and rows[0]["status"] == "success"
+
+        data = {"base": endpoint, "owner": owner, "other": other, "name": name, "body": body,
+                "taskId": task_id}
+        result = subprocess.run(
+            [node, "--input-type=module", "--eval", _ACTION_BROWSER_CASE], cwd=REPO,
+            capture_output=True, text=True, timeout=45,
+            env={**os.environ, "MNERYS_ACTION_NOTICE_FIXTURE": json.dumps(data)},
+        )
+        assert not any(account["password"] in result.stdout + result.stderr for account in (owner, other))
+        assert result.returncode == 0, result.stdout + result.stderr
+
+        expected = {"id": receipt["id"], "workflow_id": task_id, "name": name,
+                    "status": "success", "timestamp": receipt["timestamp"]}
+        for _ in range(2):
+            summary = cli("workflows", "notifications", "--json")
+            assert body not in summary
+            assert json.loads(summary) == {"notifications": [expected], "has_more": False}
+        assert web.get("/api/tasks/notification-logs").json()["notifications"] == [receipt]

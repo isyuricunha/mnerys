@@ -3445,7 +3445,10 @@ async function _pollTaskNotifications() {
             fired = true;
           }
         } catch (_) {}
-        if (!fired && uiModule) uiModule.showToast(title + ': ' + n.body.slice(0, 140), { duration: 7000 });
+        // The scheduler owns this receipt, even when the browser falls back to a toast.
+        if (!fired && uiModule) uiModule.showToast(title + ': ' + n.body.slice(0, 140), {
+          duration: 7000, persist: false,
+        });
         continue;
       }
       const msg = `Task ${ok ? 'finished' : 'failed'}: ${n.task_name}`;
