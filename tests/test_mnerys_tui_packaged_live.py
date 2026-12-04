@@ -20,8 +20,9 @@ import sys
 import httpx
 from textual.widgets import ListView, Select
 from mnerys_cli.async_client import AsyncGatewayClient
-from mnerys_cli.tui.app import MnerysTui
-from mnerys_cli.tui.chat import ChatInput, ChatScreen
+from mnerys_cli.tui.app import ConversationLinkScreen, MnerysTui
+from mnerys_cli.tui.chat import ChatInput, ChatScreen, SavedHistoryScreen
+from mnerys_cli.tui.widgets import UserMessage
 import mnerys_cli
 
 assert Path(mnerys_cli.__file__).is_relative_to(Path(sys.prefix))
@@ -59,6 +60,15 @@ async def main():
                 assert saved.status_code == 200 and saved.json()["effort"] == "low"
             await pilot.press("ctrl+r")
             await wait_until(lambda: selector.value == "low" and not selector.disabled, "reasoning changed in Web")
+            composer = original.query_one(ChatInput)
+            composer.load_text("unsent packaged draft")
+            await pilot.press("f8")
+            await wait_until(lambda: isinstance(app.screen, ConversationLinkScreen), "confirmed conversation link")
+            assert app.screen.url == os.environ["MNERYS_EXPECTED_LINK"]
+            assert str(app.screen.query_one("#conversation-web-url").render()) == app.screen.url
+            await pilot.press("escape")
+            await wait_until(lambda: app.screen is original and focused_chat(original), "composer after link")
+            assert composer.text == "unsent packaged draft"
             await pilot.press("f6")
             await wait_until(lambda: one_search_result(app.screen), "saved turn for the current conversation")
             await pilot.press("enter")
@@ -119,11 +129,27 @@ async def main():
                 isinstance(app.screen, ChatScreen) and app.screen.session_id == "session-1"
                 and any(widget.disabled for widget in app.screen.query(ChatInput))
             ), "read-only archived conversation")
-            assert app.screen.query_one(ChatInput).disabled
+            archived = app.screen
+            assert archived.query_one(ChatInput).disabled
             assert (await client.session_detail("session-1"))["session"]["archived"] is True
+            await pilot.press("f9")
+            await wait_until(
+                lambda: isinstance(app.screen, SavedHistoryScreen)
+                and str(app.screen.query_one("#history-status").render()) == "History records 1–1 of 1."
+                and any(
+                    str(widget.render()) == os.environ["MNERYS_EXPECTED_HISTORY"]
+                    for widget in app.screen.query_one("#history-page").query(UserMessage)
+                ),
+                "read-only history containing the same saved message as Web and CLI",
+            )
+            assert app.screen.session_id == "session-1"
+            await pilot.press("escape")
+            await wait_until(lambda: app.screen is archived, "archived preview after history")
+            assert archived.query_one(ChatInput).disabled
             await pilot.press("escape")
             await wait_until(lambda: app.screen is original and focused_chat(original), "returned composer focus")
             assert original.query_one(ChatInput).has_focus
+            assert composer.text == "unsent packaged draft"
 
 
 asyncio.run(main())
@@ -159,6 +185,13 @@ def test_installed_tui_extra_reopens_the_same_archived_cli_and_web_history(live_
         assert response.json() == terminal
         before = web.get("/api/v1/sessions/session-1").json()
     assert [item["message_id"] for item in terminal["results"]] == ["saved-message"]
+    terminal_history = json.loads(_cli(live_env, "sessions", "show", "session-1", "--json").stdout)
+    assert terminal_history["history"] == [
+        {"role": row["role"], "content": row["content"]} for row in before["history"]
+    ]
+    assert len(before["history"]) == 1
+    expected_link = json.loads(_cli(live_env, "sessions", "link", "image-session", "--json").stdout)["url"]
+    assert expected_link == live_env["endpoint"] + "/#conversation=image-session"
 
     # A signed-in Web client creates a turn in the same conversation the TUI
     # will open. Read the exact final from both API entry points before review.
@@ -177,6 +210,8 @@ def test_installed_tui_extra_reopens_the_same_archived_cli_and_web_history(live_
         **os.environ, **_profile_env(tmp_path), "MNERYS_ENDPOINT": live_env["endpoint"],
         "MNERYS_TOKEN": "test-token",
         "MNERYS_EXPECTED_REPLY": saved_turn["text"], "MNERYS_EXPECTED_TURN": turn_id,
+        "MNERYS_EXPECTED_LINK": expected_link,
+        "MNERYS_EXPECTED_HISTORY": before["history"][0]["content"],
     }
     env.pop("PYTHONPATH", None)
     result = subprocess.run([str(python), "-I", "-c", _PACKAGED_PILOT],
