@@ -21,6 +21,12 @@ _BUILD_VERSION = re.compile(
 )
 _BUILD_COMMIT = re.compile(r"[0-9A-Fa-f]{7,64}")
 _MAX_BUILD_BYTES = 4096
+_SAVED_TURN_STATES = frozenset({
+    "running", "completed", "failed", "cancelled", "interrupted", "awaiting_approval",
+    "approval_decided",
+})
+# Gateways can fall back to an exact, still in-process typed run with legacy states.
+_TURN_SNAPSHOT_STATES = _SAVED_TURN_STATES | {"done", "error", "stopped"}
 
 _ACCOUNT_REASONING_LEVELS = frozenset({"auto", "off", "low", "medium", "high", "max"})
 _ACCOUNT_REASONING_ALIASES = {"": "auto", "default": "auto", "none": "off", "xhigh": "max", "ultra": "max"}
@@ -195,8 +201,6 @@ class GatewayClient:
             rows = data.get("turns")
             if not isinstance(rows, list) or len(rows) > limit:
                 raise ValueError
-            states = {"running", "completed", "failed", "cancelled", "interrupted",
-                      "awaiting_approval", "approval_decided"}
             seen = set()
             items = []
             for row in rows:
@@ -205,7 +209,7 @@ class GatewayClient:
                 identifier, status, created_at = row.get("turn_id"), row.get("status"), row.get("created_at")
                 if (
                     not isinstance(identifier, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", identifier)
-                    or identifier in seen or not isinstance(status, str) or status not in states
+                    or identifier in seen or not isinstance(status, str) or status not in _SAVED_TURN_STATES
                     or (created_at is not None and (not isinstance(created_at, str) or len(created_at) > 40))
                 ):
                     raise ValueError
@@ -228,12 +232,10 @@ class GatewayClient:
     ) -> dict:
         try:
             view = response.json()
-            states = {"running", "completed", "failed", "cancelled", "interrupted",
-                      "awaiting_approval", "approval_decided"}
             if (
                 response.status_code != 200 or not isinstance(view, dict)
                 or view.get("turn_id") != turn_id or type(view.get("status")) is not str
-                or view["status"] not in states or "text" not in view
+                or view["status"] not in _SAVED_TURN_STATES or "text" not in view
                 or (view["text"] is not None and (view["status"] != "completed" or not isinstance(view["text"], str)))
             ):
                 raise ValueError
@@ -259,9 +261,21 @@ class GatewayClient:
             snapshot = response.json()
             if response.status_code != 200 or not isinstance(snapshot, dict):
                 raise ValueError
+            session_id, status = snapshot.get("session_id"), snapshot.get("status")
+            if (
+                snapshot.get("turn_id") != turn_id or not isinstance(session_id, str)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session_id)
+                or not isinstance(status, str) or status not in _TURN_SNAPSHOT_STATES
+            ):
+                raise ValueError
+            terminal = snapshot.get("terminal")
+            if terminal is not None:
+                if not isinstance(terminal, str) or len(terminal) > 40 or "T" not in terminal:
+                    raise ValueError
+                datetime.fromisoformat(terminal)
         except (ValueError, RecursionError):
             raise MnerysCliError("Gateway did not confirm the turn status") from None
-        return snapshot
+        return {key: snapshot[key] for key in ("turn_id", "session_id", "status", "terminal") if key in snapshot}
 
     def turn_events(self, turn_id: str, after_seq: int = 0) -> list[dict]:
         """Fetch and parse the sanitized SSE event stream."""

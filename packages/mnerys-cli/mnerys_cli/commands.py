@@ -463,10 +463,7 @@ def cmd_turns(args: argparse.Namespace) -> int:
                         raise MnerysCliError("Gateway did not confirm cancellation")
                     result = {"turn_id": args.turn_id, "status": "cancelled", "effects": "unknown"}
                 else:
-                    reply = client.turn_snapshot(args.turn_id)
-                    if not isinstance(reply, dict) or reply.get("turn_id") != args.turn_id or not isinstance(reply.get("status"), str):
-                        raise MnerysCliError("Gateway did not confirm the turn status")
-                    result = {key: reply[key] for key in ("turn_id", "session_id", "status", "terminal") if key in reply}
+                    result = client.turn_snapshot(args.turn_id)
     if args.json:
         print(json.dumps(result, ensure_ascii=True, indent=2))
     elif args.action == "link":

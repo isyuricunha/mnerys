@@ -731,7 +731,12 @@ def test_cli_turn_status_reports_invalid_gateway_response_without_a_traceback(
     replies = [
         httpx.Response(200, text="<html>fixture reverse proxy response</html>"),
         _ok_json({**expected, "turn_id": "different-turn"}),
-        _ok_json(expected),
+        _ok_json({**expected, "session_id": None}),
+        _ok_json({**expected, "session_id": {"message": "fixture unrelated data"}}),
+        _ok_json({**expected, "status": "unexpected"}),
+        _ok_json({**expected, "terminal": {"message": "fixture unrelated data"}}),
+        _ok_json({**expected, "terminal": "not-a-timestamp"}),
+        _ok_json({**expected, "irrelevant": "fixture unrelated data"}),
     ]
 
     def respond(request):
@@ -742,14 +747,29 @@ def test_cli_turn_status_reports_invalid_gateway_response_without_a_traceback(
         endpoint, token, transport=_transport(respond), **kw,
     ))
     args = ["turns", "status", "exact-turn", "--json"]
-    for _ in range(2):
+    count = len(replies)
+    for _ in range(count - 1):
         assert main(args) == 1
         out = capsys.readouterr()
         assert not out.out and "Gateway did not confirm the turn status" in out.err
         assert "Traceback" not in out.err and "fixture reverse proxy response" not in out.err
+        assert "fixture unrelated data" not in out.err
     assert main(args) == 0
     assert json.loads(capsys.readouterr().out) == expected
-    assert calls == [("GET", "/api/v1/turns/exact-turn")] * 3
+    assert calls == [("GET", "/api/v1/turns/exact-turn")] * count
+
+
+@pytest.mark.parametrize("state, terminal", [
+    ("done", None), ("error", None), ("stopped", None),
+    ("running", None), ("completed", "2026-12-04T12:00:00.123456"),
+    ("approval_decided", "2026-12-04T15:00:00Z"),
+])
+def test_turn_status_keeps_native_durable_and_legacy_volatile_states(state, terminal):
+    snapshot = {"turn_id": "turn-1", "session_id": "session-1", "status": state, "terminal": terminal}
+    with GatewayClient("https://gateway.test", "fixture", transport=_transport(
+        lambda _request: _ok_json(snapshot),
+    )) as client:
+        assert client.turn_snapshot("turn-1") == snapshot
 
 
 @pytest.mark.parametrize("events,expected,error", [
