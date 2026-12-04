@@ -39,7 +39,7 @@ The repo contains `scripts/migrate_sqlite_to_postgres.py`, which works on a **co
 
 - The tool imports the canonical mappings without initializing the configured application engine. It reads a copy produced by the [SQLite Online Backup API](https://www.sqlite.org/backup.html) and checks the source schema without running application startup migrations.
 - The migration copies encrypted ORM fields as stored, without decrypting or re-encrypting them. It rejects legacy plaintext in those fields. Keep the existing key material and verify the migrated application can still open its credentials; the migration does not validate decryption.
-- Data and DDL are inserted in a single PostgreSQL transaction. After every table is copied, logical row counts and contents are compared; a failed copy rolls the destination transaction back.
+- Data and DDL are inserted in a single PostgreSQL transaction. After every table is copied, logical row counts and contents are compared; a failed copy rolls the destination transaction back. The tool restarts owned auto-increment sequences beyond the copied IDs in the same transaction so the first new write cannot reuse an imported ID. If the copied IDs exhaust a sequence, the migration refuses to commit.
 - It rejects missing/extra source columns, nonempty targets, other PostgreSQL major versions, and `--apply` without an explicit **sole writer stopped** acknowledgment.
 - It does not configure the application, change the live database, restart `systemd`, delete SQLite, change auth files or migrate auxiliary SQLite/Chroma stores.
 - Ensure the original private `DATA_DIR`, including encryption key material, remains in place. Never check in or publish that key.
@@ -70,7 +70,8 @@ databases. The first verifies fresh schema creation, repeat initialization,
 constraints, and session/message CRUD using `MNERYS_TEST_POSTGRES_URL`.
 The second uses `MNERYS_TEST_PG_MIGRATION_URL`, a dedicated empty loopback
 database and owner named `mnerys_test_migration`, to verify the migration
-preflight and transactional copy. Neither test initializes the other's
+preflight, transactional copy, the first automatically numbered insert,
+and rollback when that generator cannot advance. Neither test initializes the other's
 target or relaxes the empty-target rule. CI provisions both databases with
 temporary credentials in a local PostgreSQL service, then destroys it.
 

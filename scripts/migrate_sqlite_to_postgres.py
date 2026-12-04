@@ -21,7 +21,7 @@ import sqlite3
 import sys
 import tempfile
 
-from sqlalchemy import MetaData, Text, create_engine, func, inspect, select
+from sqlalchemy import MetaData, Text, create_engine, func, inspect, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -137,6 +137,38 @@ def row_digest(conn, table):
     return count, digest.hexdigest()
 
 
+
+def restart_owned_sequences(destination):
+    """Advance generators past copied explicit IDs inside the DDL transaction."""
+    identifiers = destination.dialect.identifier_preparer
+    for table in Base.metadata.sorted_tables:
+        column = table.autoincrement_column
+        if column is None:
+            continue
+        highest = destination.scalar(select(func.max(column)))
+        if highest is None:
+            continue  # An empty table retains its normal sequence start.
+        owned = destination.execute(text("""
+            SELECT namespace.nspname, relation.relname,
+                   sequence.seqstart, sequence.seqincrement, sequence.seqmax
+            FROM pg_catalog.pg_sequence AS sequence
+            JOIN pg_catalog.pg_class AS relation ON relation.oid = sequence.seqrelid
+            JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = relation.relnamespace
+            WHERE sequence.seqrelid = CAST(
+                pg_catalog.pg_get_serial_sequence(:table_name, :column_name) AS regclass
+            )
+        """), {"table_name": identifiers.format_table(table), "column_name": column.name}).one_or_none()
+        if owned is None or owned.seqincrement != 1:
+            raise MigrationError(f"Cannot verify the owned ID generator for {table.name}")
+        restart = max(int(owned.seqstart), int(highest) + 1)
+        if restart > owned.seqmax:
+            raise MigrationError(f"Copied IDs exhaust the PostgreSQL ID generator for {table.name}")
+        # Quote the catalog-owned name, not user-supplied DDL. RESTART WITH
+        # participates in rollback, unlike PostgreSQL setval().
+        qualified = ".".join(map(identifiers.quote_identifier, (owned.nspname, owned.relname)))
+        destination.exec_driver_sql(f"ALTER SEQUENCE {qualified} RESTART WITH {restart}")
+
+
 def migrate(source: Path, target_url: str, *, apply: bool, writer_stopped: bool = False):
     verify_target_url(target_url)
     if apply and not writer_stopped:
@@ -219,6 +251,7 @@ def migrate(source: Path, target_url: str, *, apply: bool, writer_stopped: bool 
                                 f"Row integrity check failed for table {table.name}; "
                                 "transaction rolled back"
                             )
+                    restart_owned_sequences(destination)
                 return {
                     "result": "migrated",
                     "backend": "PostgreSQL 17",

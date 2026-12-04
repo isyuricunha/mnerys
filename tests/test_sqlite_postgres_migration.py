@@ -95,7 +95,7 @@ def test_migrate_synthetic_sqlite_to_pg17(tmp_path, monkeypatch):
     ):
         pytest.fail("Refusing non-isolated PostgreSQL migration target")
 
-    from core.database import Base, ChatMessage, Session
+    from src.database_schema import Base, ChatMessage, Session, UserTool, UserToolData
     private_dir = tmp_path / "data"
     private_dir.mkdir()
     sqlite_file = private_dir / "app.db"
@@ -122,7 +122,35 @@ def test_migrate_synthetic_sqlite_to_pg17(tmp_path, monkeypatch):
                 "content": "Only a synthetic test record",
             },
         )
+        conn.execute(UserTool.__table__.insert(), {
+            "id": "synthetic-tool", "name": "Inert fixture", "html_content": "",
+        })
+        conn.execute(UserToolData.__table__.insert(), [
+            {"id": 1, "tool_id": "synthetic-tool", "key": "first", "value": "preserve"},
+            {"id": 7, "tool_id": "synthetic-tool", "key": "later", "value": "preserve"},
+        ])
+    # Even a valid copied row can leave no free generated ID. Its refusal
+    # must roll back the newly created database objects, not just the rows.
+    with source_engine.begin() as conn:
+        conn.execute(UserToolData.__table__.insert(), {
+            "id": 2**31 - 1, "tool_id": "synthetic-tool", "key": "exhausted",
+        })
+    blocked_source = sqlite_file.read_bytes()
+    with pytest.raises(MigrationError, match="exhaust the PostgreSQL ID generator"):
+        migrate(sqlite_file, url, apply=True, writer_stopped=True)
+    assert sqlite_file.read_bytes() == blocked_source
+    postgres = create_engine(url)
+    try:
+        with postgres.connect() as conn:
+            assert inspect(conn).get_table_names() == []
+            assert inspect(conn).get_sequence_names() == []
+    finally:
+        postgres.dispose()
+
+    with source_engine.begin() as conn:
+        conn.execute(UserToolData.__table__.delete().where(UserToolData.__table__.c.id == 2**31 - 1))
     source_engine.dispose()
+    original = sqlite_file.read_bytes()
 
     check = migrate(sqlite_file, url, apply=False)
     assert check["result"] == "validated"
@@ -140,7 +168,7 @@ def test_migrate_synthetic_sqlite_to_pg17(tmp_path, monkeypatch):
         migrate(sqlite_file, url, apply=True, writer_stopped=True)
 
     postgres = create_engine(url)
-    with postgres.connect() as conn:
+    with postgres.begin() as conn:
         assert inspect(conn).has_table("sessions")
         saved = conn.execute(select(Session.__table__).where(
             Session.__table__.c.id == "synthetic-session"
@@ -150,4 +178,12 @@ def test_migrate_synthetic_sqlite_to_pg17(tmp_path, monkeypatch):
             ChatMessage.__table__.c.id == "synthetic-message"
         )).mappings().one()
         assert message["content"] == "Only a synthetic test record"
+        table = UserToolData.__table__
+        assert conn.execute(select(table.c.id, table.c.key).order_by(table.c.id)).all() == [
+            (1, "first"), (7, "later"),
+        ]
+        assert conn.scalar(table.insert().values(
+            tool_id="synthetic-tool", key="new", value="post-migration write",
+        ).returning(table.c.id)) == 8
     postgres.dispose()
+    assert sqlite_file.read_bytes() == original
