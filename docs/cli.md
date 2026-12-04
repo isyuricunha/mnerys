@@ -250,6 +250,10 @@ Use a CLI profile signed in to the same server and account. Copying the
 history command is read-only; add your own quoted message to send a turn.
 If a saved history offset is now at or beyond the end, the human-readable
 output suggests the latest available offset for the current page size.
+The CLI refuses inconsistent page bounds or malformed messages instead
+of printing a partial transcript.
+A valid page can still have fewer visible messages than its limit because
+the Gateway omits hidden history while preserving saved-row offsets.
 It does not fetch a different page automatically. JSON still reports the
 confirmed page and pagination fields even when the page is empty.
 

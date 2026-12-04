@@ -429,16 +429,29 @@ class GatewayClient:
                 raise ValueError
             if not all(type(payload.get(key)) is bool for key in ("has_more_before", "has_more_after")):
                 raise ValueError
-        except ValueError:
+            page_limit = max(1, min(limit, 500))
+            page_offset = max(0, min(offset, payload["total"]))
+            page_slots = min(page_limit, payload["total"] - page_offset)
+            # The Gateway can omit hidden history rows without changing the
+            # stored-row offsets. A visible page may therefore be shorter,
+            # but it cannot contradict the requested page or stored bounds.
+            if (
+                payload["limit"] != page_limit or payload["offset"] != page_offset
+                or payload["has_more_before"] != (page_offset > 0)
+                or payload["has_more_after"] != (page_offset + page_limit < payload["total"])
+                or len(history) > page_slots
+                or any(not isinstance(row, dict) or not isinstance(row.get("role"), str)
+                       or not isinstance(row.get("content"), str) for row in history)
+            ):
+                raise ValueError
+        except (ValueError, RecursionError):
             raise MnerysCliError("Gateway returned an invalid conversation history") from None
         summary = {key: session.get(key) for key in ("id", "name", "model", "mode")}
         if "archived" in session:
             summary["archived"] = session["archived"]
         return {
             "session": summary,
-            "history": [{"role": row["role"], "content": row["content"]} for row in history
-                        if isinstance(row, dict) and isinstance(row.get("role"), str)
-                        and isinstance(row.get("content"), str)],
+            "history": [{"role": row["role"], "content": row["content"]} for row in history],
             **{key: payload[key] for key in ("offset", "limit", "total", "has_more_before", "has_more_after")},
         }
 

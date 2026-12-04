@@ -337,6 +337,43 @@ def test_cli_session_history_pages_and_keeps_internal_metadata_out(monkeypatch, 
     assert requests[-1].method == "GET" and dict(requests[-1].url.params) == {"limit": "10", "offset": "4"}
 
 
+@pytest.mark.parametrize("bad_page", [
+    {"offset": 0, "has_more_before": False},
+    {"limit": 2},
+    {"total": 0, "offset": 1, "has_more_before": True, "has_more_after": False},
+    {"has_more_before": False},
+    {"has_more_after": False},
+    {"history": [{"role": "user", "content": "Fixture text"}] * 2},
+    {"history": [{"role": "user", "content": "Fixture text"}, None]},
+    {"history": [{"role": "user", "content": 42}]},
+])
+def test_cli_refuses_unconfirmed_history_page_without_output(bad_page, monkeypatch, capsys, tmp_path):
+    from mnerys_cli.cli import main
+
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    requests = []
+    page = {
+        "session": {"id": "session-1", "name": "Saved chat"},
+        "history": [],
+        "limit": 1, "offset": 1, "total": 4, "has_more_before": True, "has_more_after": True,
+    }
+
+    def respond(request):
+        requests.append(request)
+        return _ok_json(page | bad_page)
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token, **kwargs: GatewayClient(
+        endpoint, token, transport=_transport(respond), **kwargs,
+    ))
+
+    cli_args = ["sessions", "show", "session-1", "--limit", "1", "--offset", "1", "--json"]
+    assert main(cli_args) == 1
+    output = capsys.readouterr()
+    assert output.out == "" and "invalid conversation history" in output.err
+    assert len(requests) == 1 and requests[0].method == "GET"
+
+
 def test_cli_session_history_requires_boolean_archive_status_when_present():
     def respond(request):
         return _ok_json({
