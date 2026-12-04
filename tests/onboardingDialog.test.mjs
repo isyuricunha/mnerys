@@ -155,6 +155,36 @@ test('keyboard, mobile layout, and progress shared with the CLI', async () => {
     assert.equal(reads.length, 4, 'failed load stays idle until the user retries');
     assert.deepEqual(errors, []);
 
+    // An accepted write may still be waiting for a response while the user
+    // navigates the dialog. Do not move focus away from a different control.
+    await page.unroute(base + endpoint);
+    let acknowledge, reached;
+    const release = new Promise(resolve => { acknowledge = resolve; });
+    const awaitingResponse = new Promise(resolve => { reached = resolve; });
+    await page.route(base + endpoint, async route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      const result = await route.fetch();
+      reached(result.status());
+      await release;
+      await route.fulfill({response: result});
+    });
+    try {
+      const review = dialog.getByRole('button', {name: 'Mark step reviewed'});
+      await review.focus();
+      await page.keyboard.press('Enter');
+      assert.equal(await awaitingResponse, 200);
+      assert.deepEqual(cli().reviewed, ['identity', 'language']);
+      await dialog.getByRole('button', {name: 'Close', exact: true}).focus();
+    } finally {
+      acknowledge();
+    }
+    await status.getByText(/In progress.*2 of 6 reviewed/).waitFor();
+    assert.equal(await dialog.getByRole('button', {name: 'Mark step reviewed'}).isEnabled(), true);
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'onboarding-close');
+    assert.equal(posted.length, writesBeforeFailure + 2, 'only the explicit review writes again');
+    await page.keyboard.press('Enter');
+    await dialog.waitFor({state: 'hidden'});
+
     const guest = await browser.newPage({viewport: {width: 360, height: 700}});
     await guest.goto(base);
     await guest.getByRole('button', {name: 'Setup checklist'}).click();

@@ -329,12 +329,16 @@ export function initOnboarding(apiBase) {
     [review, resume, finish, restart, reload, close]
       .find(button => !button.hidden && !button.matches(':disabled'))?.focus();
   }
+  async function withActionFocus(trigger, perform) {
+    const id = generation;
+    const restore = document.activeElement === trigger;
+    await perform();
+    // Loading can disable or hide the focused control. Restore its focus
+    // only if the user hasn't moved to a different control while waiting.
+    if (restore && [trigger, dialog, document.body].includes(document.activeElement)) focusAction(id);
+  }
   for (const [button, action] of [[resume, 'resume'], [review, 'review'], [skip, 'skip'], [finish, 'finish']]) {
-    button.addEventListener('click', async () => {
-      const id = generation;
-      await change(action);
-      focusAction(id);
-    });
+    button.addEventListener('click', () => { void withActionFocus(button, () => change(action)); });
   }
   choice.addEventListener('change', describeStep);
   restart.addEventListener('click', () => {
@@ -352,10 +356,9 @@ export function initOnboarding(apiBase) {
   keep.addEventListener('click', keepProgress);
   confirm.addEventListener('click', async () => {
     if (restartRevision === null) return;
-    const id = generation, revision = restartRevision;
+    const revision = restartRevision;
     restartRevision = null;
-    await change('restart', revision);
-    focusAction(id);
+    await withActionFocus(confirm, () => change('restart', revision));
   });
   dialog.addEventListener('cancel', event => {
     if (restartRevision === null) return;
@@ -364,12 +367,7 @@ export function initOnboarding(apiBase) {
   });
   reload.addEventListener('click', async () => {
     if (loading || !dialog.open) return;
-    const id = generation;
-    const returnFocus = document.activeElement === reload;
-    await load();
-    // Reload disappears while reading and may stay hidden after recovery.
-    // If the user moved to another visible control, leave their focus alone.
-    if (returnFocus && [reload, dialog, document.body].includes(document.activeElement)) focusAction(id);
+    await withActionFocus(reload, load);
   });
   close.addEventListener('click', () => dialog.close());
   dialog.addEventListener('close', () => {
