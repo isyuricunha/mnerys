@@ -39,6 +39,7 @@ from routes import gateway_api
 from routes.chat_helpers import LegacyChatContextPorts
 from routes.gateway_api import router as gateway_router
 from src import gateway_image_input, llm_core
+from src.database_schema import TaskRunUnconfirmedOutcome
 from src.upload_handler import UploadHandler
 from src.gateway_admission import Principal
 from src.gateway_reminders import GatewayReminders
@@ -199,7 +200,7 @@ Base.metadata.create_all(bind=engine, tables=[
     DbSession.__table__, DbChatMessage.__table__, ModelEndpoint.__table__,
     GatewayTurn.__table__, GatewayTurnEvent.__table__, GatewayApproval.__table__,
     ScheduledTask.__table__, TaskRun.__table__, TaskRunLease.__table__,
-    TaskRunControl.__table__, NotificationLog.__table__,
+    TaskRunControl.__table__, TaskRunUnconfirmedOutcome.__table__, NotificationLog.__table__,
 ])
 factory = sessionmaker(bind=engine, expire_on_commit=False)
 # The v1 routes open their own sessions through core.database.SessionLocal;
