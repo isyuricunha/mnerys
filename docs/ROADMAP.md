@@ -1009,7 +1009,12 @@ checks finish, keeping readiness unavailable until verified. A stopped
 instance can restart; this is not multi-process coordination. Transient
 read-only Bot API startup checks receive bounded retries with backoff.
 Definitive identity, authorization or webhook rejection leaves polling
-off. Readiness remains unset until both transport checks are confirmed. Owner
+off. Readiness remains unset until both transport checks are confirmed.
+Across native process restarts, disabled or multiple-worker configuration
+made no Bot API calls; a configured webhook was detected without being
+altered. A verified polling configuration then exposed the owner's
+empty link inventory. This used a synthetic Bot API and one native
+process per boot, not real worker coordination. Owner
 HTTP endpoints and the Web composer support same-origin enrollment
 and revocation, tested in the desktop and mobile browser. Active turns
 send Telegram's native typing indicator without exporting draft text
@@ -1155,7 +1160,11 @@ Cross-account skills are restored as reviewable drafts. Reopening local
 stores verifies owner isolation and deduplication. The Web backup
 chooser presents categories and their scope before sending any file
 data; cancel has no server effect. An uncertain import is not
-automatically retried. This is not an atomic multi-store restore.
+automatically retried. Desktop and mobile-emulated Chromium also imported
+the private subset of an authenticated export from a separate local
+installation. Private data stayed with the destination owner after
+restart; unrelated destination data was unchanged. This is not an
+atomic multi-store restore.
 A saved Default Chat endpoint is not silently replaced if it becomes
 unavailable. The Web settings preserve the saved model/endpoint pair
 and show that it is absent from the catalog; the Gateway does not send
@@ -1449,7 +1458,10 @@ unconfirmed result and does not fetch schemas or authorize execution.
 Both terminal clients reject duplicate or ambiguous advertised
 identities without showing partial results. Textual keyboard Help is
 scrollable in narrow terminals and does not change the current draft
-or request Gateway data.
+or request Gateway data. An installed terminal client opened two named
+owner profiles on the same local Gateway. Each opened its own existing
+conversation with an empty composer and no new turns; a draft typed
+under the first owner did not appear in later launches.
 The local Textual pilot preserved keyboard focus and draft on close;
 the built wheel includes the inventory module.
 The keyboard TUI can list the exact conversation's recent saved turns
@@ -1634,8 +1646,13 @@ source archive outside Git and compares it to an independently built
 checkout wheel, including package contents, dependency metadata, wheel
 tag and console entry point. Base and TUI-extra wheels installed locally
 on CPython 3.13.5 without server dependencies; this is not a full server
-or ARM runtime test. An isolated per-user CLI install also
-rehearsed upgrade, rollback and reinstall using the official published
+or ARM runtime test. On Linux AMD64, a clean CPython 3.14.10 base install
+queried the authenticated loopback Gateway without server or TUI
+packages, and an independent TUI-extra install read advertised tools
+from F10. A Git-free rebuild from the source distribution produced an
+identical wheel. That verifies candidate client compatibility and
+artifact reproduction, not a published release. An isolated per-user
+CLI install also rehearsed upgrade, rollback and reinstall using the official published
 v0.19.0 wheel and a source-built candidate with a native Gateway.
 The legacy connection worked throughout. A connection created by
 the newer client had to be reconnected after downgrading, without
@@ -1666,6 +1683,18 @@ Before publishing, verify any protection rule that references the
 retired conflict check; do not enable a broad exception to the
 [event policy](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target).
 Local lint and validator tests do not verify hosted event delivery.
+
+A native witness executed the shipped container entrypoint source and
+application command twice. Fresh startup and replacement preserved
+authenticated readiness, SQLite integrity and saved data across
+SIGTERM. Account, ownership and privilege-drop commands were safely
+simulated; neither Docker images, bind mounts, actual container
+privileges nor AMD64/ARM64 container runtime were exercised.
+
+The local archive verifier and staged restore reject an incomplete tar
+boundary even if the enclosing gzip stream is valid. A disposable
+snapshot regression preserved both the prior valid archive and the
+original data when the transferred copy was incomplete.
 
 **Done when:** a clean machine can install each documented profile, connect to the correct backend, recover from a failed update, and use published releases without any private maintainer configuration.
 
