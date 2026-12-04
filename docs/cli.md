@@ -395,9 +395,10 @@ Enter to read the exact saved status and completed reply, Tab to scroll,
 and Escape to return. Press **W** to watch the selected turn's saved
 status for up to two minutes. Press W again or close the panel to stop
 watching without cancelling the turn. Enter on another row stops the
-previous watch and reads that row once. **P** starts the same bounded
-watch with a separate live preview of text already released by the
-Gateway. It stops collecting preview text at 32,768 characters, keeps
+previous watch and reads that row once. **P** starts or switches the
+selected turn to a bounded watch with a separate live preview of text
+already released by the Gateway. Press **W** to stop it. It stops
+collecting preview text at 32,768 characters, keeps
 watching for the saved status, and clears the preview on completion or
 stop. Neither mode promotes partial output into the saved reply.
 
