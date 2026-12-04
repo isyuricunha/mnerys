@@ -453,3 +453,55 @@ async def test_manual_run_completion_respects_concurrent_schedule_change(store, 
             assert task.status == "active" and task.next_run == replacement_due
         else:
             assert task.status == "completed" and task.next_run is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["pause", "reschedule", "unchanged"])
+async def test_deferred_callback_cannot_replace_newer_schedule(store, monkeypatch, change):
+    from src.builtin_actions import TaskDeferred
+
+    now = datetime(2090, 12, 3, 12, 0)
+    due = now - timedelta(minutes=1)
+    replacement = now + timedelta(hours=2)
+    _schedule(store, due)
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def defer(_task, run_id):
+        calls.append(run_id)
+        entered.set()
+        await release.wait()
+        raise TaskDeferred("Inert fixture", delay_seconds=90)
+
+    worker = TaskScheduler(None)
+    monkeypatch.setattr("src.task_scheduler._utcnow", lambda: now)
+    monkeypatch.setattr(worker, "_execute_action", defer)
+    pending = asyncio.create_task(worker._execute_task("selected", bypass_model_slot=True, scheduled_for=due))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        with store.begin() as db:
+            task = db.get(database.ScheduledTask, "selected")
+            if change == "pause":
+                task.status = "paused"
+            elif change == "reschedule":
+                task.next_run = replacement
+    finally:
+        release.set()
+        await asyncio.wait_for(pending, timeout=5)
+
+    run_id, = calls
+    with store() as db:
+        task = db.get(database.ScheduledTask, "selected")
+        run = db.get(database.TaskRun, run_id)
+        assert task.last_run is None
+        assert db.query(database.NotificationLog).count() == 0
+        if change == "unchanged":
+            assert task.status == "active" and task.next_run == now + timedelta(seconds=90)
+            assert run is None
+            assert worker._task_defer_counts == {"selected": 1}
+        else:
+            assert task.status == ("paused" if change == "pause" else "active")
+            assert task.next_run == (due if change == "pause" else replacement)
+            assert run is not None and run.status == "aborted" and run.finished_at == now
+            assert "no retry" in run.result
+            assert worker._task_defer_counts == {}

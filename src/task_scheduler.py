@@ -1286,12 +1286,19 @@ class TaskScheduler:
                 )
             }
 
+            def owned_schedule():
+                return db.query(ScheduledTask).filter(
+                    ScheduledTask.id == task_id, ScheduledTask.owner == admitted_schedule["owner"],
+                )
+
+            def exact_schedule(owned):
+                return owned.filter(*(getattr(ScheduledTask, name) == value
+                                      for name, value in admitted_schedule.items() if name != "owner"))
+
             def finish_schedule(finished_at, *, skipped=False):
                 from sqlalchemy import func
 
-                owned = db.query(ScheduledTask).filter(
-                    ScheduledTask.id == task_id, ScheduledTask.owner == admitted_schedule["owner"],
-                )
+                owned = owned_schedule()
                 bookkeeping = {ScheduledTask.last_run: finished_at}
                 if not skipped:
                     bookkeeping[ScheduledTask.run_count] = func.coalesce(ScheduledTask.run_count, 0) + 1
@@ -1309,9 +1316,7 @@ class TaskScheduler:
                 changes[ScheduledTask.next_run] = next_run
                 # Guard against a pause or replacement deadline while the
                 # callback was in flight. Its receipt can still settle.
-                exact = owned.filter(*(getattr(ScheduledTask, name) == value
-                                       for name, value in admitted_schedule.items() if name != "owner"))
-                if not exact.update(changes, synchronize_session=False):
+                if not exact_schedule(owned).update(changes, synchronize_session=False):
                     owned.update(bookkeeping, synchronize_session=False)
 
             from src.builtin_actions import TaskDeferred, TaskNoop
@@ -1367,20 +1372,28 @@ class TaskScheduler:
                 if not own_final_update():
                     return
                 count = self._task_defer_counts.get(task_id, 0) + 1
-                self._task_defer_counts[task_id] = count
                 delay_seconds = int(getattr(defer, "delay_seconds", 20 * 60) or (20 * 60))
                 if count > 2:
                     delay_seconds = max(delay_seconds, 40 * 60)
-                when = _utcnow() + timedelta(seconds=delay_seconds)
+                now = _utcnow()
+                when = now + timedelta(seconds=delay_seconds)
+                if exact_schedule(owned_schedule()).update(
+                    {ScheduledTask.next_run: when}, synchronize_session=False,
+                ) != 1:
+                    # Do not move a replacement deadline, or make a paused
+                    # schedule eligible again. Keep this exact attempt visible.
+                    run.status = "aborted"
+                    run.result = "Schedule changed while deferring; no retry scheduled by this run."
+                    run.finished_at = now
+                    db.commit()
+                    return
+                db.delete(run)
+                db.commit()
+                self._task_defer_counts[task_id] = count
                 logger.info(
                     "Task '%s' deferred for %ss after %s quiet-window hit(s): %s",
                     task.name, delay_seconds, count, defer,
                 )
-                run_obj = db.query(TaskRun).filter(TaskRun.id == run_id).first()
-                if run_obj:
-                    db.delete(run_obj)
-                task.next_run = when
-                db.commit()
                 return
             except asyncio.CancelledError:
                 msg = (
