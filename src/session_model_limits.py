@@ -16,6 +16,7 @@ from typing import Any
 from src.model_metadata import resolve_model_metadata
 
 _TTL_SECONDS = 600
+_TRANSIENT_FAILURE_TTL_SECONDS = 30
 _MAX_PROVIDER_RESPONSE = 3 * 1024 * 1024
 _cache: dict[tuple[str, str, str, str, str], tuple[float, dict]] = {}
 _cache_lock = threading.Lock()
@@ -104,8 +105,8 @@ def _registered_endpoint(session, owner: str):
         return {"id": str(row.id), "base": base, "key": row.api_key or ""}
 
 
-def _fetch_provider_limits(base: str, api_key: str, model: str) -> dict:
-    """Strictly bounded metadata-only read, no inference, no redirects."""
+def _fetch_provider_limits(base: str, api_key: str, model: str) -> dict | None:
+    """Metadata only: None is a transient failure, {} is missing metadata."""
     from src.endpoint_resolver import build_headers, build_models_url
     from src.llm_core import _detect_provider
 
@@ -131,6 +132,8 @@ def _fetch_provider_limits(base: str, api_key: str, model: str) -> dict:
         with probe as client:
             with client.stream("GET", url, headers=headers) as response:
                 if response.status_code != 200:
+                    if response.status_code in (502, 503, 504) and "retry-after" not in response.headers:
+                        return None
                     return {}
                 length = response.headers.get("content-length")
                 if length and int(length) > _MAX_PROVIDER_RESPONSE:
@@ -141,6 +144,8 @@ def _fetch_provider_limits(base: str, api_key: str, model: str) -> dict:
                     if len(body) > _MAX_PROVIDER_RESPONSE:
                         return {}
         return _extract_model_limits(json.loads(body), model)
+    except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError):
+        return None
     except (httpx.HTTPError, ValueError, TypeError, OSError):
         return {}
 
@@ -155,15 +160,21 @@ def _provider_limits_for_session(session, owner: str) -> dict:
     now = time.monotonic()
     with _cache_lock:
         hit = _cache.get(cache_key)
-        if hit and now - hit[0] < _TTL_SECONDS:
+        if hit and now < hit[0]:
             return dict(hit[1])
     fields = _fetch_provider_limits(endpoint["base"], endpoint["key"], model)
+    ttl = _TRANSIENT_FAILURE_TTL_SECONDS if fields is None else _TTL_SECONDS
+    published = fields or {}
     with _cache_lock:
-        _cache[cache_key] = (time.monotonic(), dict(fields))
-        if len(_cache) > 1024:
+        now = time.monotonic()
+        current = _cache.get(cache_key)
+        # A slower failed read must not replace a concurrently verified result.
+        if fields is None and current and now < current[0] and current[1]:
+            return dict(current[1])
+        if len(_cache) >= 1024 and cache_key not in _cache:
             _cache.clear()
-            _cache[cache_key] = (time.monotonic(), dict(fields))
-    return fields
+        _cache[cache_key] = (now + ttl, dict(published))
+    return published
 
 
 def clamp_output_override(requested: int, provider_cap: int | None) -> int:

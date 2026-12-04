@@ -298,3 +298,120 @@ def test_web_context_refuses_mixed_route_during_metadata_probe(tmp_path, monkeyp
         assert "endpoint_url" not in exact
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize("outage", ["network", 502, 503, 504])
+@pytest.mark.parametrize("cached_catalog", [False, True])
+def test_metadata_recovers_after_transient_provider_outage(monkeypatch, outage, cached_catalog):
+    import httpx
+
+    from src import model_metadata
+
+    # Exercise the real per-field precedence using a deterministic offline
+    # catalog witness. No registered override may mask that provenance.
+    catalog = {"limit": {"context": 32768, "output": 2048}} if cached_catalog else None
+    monkeypatch.setattr(model_metadata, "_cache", SimpleNamespace(lookup=lambda *_: catalog))
+    monkeypatch.setattr(model_metadata, "model_overrides", lambda: SimpleNamespace(
+        overrides_for=lambda *_: {},
+    ))
+
+    clock = [1000.0]
+    monkeypatch.setattr(limits, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(limits, "_cache", {})
+    monkeypatch.setattr(limits, "_registered_endpoint", lambda *_: {
+        "id": "registered", "base": "https://fixture.invalid/v1", "key": "",
+    })
+    calls = []
+
+    def response(request):
+        assert request.method == "GET" and request.url.path == "/v1/models"
+        calls.append(request.url.path)
+        if len(calls) == 1:
+            if outage == "network":
+                raise httpx.ConnectTimeout("private test transport detail", request=request)
+            return httpx.Response(outage)
+        return httpx.Response(200, json={"data": [{
+            "id": "fixture-only", "context_length": 262144, "max_output_tokens": 4096,
+        }]})
+
+    original_client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: original_client(
+        **kwargs, transport=httpx.MockTransport(response),
+    ))
+    session = fake_session("fixture-only", "https://fixture.invalid/v1")
+    fallback = limits.limits_for_session(session, "alice")
+    expected_source = "models_dev" if cached_catalog else "unknown"
+    assert fallback["max_output_source"] == fallback["context_source"] == expected_source
+    assert (fallback["context_length"], fallback["max_output_tokens"]) == (
+        (32768, 2048) if cached_catalog else (None, None)
+    )
+    clock[0] += 29
+    assert limits.limits_for_session(session, "alice") == fallback
+    assert len(calls) == 1
+    clock[0] += 1
+    recovered = limits.limits_for_session(session, "alice")
+    assert recovered["max_output_source"] == recovered["context_source"] == "provider"
+    assert (recovered["context_length"], recovered["max_output_tokens"]) == (262144, 4096)
+    clock[0] += 30
+    assert limits.limits_for_session(session, "alice") == recovered
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(("status", "headers"), [
+    (401, {}), (403, {}), (429, {}), (503, {"Retry-After": "180"}), (200, {}),
+])
+def test_provider_denials_opted_backoff_and_no_metadata_do_not_retry_early(monkeypatch, status, headers):
+    import httpx
+
+    clock = [1000.0]
+    monkeypatch.setattr(limits, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(limits, "_cache", {})
+    monkeypatch.setattr(limits, "_registered_endpoint", lambda *_: {
+        "id": "registered", "base": "https://fixture.invalid/v1", "key": "",
+    })
+    calls = []
+
+    def response(request):
+        calls.append(request.method)
+        return httpx.Response(status, headers=headers, json={"data": [{"id": "fixture-only"}]})
+
+    original_client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: original_client(
+        **kwargs, transport=httpx.MockTransport(response),
+    ))
+    session = fake_session("fixture-only", "https://fixture.invalid/v1")
+    assert limits._provider_limits_for_session(session, "alice") == {}
+    clock[0] += 31
+    assert limits._provider_limits_for_session(session, "alice") == {}
+    assert calls == ["GET"]
+
+
+def test_late_transient_failure_never_replaces_a_fresh_provider_report(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    monkeypatch.setattr(limits, "_cache", {})
+    monkeypatch.setattr(limits, "_registered_endpoint", lambda *_: {
+        "id": "registered", "base": "https://fixture.invalid/v1", "key": "",
+    })
+    entered, release = Event(), Event()
+    expected = {"context_length": 262144, "max_output_tokens": 4096}
+
+    def reply(*_):
+        if entered.is_set():
+            return expected
+        entered.set()
+        assert release.wait(5)
+        return None
+
+    monkeypatch.setattr(limits, "_fetch_provider_limits", reply)
+    session = fake_session("fixture-only", "https://fixture.invalid/v1")
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        failed = executor.submit(limits._provider_limits_for_session, session, "alice")
+        try:
+            assert entered.wait(5)
+            assert limits._provider_limits_for_session(session, "alice") == expected
+        finally:
+            release.set()
+        assert failed.result(5) == expected
+    assert limits._provider_limits_for_session(session, "alice") == expected
