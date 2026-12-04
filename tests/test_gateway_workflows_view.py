@@ -1,5 +1,6 @@
 """Read-only scheduler views using the real Gateway and disposable SQLite."""
-from datetime import datetime
+from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -7,7 +8,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from core.database import Base, NotificationLog, ScheduledTask, TaskRun
-from routes import gateway_api
+from routes import gateway_api, workflow_view_routes
+from routes.auth_routes import SESSION_COOKIE
+from src import task_run_leases
 from src.gateway_admission import Principal
 from src.gateway_workflow_views import GatewayWorkflowViews
 
@@ -78,5 +81,67 @@ def test_workflow_status_history_and_receipts_are_owner_scoped(tmp_path, monkeyp
                 ))
         with factory() as db:
             assert db.query(ScheduledTask).count() == 4 and db.query(NotificationLog).count() == 3
+    finally:
+        engine.dispose()
+
+
+def test_workflow_history_distinguishes_queue_time_from_start(tmp_path, monkeypatch):
+    engine = create_engine(f"sqlite:///{tmp_path / 'queue-history.db'}")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(gateway_api, "principal_for_chat_request", lambda request: Principal(
+        request.headers.get("x-fixture-owner"), "bearer", frozenset({"chat"}),
+    ))
+    queue_time = datetime(2090, 12, 3, 21, 6)
+    start_time = queue_time + timedelta(seconds=15)
+    with factory.begin() as db:
+        db.add(ScheduledTask(id="orchard", owner="alice", name="Orchard", schedule="once"))
+        db.flush()
+        db.add(TaskRun(id="run-1", task_id="orchard", status="queued", started_at=queue_time))
+        db.flush()
+        task_run_leases.add_lease(db, "run-1", "fixture-worker", None)
+        task_run_leases.add_control(db, "run-1", "fixture-worker")
+    app = FastAPI()
+    app.include_router(gateway_api.router)
+    app.include_router(workflow_view_routes.router)
+    app.state.auth_manager = SimpleNamespace(
+        get_username_for_token={"session-a": "alice", "session-b": "bob"}.get,
+    )
+    app.state.gateway_workflow_views = GatewayWorkflowViews(factory)
+    api = "/api/v1/workflows/orchard/runs"
+    web = "/workflows/orchard/runs"
+    try:
+        with TestClient(app) as client:
+            client.cookies.set(SESSION_COOKIE, "session-b")
+            assert client.get(web).status_code == 404
+            assert client.get(api, headers={"x-fixture-owner": "bob"}).status_code == 404
+            client.cookies.set(SESSION_COOKIE, "session-a")
+            owner = {"x-fixture-owner": "alice"}
+            row, = client.get(api, headers=owner).json()["runs"]
+            assert row == {
+                "id": "run-1", "status": "queued", "queued_at": "2090-12-03T21:06:00Z",
+                "started_at": None, "finished_at": None,
+            }
+            browser = client.get(web)
+            assert browser.status_code == 200
+            assert 'Queued <time datetime="2090-12-03T21:06:00Z">' in browser.text
+            assert "Started not recorded" in browser.text
+
+            assert task_run_leases.request_stop(factory, "orchard", "run-1", owner="alice")
+            row, = client.get(api, headers=owner).json()["runs"]
+            assert row["status"] == "queued" and row["stop_requested"] is True
+            assert "Stop requested; waiting for the worker." in client.get(web).text
+
+            # A distinct run actually starts after queueing. Do not invent a
+            # historic queue time once the scheduler writes the start time.
+            with factory.begin() as db:
+                db.add(TaskRun(id="run-2", task_id="orchard", status="running", started_at=start_time))
+            current, queued = client.get(api, headers=owner).json()["runs"]
+            assert current == {
+                "id": "run-2", "status": "running", "started_at": "2090-12-03T21:06:15Z",
+                "finished_at": None,
+            }
+            assert queued["id"] == "run-1"
+            assert 'Started <time datetime="2090-12-03T21:06:15Z">' in client.get(web).text
     finally:
         engine.dispose()

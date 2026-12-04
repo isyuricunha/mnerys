@@ -62,7 +62,11 @@ class GatewayWorkflowViews:
         return {
             "schedule_state": {"status": status, "next_run": _timestamp(next_run) if status == "active" else None},
             "runs": [
-                {"id": identifier, "status": run_status, "started_at": _timestamp(started_at),
+                {"id": identifier, "status": run_status,
+                 # The scheduler reuses this column for queue admission until it
+                 # claims the receipt and replaces it with the actual start.
+                 "started_at": None if run_status == "queued" else _timestamp(started_at),
+                 **({"queued_at": _timestamp(started_at)} if run_status == "queued" else {}),
                  "finished_at": _timestamp(finished_at),
                  **({"stop_requested": True} if pending and run_status in ACTIVE_STATUSES else {})}
                 for _, _, identifier, started_at, finished_at, run_status, pending in rows[:limit]

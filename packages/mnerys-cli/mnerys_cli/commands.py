@@ -577,9 +577,15 @@ def cmd_workflows(args: argparse.Namespace) -> int:
             identifier = visible(row.get("id")) or "Unknown run"
             status = visible(row.get("status")) or "unavailable"
             started = visible(row.get("started_at")) or "not recorded"
+            queued_note = ""
+            if row.get("status") == "queued":
+                # Older Gateways returned queue admission as started_at.
+                queued = visible(row.get("queued_at", row.get("started_at"))) or "not recorded"
+                queued_note = f"Queued: {queued}  "
+                started = "not recorded"
             finished = visible(row.get("finished_at")) or "not recorded"
             pending = "  Stop requested; waiting for the worker." if row.get("stop_requested") is True else ""
-            print(f"{identifier}  {status}  Started: {started}  Finished: {finished}{pending}")
+            print(f"{identifier}  {status}  {queued_note}Started: {started}  Finished: {finished}{pending}")
             continue
         fields = ("id", "name", "status", "next_run" if key == "workflows" else "timestamp")
         print("  ".join(value for field in fields if (value := visible(row.get(field)))))

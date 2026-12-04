@@ -690,6 +690,16 @@ class GatewayClient:
                 ) for row in rows
             ):
                 raise ValueError
+            if key == "runs":
+                for row in rows:
+                    if "queued_at" not in row:
+                        continue  # Older Gateway summaries have no separate queue time.
+                    stamp = row["queued_at"]
+                    if (row.get("status") != "queued" or row.get("started_at") is not None
+                            or not isinstance(stamp, str)
+                            or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z", stamp)):
+                        raise ValueError
+                    datetime.fromisoformat(stamp)
             schedule = None
             if key == "runs" and "schedule_state" in payload:
                 # Older servers may omit this summary. A supplied status
@@ -717,6 +727,8 @@ class GatewayClient:
                   "has_more": payload["has_more"]}
         if key == "runs":
             for summary, row in zip(result[key], rows):
+                if "queued_at" in row:
+                    summary["queued_at"] = row["queued_at"]
                 if row.get("stop_requested") is True:
                     summary["stop_requested"] = True
         if key == "runs" and "workflow_id" in payload:

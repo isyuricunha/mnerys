@@ -115,3 +115,42 @@ def test_workflow_history_cli_requires_a_valid_pending_receipt(state, pending, v
         else:
             with pytest.raises(MnerysCliError, match="invalid workflow view"):
                 gateway.workflow_view("runs", workflow_id="garden", limit=1)
+
+
+@pytest.mark.parametrize("legacy", (True, False))
+def test_workflow_cli_does_not_report_queue_admission_as_start(monkeypatch, tmp_path, capsys, legacy):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("MNERYS_ENDPOINT", "https://fixture.invalid")
+    monkeypatch.setenv("MNERYS_TOKEN", "fixture-workflow-token")
+    queued = "2090-12-03T21:06:00Z"
+    row = {"id": "run-1", "status": "queued", "started_at": queued if legacy else None, "finished_at": None}
+    if not legacy:
+        row["queued_at"] = queued
+
+    def respond(request):
+        assert request.method == "GET"
+        return httpx.Response(200, json={"runs": [row], "has_more": False, "workflow_id": "garden"})
+
+    monkeypatch.setattr(commands, "GatewayClient", lambda endpoint, token, **kwargs: GatewayClient(
+        endpoint, token, transport=httpx.MockTransport(respond), **kwargs,
+    ))
+    assert main(["workflows", "runs", "garden"]) == 0
+    assert f"Queued: {queued}  Started: not recorded" in capsys.readouterr().out
+    assert main(["workflows", "runs", "garden", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["runs"] == [row]
+
+
+@pytest.mark.parametrize("row", (
+    {"status": "running", "queued_at": "2090-12-03T21:06:00Z"},
+    {"status": "queued", "queued_at": "2090-12-03T21:06:00Z", "started_at": "2090-12-03T21:06:00Z"},
+    {"status": "queued", "queued_at": "2090-02-31T21:06:00Z"},
+))
+def test_workflow_cli_rejects_invalid_queue_timestamps(row):
+    from mnerys_cli.errors import MnerysCliError
+
+    transport = httpx.MockTransport(lambda _request: httpx.Response(200, json={
+        "runs": [{"id": "run-1", **row}], "has_more": False, "workflow_id": "garden",
+    }))
+    with GatewayClient("https://fixture.invalid", "fixture", transport=transport) as gateway:
+        with pytest.raises(MnerysCliError, match="invalid workflow view"):
+            gateway.workflow_view("runs", workflow_id="garden", limit=1)

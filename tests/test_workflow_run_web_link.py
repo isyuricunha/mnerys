@@ -235,12 +235,18 @@ def test_installed_cli_opens_exact_read_only_workflow_run_history(live_env, tmp_
             assert requested.json() == {
                 "ok": True, "task_id": "orchard", "run_id": "pending-run", "status": "stop_requested",
             }
-            assert "Stop requested; waiting for the worker." in web.get(url).text
+            pending_page = web.get(url).text
+            assert "Stop requested; waiting for the worker." in pending_page
+            assert 'Queued <time datetime="2090-12-03T21:06:01Z">' in pending_page
+            assert "Started not recorded" in pending_page
             pair = json.loads(cli("workflows", "runs", "orchard", "--json"))["runs"]
             assert [(row["id"], row["status"], row.get("stop_requested")) for row in pair] == [
                 ("pending-run", "queued", True), ("orchard-run", "success", None),
             ]
-            assert "Stop requested; waiting for the worker." in cli("workflows", "runs", "orchard")
+            assert pair[0]["started_at"] is None and pair[0]["queued_at"] == "2090-12-03T21:06:01Z"
+            terminal = cli("workflows", "runs", "orchard")
+            assert "Stop requested; waiting for the worker." in terminal
+            assert "Queued: 2090-12-03T21:06:01Z  Started: not recorded" in terminal
             with factory() as db:
                 fixture_ids = ("orchard", "seedlings", "recipes")
                 assert db.query(TaskRun).filter(TaskRun.task_id.in_(fixture_ids)).count() == 3
