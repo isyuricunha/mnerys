@@ -14,6 +14,8 @@ const STATUSES = {
   completed: 'Review complete',
 };
 
+const CONFIGURED_MODELS_TIMEOUT_MS = 12000;
+
 const ACTION_STATUSES = {
   resume: 'in_progress', review: 'in_progress', skip: 'skipped', restart: 'in_progress', finish: 'completed',
 };
@@ -146,6 +148,13 @@ export function initOnboarding(apiBase) {
     modelRequest = controller;
     modelRefresh.setAttribute('aria-disabled', 'true');
     modelStatus.textContent = 'Loading configured models…';
+    let timedOut = false;
+    // Reading the local Gateway inventory makes no provider call. Bound both
+    // headers and body so a stalled read cannot lock the checklist control.
+    const deadline = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, CONFIGURED_MODELS_TIMEOUT_MS);
     try {
       const response = await fetch(apiBase + '/api/v1/models', {
         credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
@@ -172,8 +181,12 @@ export function initOnboarding(apiBase) {
       modelStatus.textContent = body.models.length === 0 ? 'No configured models are visible to this account.'
         : `${body.models.length} registered ${body.models.length === 1 ? 'model route' : 'model routes'}. Inference not tested.`;
     } catch (_) {
-      if (current(id) && modelRequest === controller) modelStatus.textContent = 'Could not load configured models.';
+      if (current(id) && modelRequest === controller) {
+        modelStatus.textContent = timedOut ? 'Configured models did not respond in time. Try again.'
+          : 'Could not load configured models.';
+      }
     } finally {
+      clearTimeout(deadline);
       if (modelRequest === controller) {
         modelRequest = null;
         modelRefresh.removeAttribute('aria-disabled');

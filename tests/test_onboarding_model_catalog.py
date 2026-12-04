@@ -37,6 +37,7 @@ try {
       assert.equal(signIn.status(), 200);
       const page = await context.newPage();
       page.setDefaultTimeout(8000);
+      if (account === owner && !compact) await page.clock.install();
       await page.goto(base, { waitUntil: 'domcontentloaded' });
       const launch = async () => {
         if (compact) {
@@ -122,6 +123,50 @@ try {
           assert.equal(await rows.count(), 0);
           await refresh.click();
           await catalog.getByText('2 registered model routes. Inference not tested.', { exact: true }).waitFor();
+
+          // Hold the same-origin read past its deadline. A timed-out GET must
+          // neither claim the catalog is empty nor leave the control unusable.
+          let releaseModels, settleModels;
+          const holdModels = new Promise(resolve => { releaseModels = resolve; });
+          const heldDone = new Promise(resolve => { settleModels = resolve; });
+          await page.route('**/api/v1/models', async route => {
+            await holdModels;
+            try {
+              await route.fulfill({ json: { models: [{ id: 'late-model', endpoint_id: 'late-route' }] } });
+            } catch (_) {
+              // The request may already be canceled by the browser.
+            } finally {
+              settleModels();
+            }
+          }, { times: 1 });
+          let modelReads = 0;
+          page.on('request', request => {
+            if (new URL(request.url()).pathname === '/api/v1/models') modelReads++;
+          });
+          const heldStarted = page.waitForRequest('**/api/v1/models');
+          try {
+            await refresh.focus();
+            await page.keyboard.press('Enter');
+            await heldStarted;
+            await catalog.getByText('Loading configured models…', { exact: true }).waitFor();
+            assert.equal(await refresh.getAttribute('aria-disabled'), 'true');
+            await page.clock.fastForward(13000);
+            await catalog.getByText('Configured models did not respond in time. Try again.', { exact: true })
+              .waitFor({ timeout: 1500 });
+            assert.equal(await rows.count(), 0);
+            assert.equal(await refresh.getAttribute('aria-disabled'), null);
+            assert.equal(await refresh.evaluate(button => button === document.activeElement), true);
+            assert.equal(modelReads, 1, 'the timed-out request is not retried automatically');
+            await page.keyboard.press('Enter');
+            await catalog.getByText('2 registered model routes. Inference not tested.', { exact: true }).waitFor();
+            releaseModels();
+            await heldDone;
+            assert.deepEqual(await rows.getByRole('listitem').evaluateAll(items => items.map(item =>
+              [...item.querySelectorAll('code')].map(code => code.textContent))), expected);
+            assert.equal(modelReads, 2, 'one explicit retry restores the actual catalog');
+          } finally {
+            releaseModels();
+          }
           await dialog.getByRole('button', { name: 'Close', exact: true }).click();
           await launch();
           await refresh.waitFor();
