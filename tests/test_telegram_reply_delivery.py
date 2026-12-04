@@ -300,3 +300,49 @@ async def test_confirmed_provider_rate_limit_waits_durably_then_retries_only_uns
     assert await run() == TelegramReplyBatch(1, 1)
     assert attempts == [text[:4096], text[4096:], text[4096:]]
     assert await run() == TelegramReplyBatch(0, 0)
+
+
+@pytest.mark.asyncio
+async def test_lost_middle_part_keeps_confirmed_prefix_and_never_sends_tail(transport):
+    from src.telegram_reply_worker import TelegramReplyBatch, run_telegram_reply_batch
+
+    factory, records = transport
+    update, bindings = _update()
+    # The first part reaches exactly 4096 UTF-16 units, including one
+    # supplementary character. Formatting punctuation remains literal.
+    prefix = "[a](b)" + "x" * 4088 + "🐈"
+    middle = "日" * 4096
+    tail = "Last part"
+    turn = _record(records, update, prefix + middle + tail)
+    attempts = []
+
+    def post(path, body):
+        assert path.endswith("/sendMessage")
+        attempts.append(json.loads(body))
+        if len(attempts) == 2:
+            raise TimeoutError("Synthetic acknowledgement loss")
+        return _response(len(attempts))
+
+    def run_pass():
+        # Every pass uses newly constructed worker-side adapters backed by
+        # the same SQLite file, as after a worker restart.
+        return run_telegram_reply_batch(
+            api=TelegramBotApi(f"{BOT}:synthetic", transport=post),
+            bindings=bindings,
+            records=SqlTurnRecords(factory, GatewayTurn, GatewayTurnEvent, GatewayApproval),
+            targets=SqlTelegramReplyTargets(factory),
+            receipts=SqlTelegramReplyDelivery(factory),
+            clock=lambda: NOW,
+        )
+
+    assert await run_pass() == TelegramReplyBatch(completed=1, confirmed=0)
+    assert await run_pass() == TelegramReplyBatch(completed=0, confirmed=0)
+    assert [item["text"] for item in attempts] == [prefix, middle]
+    assert all(item["chat_id"] == CHAT and "parse_mode" not in item for item in attempts)
+    with factory() as db:
+        first = db.get(TelegramReplyDelivery, (BOT, turn, 0))
+        uncertain = db.get(TelegramReplyDelivery, (BOT, turn, 1))
+        assert (first.status, first.sent_message_id) == ("sent", 56)
+        assert (uncertain.status, uncertain.sent_message_id) == ("unknown", None)
+        assert db.get(TelegramReplyDelivery, (BOT, turn, 2)) is None
+        assert db.get(TelegramReplyTarget, turn).delivery_status == "unknown"
