@@ -950,6 +950,10 @@ even if the incoming update omits its command entity.
 In the same fixture, an ordinary CLI chat token cannot revoke the link. After the
 signed-in Web owner revokes it, the poller consumes a status request and a
 new message without replying, calling the model, or changing saved history.
+After revocation and Gateway restart, pairing the same Telegram chat
+again does not expose a receipt from the old link. Web and CLI still
+read the original saved turn, and Telegram reports delivery for a new
+turn started on the new link. The native check uses simulated services.
 No callback
 authority or private profile documents are granted. The native Bot API
 adapter sends only committed final text, and stores durable message
@@ -977,7 +981,9 @@ a signed-in same-origin request and that both decisions persist in SQLite
 through a synthetic Bot API callback. A separate native Gateway process
 test confirms both decisions over the simulated Bot API. After restart
 the poll cursor resumes and the same review button cannot apply the
-decision again. The Notes operation is inert. Notes contents and results
+decision again. At the saved card's exact expiry, a fresh button click
+also fails after restart without recording a decision or starting the
+operation. The Notes operation is inert. Notes contents and results
 stay in Mnerys. Linked private chats now accept bounded UTF-8
 `.txt`/`.md` documents as owner-scoped attachments with tools disabled.
 An individual Telegram photo or a PNG/JPEG sent as a file uses the
@@ -1330,6 +1336,14 @@ row is highlighted. Both terminal clients warn that interrupted effects
 are unconfirmed. In the Web view, a keyboard user focused on Watch
 moves to the returned status when that button becomes unavailable;
 focus stays where the user moved it during a background check.
+The Web recent-turn list labels its exact originating turn, even when
+a newer turn is present. The keyboard TUI reports an unconfirmed
+approval preview without offering a decision or taking focus from
+the composer.
+When a pending preview is absent, CLI `approvals show` can report the
+same exact settled approval from the bounded history of that owner
+and conversation. It does not recreate a live action, offer a decision,
+or inspect a different conversation.
 
 The installed keyboard TUI also opens the latest 20 workflow notification
 receipts with F7. Signed-in Chromium, the installed CLI and the installed
@@ -1443,6 +1457,11 @@ archive. The release verifier accepted the tagged artifacts and rejected
 the untagged development build. The rebuilt wheel installed with its
 AGPL license and without server or optional TUI dependencies. This is
 a local packaging check, not a published release or signed provenance.
+A fresh offline server environment also booted the native app with no
+configured provider. Browser first-admin setup, token creation and
+a fresh sign-in after restart shared the same saved checklist with
+the installed CLI. This check used Linux AMD64 and local SQLite; it
+does not establish provider, vector-store, clean-OS or ARM readiness.
 A
 separate offline rehearsal used the documented per-user source install
 on CPython 3.11.18 for both base CLI and the optional Textual extra.
