@@ -113,10 +113,44 @@ test('restoring archived chats reports rejected items and uses the actual route 
     await page.locator('#doclib-arc-grid').getByText('Confirmed archive fixture', { exact: true }).waitFor({ state: 'detached' });
     await page.locator('#doclib-arc-grid').getByText('Unconfirmed archive fixture', { exact: true }).waitFor();
 
+    await closeLibrary();
+    await page.evaluate(() => import('/static/js/sessions.js').then(({openArchive}) => openArchive()));
+    const standalone = page.locator('#archive-grid');
+    const filter = page.locator('#archive-search');
+    await standalone.getByText('Unconfirmed archive fixture', { exact: true }).waitFor();
+    let releaseStale;
+    let sawStale;
+    const staleHeld = new Promise(resolve => { releaseStale = resolve; });
+    const staleReceived = new Promise(resolve => { sawStale = resolve; });
+    const staleQuery = url => archivedList(url) && url.searchParams.get('search') === 'Unconfirmed';
+    await page.route(staleQuery, async route => {
+      const response = await route.fetch();
+      sawStale(response);
+      await staleHeld;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    try {
+      await filter.fill('Unconfirmed');
+      assert.ok((await (await staleReceived).json()).sessions.some(s => s.id === ids['Unconfirmed archive fixture']));
+      await filter.fill('Fallback');
+      await standalone.getByText('Fallback archive fixture', { exact: true }).waitFor();
+      await standalone.getByText('Unconfirmed archive fixture', { exact: true }).waitFor({ state: 'detached' });
+      const oldResponse = page.waitForResponse(res => staleQuery(new URL(res.url())));
+      releaseStale();
+      assert.equal(await (await oldResponse).finished(), null);
+      await page.evaluate(() => new Promise(resolve =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await standalone.getByText('Unconfirmed archive fixture', { exact: true }).count(), 0,
+        'a superseded fallback Archive response must not replace the latest search');
+      await standalone.getByText('Fallback archive fixture', { exact: true }).waitFor();
+    } finally {
+      releaseStale();
+    }
     if (mobile) return;
 
-    await page.evaluate(() => window.documentModule.closeLibrary());
-    await page.locator('#doclib-modal').waitFor({ state: 'detached' });
+    await page.locator('#archive-close').click();
+    await page.locator('#archive-modal').waitFor({ state: 'detached' });
+
     await page.evaluate(async () => {
       // Exercise the built-in fallback that is used when the document library
       // module is unavailable; the native cookie and server remain unchanged.

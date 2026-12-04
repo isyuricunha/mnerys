@@ -3400,6 +3400,7 @@ function _showDropdown(anchorEl, items) {
 // ──────────────────────────────────────────────
 
 // All mutable archive state lives here; reset on each openArchive().
+let _arcRequest = null;
 const _arc = { data: [], total: 0, search: '', offset: 0, sort: 'recent', model: '', debounce: null, selectMode: false, selected: new Set(), allModelCounts: null };
 
 function _arcRelativeTime(iso) {
@@ -3501,14 +3502,23 @@ function _arcUpdateBulkBar() {
 // ── Data fetching ──
 
 async function _arcFetch(append) {
-  if (!append) _arc.offset = 0;
+  const modal = document.getElementById('archive-modal');
+  if (!modal || modal.querySelector('.modal-closing')) return;
+  if (append && (_arcRequest || _arc.debounce !== null)) return;
+  clearTimeout(_arc.debounce);
+  _arc.debounce = null;
+  const request = {};
+  _arcRequest = request;
+  const isCurrent = () => _arcRequest === request && modal.isConnected;
+  _arc.offset = append ? _arc.data.length : 0;
   const params = new URLSearchParams({ offset: String(_arc.offset), limit: '20', sort: _arc.sort });
   if (_arc.search) params.set('search', _arc.search);
   if (_arc.model) params.set('model', _arc.model);
   try {
-    const res = await fetch(`${API_BASE}/api/sessions/archived?${params}`);
+    const res = await fetch(`${API_BASE}/api/sessions/archived?${params}`, { cache: 'no-store' });
     if (!res.ok) throw new Error(res.statusText);
     const data = await res.json();
+    if (!isCurrent()) return;
     _arc.data = append ? _arc.data.concat(data.sessions) : data.sessions;
     _arc.total = data.total;
     // Cache model counts from unfiltered first fetch
@@ -3522,7 +3532,9 @@ async function _arcFetch(append) {
     }
     _arcRefreshUI();
   } catch (e) {
-    console.error('Archive fetch failed:', e);
+    if (isCurrent()) console.error('Archive fetch failed:', e);
+  } finally {
+    if (_arcRequest === request) _arcRequest = null;
   }
 }
 
@@ -4088,10 +4100,13 @@ export function openArchive() {
   document.getElementById('archive-close').addEventListener('click', closeArchive);
   document.getElementById('archive-sort').addEventListener('change', (e) => { _arc.sort = e.target.value; _arcFetch(false); });
   document.getElementById('archive-search').addEventListener('input', (e) => {
+    // Invalidate an old page as soon as the query changes, not after debounce.
+    _arcRequest = null;
+    _arc.search = e.target.value.trim();
     clearTimeout(_arc.debounce);
-    _arc.debounce = setTimeout(() => { _arc.search = e.target.value.trim(); _arcFetch(false); }, 300);
+    _arc.debounce = setTimeout(() => _arcFetch(false), 300);
   });
-  document.getElementById('archive-load-more').addEventListener('click', () => { _arc.offset = _arc.data.length; _arcFetch(true); });
+  document.getElementById('archive-load-more').addEventListener('click', () => _arcFetch(true));
   document.getElementById('archive-select-btn').addEventListener('click', _arcToggleSelectMode);
   document.getElementById('archive-bulk-restore').addEventListener('click', _arcBulkRestore);
   document.getElementById('archive-bulk-delete').addEventListener('click', _arcBulkDelete);
@@ -4106,6 +4121,9 @@ export function openArchive() {
 }
 
 export function closeArchive() {
+  clearTimeout(_arc.debounce);
+  _arc.debounce = null;
+  _arcRequest = null;
   const modal = document.getElementById('archive-modal');
   if (modal) {
     const content = modal.querySelector('.modal-content');
