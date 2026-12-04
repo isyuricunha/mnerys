@@ -105,6 +105,54 @@ test('keyboard, mobile layout, and progress shared with the CLI', async () => {
     await clear.click();
     await status.getByText(/In progress.*0 of 6 reviewed/).waitFor();
     assert.deepEqual(cli().reviewed, []);
+
+    // A saved write can succeed even if the browser loses its response.
+    const reload = dialog.getByRole('button', {name: 'Reload progress'});
+    const reads = [];
+    const writesBeforeFailure = posted.length;
+    let committed = false;
+    let readsUnavailable = false;
+    await page.route(base + endpoint, async route => {
+      if (route.request().method() === 'GET') {
+        reads.push(route.request().method());
+        if (readsUnavailable) return route.fulfill({status: 503});
+      }
+      if (route.request().method() === 'PATCH' && !committed) {
+        const saved = await route.fetch();
+        assert.equal(saved.status(), 200, 'the real Gateway commits before its acknowledgement is lost');
+        committed = true;
+        return route.abort();
+      }
+      return route.continue();
+    });
+    await dialog.getByRole('button', {name: 'Mark step reviewed'}).click();
+    await status.getByText('The change was not confirmed. Reload progress before retrying.').waitFor();
+    await reload.waitFor({timeout: 1500});
+    await page.waitForFunction(() => document.activeElement?.id === 'onboarding-reload');
+    assert.deepEqual(cli().reviewed, ['identity']);
+    await page.keyboard.press('Enter');
+    await status.getByText(/In progress.*1 of 6 reviewed/).waitFor();
+    await page.waitForFunction(() => document.activeElement?.id === 'onboarding-review', null, {timeout: 1500});
+    assert.equal(posted.length, writesBeforeFailure + 1, 'reconciliation does not retry the write');
+    assert.equal(reads.length, 1, 'reconciliation is one explicit read');
+
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state: 'hidden'});
+    readsUnavailable = true;
+    await page.getByRole('button', {name: 'Setup checklist'}).click();
+    await status.getByText('The checklist could not be loaded.').waitFor();
+    await reload.waitFor();
+    const unavailableAgain = page.waitForResponse(response => response.url() === base + endpoint
+      && response.request().method() === 'GET' && response.status() === 503);
+    await reload.click();
+    await unavailableAgain;
+    await reload.waitFor();
+    await page.waitForFunction(() => document.activeElement?.id === 'onboarding-reload', null, {timeout: 1500});
+    readsUnavailable = false;
+    await reload.click();
+    await status.getByText(/In progress.*1 of 6 reviewed/).waitFor();
+    assert.equal(posted.length, writesBeforeFailure + 1, 'read recovery never changes progress');
+    assert.equal(reads.length, 4, 'failed load stays idle until the user retries');
     assert.deepEqual(errors, []);
 
     const guest = await browser.newPage({viewport: {width: 360, height: 700}});

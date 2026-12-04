@@ -362,7 +362,15 @@ export function initOnboarding(apiBase) {
     event.preventDefault();
     keepProgress();
   });
-  reload.addEventListener('click', () => { if (!loading) void load(); });
+  reload.addEventListener('click', async () => {
+    if (loading || !dialog.open) return;
+    const id = generation;
+    const returnFocus = document.activeElement === reload;
+    await load();
+    // Reload disappears while reading and may stay hidden after recovery.
+    // If the user moved to another visible control, leave their focus alone.
+    if (returnFocus && [reload, dialog, document.body].includes(document.activeElement)) focusAction(id);
+  });
   close.addEventListener('click', () => dialog.close());
   dialog.addEventListener('close', () => {
     if (dialog.open) return;
