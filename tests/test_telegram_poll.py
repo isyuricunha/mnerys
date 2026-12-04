@@ -307,3 +307,80 @@ async def test_rate_limited_private_reply_keeps_next_update_pending(sqlite, monk
     assert offsets == [None, 11]
     assert attempts == [True]  # No retry of the status receipt or one-use verification code.
     assert launches == [11]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ("invalid-utf8", "archived-during-download", "unconfirmed-download"))
+async def test_rejected_text_document_has_bounded_private_guidance(sqlite, monkeypatch, outcome):
+    enrollment = SqlTelegramEnrollment(sqlite, BOT, clock=lambda: BASE_TIME)
+    _enroll(enrollment)
+    document = _message(10)
+    document["message"].pop("text")
+    document["message"]["document"] = {
+        "file_id": "fixture-id", "file_unique_id": "fixture-unique",
+        "file_name": "fixture.txt", "mime_type": "text/plain", "file_size": 2,
+    }
+    cursor = SqlTelegramPollCursor(sqlite, BOT)
+    calls, posted = [], []
+
+    def transport(path, body):
+        payload = json.loads(body)
+        method = path.rsplit("/", 1)[-1]
+        calls.append(method)
+        if method == "getUpdates":
+            return _result({"ok": True, "result": [document] if payload.get("offset", 0) <= 10 else []})
+        if method == "getFile":
+            if outcome == "unconfirmed-download":
+                return 200, b"unconfirmed"
+            return _result({"ok": True, "result": {
+                "file_size": 2, "file_unique_id": "fixture-unique", "file_path": "documents/fixture.txt",
+            }})
+        assert method == "sendMessage" and payload["chat_id"] == ACTOR
+        assert cursor.read().offset(BASE_TIME + 1) == 11
+        posted.append(payload["text"])
+        return 200, b"unconfirmed receipt"
+
+    def download(_path, limit):
+        assert limit == 2
+        if outcome == "archived-during-download":
+            with sqlite.begin() as db:
+                db.get(Session, "session").archived = True
+        return 200, b"\xff\xff"
+
+    api = TelegramBotApi(f"{BOT}:synthetic", transport=transport, download_transport=download)
+    services = SimpleNamespace(
+        gateway_turn_records=SimpleNamespace(read_turn=lambda **_: None), text_persistence=object(),
+        auth_manager=SimpleNamespace(users={"alice": object()}, get_privileges=lambda _: {}),
+    )
+
+    def read_session(session_id):
+        with sqlite() as db:
+            return db.get(Session, session_id)
+
+    def unexpected_launch(*_args, **_kwargs):
+        pytest.fail("A rejected Telegram attachment must not start a turn")
+
+    monkeypatch.setattr("src.telegram_gateway.start_admitted_text_turn", unexpected_launch)
+
+    async def cycle():
+        return await run_telegram_poll_cycle(
+            services, api=api, cursor=SqlTelegramPollCursor(sqlite, BOT),
+            enrollment=SqlTelegramEnrollment(sqlite, BOT, clock=lambda: BASE_TIME),
+            load_session=read_session, clock=lambda: BASE_TIME + 1,
+        )
+
+    if outcome == "unconfirmed-download":
+        assert await cycle() == TelegramPollCycle(0, 0, 0, paused=True)
+        assert cursor.read().offset(BASE_TIME + 1) is None
+        assert calls == ["getUpdates", "getFile"]
+    else:
+        assert await cycle() == TelegramPollCycle(1, 0, 0, paused=False)
+        assert await cycle() == TelegramPollCycle(0, 0, 0, paused=False)
+        assert cursor.read().offset(BASE_TIME + 1) == 11
+        assert calls == (
+            ["getUpdates", "getFile", "sendMessage", "getUpdates"] if outcome == "invalid-utf8"
+            else ["getUpdates", "getFile", "getUpdates"]
+        )
+    assert posted == ([
+        "Mnerys could not use that document. Try sending a non-empty UTF-8 .txt or .md file up to 32 KiB."
+    ] if outcome == "invalid-utf8" else [])

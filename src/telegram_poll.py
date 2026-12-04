@@ -12,13 +12,14 @@ from src.gateway_text_launch import GatewaySessionBusy
 from src.telegram_bot_api import TelegramBotApi, TelegramDeliveryError, TelegramRateLimited
 from src.telegram_enrollment import SqlTelegramEnrollment, TelegramEnrollmentDenied
 from src.telegram_gateway import (
-    is_current_telegram_owner, require_current_private_binding, require_telegram_delivery_window,
+    current_private_input_binding, is_current_telegram_owner, require_current_private_binding,
+    require_telegram_delivery_window,
     start_linked_telegram_attachment,
     start_linked_telegram_text,
 )
 from src.telegram_ingress import (
-    TELEGRAM_ATTACHMENT_KINDS, TelegramInbound, TelegramIngressDenied, accept_polled_update, read_polled_pairing_claim,
-    require_telegram_inbound,
+    TELEGRAM_ATTACHMENT_KINDS, TelegramInbound, TelegramIngressDenied, TelegramTextDocument,
+    accept_polled_update, read_polled_pairing_claim, require_telegram_inbound,
 )
 from src.telegram_poll_cursor import SqlTelegramPollCursor
 from src.telegram_turn_status import SqlTelegramTurnStatus, reply_to_turn_status
@@ -64,6 +65,26 @@ def _reply_to_link_status(
     except TelegramDeliveryError:
         # This passive receipt is an at-most-once attempt; the owner can ask again.
         pass
+
+
+def _reply_to_rejected_text_document(
+    services: Any, update: TelegramInbound, *, api: TelegramBotApi, enrollment: SqlTelegramEnrollment, now: int,
+) -> None:
+    try:
+        current = current_private_input_binding(update, bot_id=api.bot_id, bindings=enrollment, now=now)
+    except AdmissionDenied:
+        return
+    if not is_current_telegram_owner(services, current.owner_id):
+        return
+    try:
+        api.send_text(
+            update.chat_id,
+            "Mnerys could not use that document. Try sending a non-empty UTF-8 .txt or .md file up to 32 KiB.",
+        )
+    except TelegramRateLimited:
+        raise  # The cursor already covers the rejected input.
+    except TelegramDeliveryError:
+        pass  # Optional guidance; never resend an uncertain acknowledgement.
 
 
 async def run_telegram_poll_cycle(
@@ -132,9 +153,20 @@ async def run_telegram_poll_cycle(
                     )
                     launched += 0 if started.get("replayed") else 1
                 elif update is not None and update.kind in TELEGRAM_ATTACHMENT_KINDS:
-                    started = await start_linked_telegram_attachment(
-                        services, update, api=api, bindings=enrollment, load_session=load_session, clock=clock,
-                    )
+                    try:
+                        started = await start_linked_telegram_attachment(
+                            services, update, api=api, bindings=enrollment, load_session=load_session, clock=clock,
+                        )
+                    except AdmissionDenied as exc:
+                        if exc.status_code != 422 or not isinstance(update.attachment, TelegramTextDocument):
+                            raise
+                        position = await asyncio.to_thread(cursor.advance, position, item, now=int(clock()))
+                        handled += 1
+                        await asyncio.to_thread(
+                            _reply_to_rejected_text_document, services, update,
+                            api=api, enrollment=enrollment, now=int(clock()),
+                        )
+                        continue
                     launched += 0 if started.get("replayed") else 1
                 elif update is not None and update.kind == "callback" and on_approval_callback is not None:
                     await on_approval_callback(update)
